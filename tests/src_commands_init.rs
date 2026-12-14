@@ -1,0 +1,153 @@
+//! Ported from referenences/vendor/skills/src/commands/init.test.ts.
+mod common;
+use common::*;
+use serde_json::json;
+use skills::skills::frontmatter::parse_frontmatter;
+
+#[test]
+fn init_creates_skill_with_expected_output_and_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run_cli_output(&["init", "my-test-skill"], Some(dir.path()));
+    let output = strip_logo(&result);
+    let expected_output = "\
+Initialized skill: my-test-skill\n\
+\n\
+Created:\n\
+  my-test-skill/SKILL.md\n\
+\n\
+Next steps:\n\
+  1. Edit my-test-skill/SKILL.md to define your skill instructions\n\
+  2. Update the name and description in the frontmatter\n\
+\n\
+Publishing:\n\
+  GitHub:  Push to a repo, then npx skills add <owner>/<repo>\n\
+  URL:     Host the file, then npx skills add https://example.com/my-test-skill/SKILL.md\n\
+\n\
+Browse existing skills for inspiration at https://skills.sh/\n";
+    assert_eq!(output.trim_end(), expected_output.trim_end());
+    let content = std::fs::read_to_string(dir.path().join("my-test-skill/SKILL.md")).unwrap();
+    let expected_content = "\
+---\n\
+name: my-test-skill\n\
+description: A brief description of what this skill does\n\
+---\n\
+\n\
+# my-test-skill\n\
+\n\
+Instructions for the agent to follow when this skill is activated.\n\
+\n\
+## When to use\n\
+\n\
+Describe when this skill should be used.\n\
+\n\
+## Instructions\n\
+\n\
+1. First step\n\
+2. Second step\n\
+3. Additional steps as needed\n";
+    assert_eq!(content, expected_content);
+    assert_eq!(
+        parse_frontmatter(&content).unwrap().data["name"],
+        json!("my-test-skill")
+    );
+}
+
+#[test]
+fn init_preserves_each_special_name_as_frontmatter_string() {
+    for name in [
+        "demo: x",
+        "my skill # best",
+        "true",
+        "123",
+        "[demo]",
+        "say \"hello\"",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let _ = run_cli_output(&["init", name], Some(dir.path()));
+        let content = std::fs::read_to_string(dir.path().join(name).join("SKILL.md")).unwrap();
+        assert_eq!(
+            parse_frontmatter(&content).unwrap().data["name"],
+            json!(name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn init_escapes_cwd_directory_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("my skill # best");
+    std::fs::create_dir(&cwd).unwrap();
+    let _ = run_cli_output(&["init"], Some(&cwd));
+    let content = std::fs::read_to_string(cwd.join("SKILL.md")).unwrap();
+    assert_eq!(
+        parse_frontmatter(&content).unwrap().data["name"],
+        json!("my skill # best")
+    );
+}
+
+#[test]
+fn init_allows_multiple_skills_in_same_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    run_cli_output(&["init", "hydration-fix"], Some(dir.path()));
+    run_cli_output(&["init", "waterfall-data-fetching"], Some(dir.path()));
+    assert!(dir.path().join("hydration-fix/SKILL.md").exists());
+    assert!(dir.path().join("waterfall-data-fetching/SKILL.md").exists());
+    assert_eq!(
+        parse_frontmatter(
+            &std::fs::read_to_string(dir.path().join("hydration-fix/SKILL.md")).unwrap()
+        )
+        .unwrap()
+        .data["name"],
+        json!("hydration-fix")
+    );
+}
+
+#[test]
+fn init_without_name_writes_skill_in_cwd_and_shows_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = strip_logo(&run_cli_output(&["init"], Some(dir.path())));
+    for expected in [
+        "Initialized skill:",
+        "Created:\n  SKILL.md",
+        "Publishing:",
+        "GitHub:",
+        "npx skills add <owner>/<repo>",
+        "URL:",
+        "npx skills add https://example.com/SKILL.md",
+    ] {
+        assert!(output.contains(expected), "missing {expected}:\n{output}");
+    }
+    assert!(dir.path().join("SKILL.md").exists());
+}
+
+#[test]
+fn init_publishing_hints_include_named_skill_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = strip_logo(&run_cli_output(&["init", "my-skill"], Some(dir.path())));
+    assert!(output.contains("Publishing:"));
+    assert!(output.contains("GitHub:  Push to a repo, then npx skills add <owner>/<repo>"));
+    assert!(output.contains(
+        "URL:     Host the file, then npx skills add https://example.com/my-skill/SKILL.md"
+    ));
+}
+
+#[test]
+fn init_reports_existing_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    run_cli_output(&["init", "existing-skill"], Some(dir.path()));
+    let output = strip_logo(&run_cli_output(
+        &["init", "existing-skill"],
+        Some(dir.path()),
+    ));
+    assert_eq!(
+        output.trim(),
+        "Skill already exists at existing-skill/SKILL.md"
+    );
+    // Second init must not clobber first file.
+    let content = std::fs::read_to_string(dir.path().join("existing-skill/SKILL.md")).unwrap();
+    assert_eq!(
+        parse_frontmatter(&content).unwrap().data["name"],
+        json!("existing-skill")
+    );
+}

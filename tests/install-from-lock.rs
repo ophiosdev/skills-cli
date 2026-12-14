@@ -1,0 +1,652 @@
+//! Ported from referenences/vendor/skills/tests/install-from-lock.test.ts
+mod common;
+use common::*;
+use skills::lock::local::{compute_legacy_skill_folder_hash, compute_skill_folder_hash};
+use std::path::{Path, PathBuf};
+
+fn write_skill(dir: &Path, name: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    write_file(
+        &dir.join("SKILL.md"),
+        &format!("---\nname: {name}\ndescription: {name}\n---\n# {name}\n"),
+    );
+}
+
+/// entries: (skill name, source, computedHash)
+fn write_lock(dir: &Path, entries: &[(&str, &str, &str)]) {
+    let inner: Vec<String> = entries
+        .iter()
+        .map(|(name, source, hash)| {
+            format!("{name:?}:{{\"source\":{source:?},\"sourceType\":\"local\",\"computedHash\":{hash:?}}}")
+        })
+        .collect();
+    write_file(
+        &dir.join("skills-lock.json"),
+        &format!("{{\"version\":2,\"skills\":{{{}}}}}", inner.join(",")),
+    );
+}
+
+fn write_v1_lock(dir: &Path, computed_hash: &str) {
+    write_file(
+        &dir.join("skills-lock.json"),
+        &format!(
+            "{{\"version\":1,\"skills\":{{\"alpha\":{{\"source\":\"./src-a\",\"sourceType\":\"local\",\"computedHash\":{computed_hash:?}}}}}}}"
+        ),
+    );
+}
+
+fn read_lock_raw(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("skills-lock.json")).unwrap()
+}
+
+fn read_lock(dir: &Path) -> serde_json::Value {
+    serde_json::from_str(&read_lock_raw(dir)).unwrap()
+}
+
+/// Lock pointing at `./src-a/alpha` with its real content hash.
+fn write_matching_lock(dir: &Path) -> String {
+    write_skill(&dir.join("src-a/alpha"), "alpha");
+    let hash = compute_skill_folder_hash(&dir.join("src-a/alpha")).unwrap();
+    write_lock(dir, &[("alpha", "./src-a", &hash)]);
+    read_lock_raw(dir)
+}
+
+fn installed(dir: &Path, name: &str) -> bool {
+    dir.join(".agents/skills")
+        .join(name)
+        .join("SKILL.md")
+        .exists()
+}
+
+fn installed_content(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(".agents/skills").join(name).join("SKILL.md")).unwrap()
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+fn run_install(dir: &Path, extra: &[&str]) -> CliResult {
+    let mut args: Vec<&str> = vec!["install"];
+    args.extend_from_slice(extra);
+    run_cli(&args, Some(dir), None, None, None)
+}
+
+fn run_install_env(
+    dir: &Path,
+    extra: &[&str],
+    env: &std::collections::HashMap<String, String>,
+) -> CliResult {
+    let mut args: Vec<&str> = vec!["install"];
+    args.extend_from_slice(extra);
+    run_cli(&args, Some(dir), Some(env), None, None)
+}
+
+fn setup_matching_installed(dir: &Path) {
+    write_matching_lock(dir);
+    assert_eq!(run_install(dir, &[]).exit_code, 0);
+}
+
+#[test]
+fn upgrades_a_v1_lock_in_place_keeping_installed_skills_that_match_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_skill(&d.join(".agents/skills/alpha"), "alpha");
+    let legacy = compute_legacy_skill_folder_hash(&d.join(".agents/skills/alpha")).unwrap();
+    write_v1_lock(d, &legacy);
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("1 skill already installed"),
+        "stdout={}",
+        result.stdout
+    );
+    let lock = read_lock(d);
+    assert_eq!(lock["version"], 2);
+    assert_eq!(
+        lock["skills"]["alpha"]["computedHash"].as_str().unwrap(),
+        compute_skill_folder_hash(&d.join(".agents/skills/alpha")).unwrap()
+    );
+}
+
+#[test]
+fn restores_an_installed_skill_that_no_longer_matches_its_v1_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+    write_v1_lock(d, "v1");
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed_content(d, "alpha").contains("name: alpha"));
+}
+
+#[test]
+fn restores_every_source_in_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_skill(&d.join("src-b/beta"), "beta");
+    write_lock(d, &[("alpha", "./src-a", "x"), ("beta", "./src-b", "x")]);
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed(d, "alpha"));
+    assert!(installed(d, "beta"));
+    let lock = read_lock(d);
+    assert!(is_hex64(
+        lock["skills"]["alpha"]["computedHash"].as_str().unwrap()
+    ));
+}
+
+#[test]
+fn prints_the_plan_and_writes_nothing_with_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_lock(d, &[("alpha", "./src-a", "x")]);
+    let before = read_lock_raw(d);
+
+    let result = run_install(d, &["--dry-run"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(!installed(d, "alpha"));
+    assert_eq!(read_lock_raw(d), before);
+    assert!(
+        result.stdout.contains("Would restore 1 skill"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(result.stdout.contains("alpha"), "stdout={}", result.stdout);
+}
+
+#[test]
+fn keeps_restoring_after_a_source_fails_leaving_its_lock_entry_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-b/beta"), "beta");
+    write_lock(d, &[("alpha", "./missing", "x"), ("beta", "./src-b", "x")]);
+    let before_alpha = read_lock(d)["skills"]["alpha"].clone();
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("Failed to restore alpha from") && result.stdout.contains("missing"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(
+        result
+            .stdout
+            .contains("Restored 1 skill; failed to restore 1 skill"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(installed(d, "beta"));
+    assert_eq!(read_lock(d)["skills"]["alpha"], before_alpha);
+}
+
+#[test]
+fn fails_an_entry_whose_skill_is_no_longer_in_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_lock(d, &[("alpha", "./src-a", "x"), ("renamed", "./src-a", "x")]);
+    let before_renamed = read_lock(d)["skills"]["renamed"].clone();
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("renamed not found in") && result.stdout.contains("src-a"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(
+        result
+            .stdout
+            .contains("failed to restore 1 skill from skills-lock.json: renamed"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(installed(d, "alpha"));
+    assert_eq!(read_lock(d)["skills"]["renamed"], before_renamed);
+}
+
+#[test]
+fn already_installed_are_left_as_they_are_when_they_match_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_matching_installed(d);
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("1 skill already installed"),
+        "stdout={}",
+        result.stdout
+    );
+}
+
+#[test]
+fn already_installed_are_restored_when_their_files_differ_from_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_matching_installed(d);
+    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+
+    let result = run_install(d, &[]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result
+            .stdout
+            .contains("alpha does not match skills-lock.json"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(installed_content(d, "alpha").contains("name: alpha"));
+}
+
+#[test]
+fn already_installed_are_only_reported_as_modified_with_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_matching_installed(d);
+    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+
+    let result = run_install(d, &["--dry-run"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("would restore the locked version"),
+        "stdout={}",
+        result.stdout
+    );
+    assert_eq!(installed_content(d, "alpha"), "edited");
+}
+
+#[test]
+fn already_installed_are_restored_when_the_folder_has_no_skill_md() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_matching_installed(d);
+    std::fs::remove_file(d.join(".agents/skills/alpha/SKILL.md")).unwrap();
+
+    assert_eq!(run_install(d, &[]).exit_code, 0);
+    assert!(installed_content(d, "alpha").contains("name: alpha"));
+}
+
+#[test]
+fn already_installed_are_reinstalled_with_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_matching_installed(d);
+
+    let result = run_install(d, &["--force"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        !result.stdout.contains("already installed"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(installed_content(d, "alpha").contains("name: alpha"));
+}
+
+// -- agent links -----------------------------------------------------------
+
+fn link_path(dir: &Path, agent_dir: &str) -> PathBuf {
+    dir.join(agent_dir).join("skills/alpha")
+}
+
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn agent_setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().to_path_buf();
+    let home = project.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_skill(&project.join("src-a/alpha"), "alpha");
+    write_lock(&project, &[("alpha", "./src-a", "x")]);
+    (root, project, home)
+}
+
+fn restore(project: &Path, home: &Path, extra: &[&str]) -> CliResult {
+    run_install_env(project, extra, &env_of(&[("HOME", home.to_str().unwrap())]))
+}
+
+fn write_last_selected_agents(home: &Path, agent_list: &[&str]) {
+    let list: Vec<String> = agent_list.iter().map(|a| format!("{a:?}")).collect();
+    write_file(
+        &home.join(".local/state/skills/.skill-lock.json"),
+        &format!(
+            "{{\"version\":3,\"skills\":{{}},\"lastSelectedAgents\":[{}]}}",
+            list.join(",")
+        ),
+    );
+}
+
+#[test]
+fn agent_links_fill_only_agents_skills_when_no_agent_is_selected_or_detected() {
+    let (_root, project, home) = agent_setup();
+
+    let result = restore(&project, &home, &[]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed(&project, "alpha"));
+    assert!(!project.join(".claude").exists());
+}
+
+#[test]
+fn agent_links_go_to_the_agents_detected_on_the_machine() {
+    let (_root, project, home) = agent_setup();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+
+    assert_eq!(restore(&project, &home, &[]).exit_code, 0);
+    assert!(is_symlink(&link_path(&project, ".claude")));
+}
+
+#[test]
+fn agent_links_prefer_the_agents_last_selected_with_skills_add() {
+    let (_root, project, home) = agent_setup();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    write_last_selected_agents(&home, &["windsurf", "not-an-agent"]);
+
+    assert_eq!(restore(&project, &home, &[]).exit_code, 0);
+    assert!(is_symlink(&link_path(&project, ".windsurf")));
+    assert!(!project.join(".claude").exists());
+}
+
+#[test]
+fn agent_links_prefer_agent_flag_over_everything_else() {
+    let (_root, project, home) = agent_setup();
+    write_last_selected_agents(&home, &["windsurf"]);
+
+    assert_eq!(
+        restore(&project, &home, &["--agent", "claude-code"]).exit_code,
+        0
+    );
+    assert!(is_symlink(&link_path(&project, ".claude")));
+    assert!(!project.join(".windsurf").exists());
+    assert!(installed(&project, "alpha"));
+}
+
+#[test]
+fn agent_links_reject_an_unknown_agent() {
+    let (_root, project, home) = agent_setup();
+
+    let result = restore(&project, &home, &["--agent", "not-an-agent"]);
+
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("Invalid agents: not-an-agent"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(!installed(&project, "alpha"));
+}
+
+#[test]
+fn agent_links_are_copies_when_the_lock_entry_was_installed_with_copy() {
+    let (_root, project, home) = agent_setup();
+    let mut lock = read_lock(&project);
+    lock["skills"]["alpha"]["installMode"] = serde_json::Value::String("copy".into());
+    write_file(
+        &project.join("skills-lock.json"),
+        &serde_json::to_string(&lock).unwrap(),
+    );
+
+    assert_eq!(
+        restore(&project, &home, &["--agent", "claude-code"]).exit_code,
+        0
+    );
+    assert!(is_real_dir(&link_path(&project, ".claude")));
+    assert!(is_real_dir(&link_path(&project, ".agents")));
+    let after = read_lock(&project);
+    assert_eq!(after["skills"]["alpha"]["installMode"], "copy");
+}
+
+#[test]
+fn agent_links_are_added_to_skills_that_are_already_installed() {
+    let (_root, project, home) = agent_setup();
+    assert_eq!(restore(&project, &home, &[]).exit_code, 0);
+
+    let result = restore(&project, &home, &["--agent", "claude-code"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("1 skill already installed"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(is_symlink(&link_path(&project, ".claude")));
+}
+
+#[test]
+fn agent_links_are_only_planned_with_dry_run() {
+    let (_root, project, home) = agent_setup();
+
+    let result = restore(&project, &home, &["--agent", "claude-code", "--dry-run"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("Would link to Claude Code"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(!project.join(".claude").exists());
+}
+
+// -- --frozen-lockfile -----------------------------------------------------
+
+#[test]
+fn frozen_restores_skills_that_match_the_lock_without_touching_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let before = write_matching_lock(d);
+
+    let result = run_install(d, &["--frozen-lockfile"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed(d, "alpha"));
+    assert_eq!(read_lock_raw(d), before);
+}
+
+#[test]
+fn frozen_fails_without_installing_when_a_skill_differs_from_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_lock(d, &[("alpha", "./src-a", "x")]);
+    let before = read_lock_raw(d);
+
+    let result = run_install(d, &["--frozen-lockfile"]);
+
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("skills-lock.json is not up to date"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("alpha has changed"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(!installed(d, "alpha"));
+    assert_eq!(read_lock_raw(d), before);
+}
+
+#[test]
+fn frozen_fails_for_an_entry_migrated_from_a_v1_lock_without_its_skill_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_v1_lock(d, "v1");
+    let before = read_lock_raw(d);
+
+    let result = run_install(d, &["--frozen-lockfile"]);
+
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("alpha has no content hash"),
+        "stdout={}",
+        result.stdout
+    );
+    assert!(!installed(d, "alpha"));
+    assert_eq!(read_lock_raw(d), before);
+}
+
+#[test]
+fn frozen_restores_over_an_installed_skill_that_differs_from_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_matching_lock(d);
+    assert_eq!(run_install(d, &[]).exit_code, 0);
+    let before = read_lock_raw(d);
+    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+
+    let result = run_install(d, &["--frozen-lockfile"]);
+
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed_content(d, "alpha").contains("name: alpha"));
+    assert_eq!(read_lock_raw(d), before);
+}
+
+#[test]
+fn frozen_fails_when_the_lock_is_absent() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let result = run_install(dir.path(), &["--frozen-lockfile"]);
+
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        result.stdout.contains("skills-lock.json is absent"),
+        "stdout={}",
+        result.stdout
+    );
+}
+
+#[test]
+fn frozen_is_the_default_in_ci_and_no_frozen_lockfile_turns_it_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_lock(d, &[("alpha", "./src-a", "x")]);
+    let ci = env_of(&[("CI", "true")]);
+
+    let frozen = run_install_env(d, &[], &ci);
+    assert_eq!(
+        frozen.exit_code, 1,
+        "stdout={} stderr={}",
+        frozen.stdout, frozen.stderr
+    );
+    assert!(!installed(d, "alpha"));
+
+    let thawed = run_install_env(d, &["--no-frozen-lockfile"], &ci);
+    assert_eq!(
+        thawed.exit_code, 0,
+        "stdout={} stderr={}",
+        thawed.stdout, thawed.stderr
+    );
+    assert!(installed(d, "alpha"));
+    let lock = read_lock(d);
+    assert!(is_hex64(
+        lock["skills"]["alpha"]["computedHash"].as_str().unwrap()
+    ));
+}

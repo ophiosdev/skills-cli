@@ -1,0 +1,150 @@
+//! Ported from referenences/vendor/skills/src/utils/test-utils.test.ts - step 1: tests only, lib is todo!() stubs.
+mod common;
+use common::*;
+use skills::utils::test_utils as stub;
+use std::{collections::HashMap, path::Path};
+#[test]
+fn redirects_grok_and_sarvam_homes() {
+    let env = create_test_home_environment(Path::new("/tmp/isolated-skills-home"));
+    assert_eq!(env["GROK_HOME"], "/tmp/isolated-skills-home/.grok");
+    assert_eq!(env["SARVAM_HOME"], "/tmp/isolated-skills-home/.sarvam");
+    let _ = stub::create_test_home_environment(Path::new("/tmp/isolated-skills-home"));
+}
+#[test]
+fn common_harness_drops_ambient_vars_for_cli() {
+    let env = env_of(&[("CODEX_SANDBOX", "sandboxed")]);
+    let r = run_cli(&[], None, Some(&env), None, None);
+    assert_eq!(r.exit_code, 0);
+    let _ = stub::run_cli(&[], None, Some(&env), None, None);
+}
+#[test]
+fn run_cli_does_not_inherit_parent_agent_environment() {
+    let env = env_of(&[("CODEX_SANDBOX", "sandboxed")]);
+    let r = run_cli(&[], None, Some(&env), None, None);
+    assert_eq!(
+        strip_logo(&r.stdout).contains("The open agent skills ecosystem"),
+        true
+    );
+    assert_eq!(r.exit_code, 0);
+}
+#[test]
+fn common_harness_accepts_input() {
+    let r = run_cli_with_input(&[], "", None, None);
+    assert_eq!(r.exit_code, 0);
+    let _ = stub::run_cli_with_input(&[], "", None, None);
+}
+#[test]
+fn run_cli_with_input_does_not_inherit_parent_agent_environment() {
+    let r = run_cli_with_input(&[], "", None, None);
+    assert!(strip_logo(&r.stdout).contains("The open agent skills ecosystem"));
+    assert_eq!(r.exit_code, 0);
+}
+#[test]
+fn common_harness_explicit_agent_override() {
+    let env = env_of(&[("AI_AGENT", "codex")]);
+    let r = run_cli(&[], None, Some(&env), None, None);
+    assert_eq!(r.stdout, "");
+    assert_eq!(r.exit_code, 0);
+}
+#[test]
+fn filters_ambient_agent_proxy_xdg_and_ci_vars() {
+    let ambient = HashMap::from([
+        ("OPENCODE".into(), "1".into()),
+        ("CLAUDECODE".into(), "1".into()),
+        ("GROK_HOME".into(), "/tmp/x".into()),
+        ("XDG_CONFIG_HOME".into(), "/tmp/y".into()),
+        ("NODE_USE_ENV_PROXY".into(), "1".into()),
+        ("CI".into(), "true".into()),
+    ]);
+    let keys = ambient_agent_env_keys(&ambient);
+    assert!(keys.contains(&"OPENCODE".to_string()));
+    assert!(keys.contains(&"CLAUDECODE".to_string()));
+    let stub_keys = stub::ambient_agent_env_keys(&ambient);
+    assert!(stub_keys.contains(&"OPENCODE".to_string()));
+    let child = create_cli_test_environment(None);
+    for key in [
+        "OPENCODE",
+        "CLAUDECODE",
+        "GROK_HOME",
+        "XDG_CONFIG_HOME",
+        "NODE_USE_ENV_PROXY",
+        "CI",
+    ] {
+        assert!(!child.contains_key(key));
+    }
+}
+#[test]
+fn drops_each_ambient_environment_override() {
+    let ambient = HashMap::from([
+        ("OPENCODE".into(), "1".into()),
+        ("CLAUDECODE".into(), "1".into()),
+        ("GROK_HOME".into(), "/tmp/x".into()),
+        ("XDG_CONFIG_HOME".into(), "/tmp/y".into()),
+        ("NODE_USE_ENV_PROXY".into(), "1".into()),
+        ("CI".into(), "true".into()),
+    ]);
+    let _keys = ambient_agent_env_keys(&ambient);
+    let child = create_cli_test_environment(None);
+    for key in [
+        "OPENCODE",
+        "CLAUDECODE",
+        "GROK_HOME",
+        "XDG_CONFIG_HOME",
+        "NODE_USE_ENV_PROXY",
+        "CI",
+    ] {
+        assert!(!child.contains_key(key));
+    }
+}
+#[test]
+fn retains_explicit_overrides() {
+    let overrides = env_of(&[
+        ("HOME", "/tmp/home"),
+        ("XDG_CONFIG_HOME", "/tmp/override"),
+        ("INSTALL_INTERNAL_SKILLS", "1"),
+        ("CI", "true"),
+    ]);
+    let env = create_cli_test_environment(Some(&overrides));
+    for (k, v) in &overrides {
+        assert_eq!(env.get(k), Some(v));
+    }
+    let stub_env = stub::create_cli_test_environment(Some(&overrides));
+    assert_eq!(stub_env.get("HOME"), Some(&"/tmp/home".to_string()));
+}
+#[test]
+fn lists_ambient_agent_and_ci_variables() {
+    let env = env_of(&[
+        ("OPENCODE", "1"),
+        ("claudecode", "1"),
+        ("CI", "true"),
+        ("PATH", "/bin"),
+        ("HOME", "/h"),
+    ]);
+    let mut keys = ambient_agent_env_keys(&env);
+    keys.sort();
+    assert_eq!(keys, vec!["CI", "OPENCODE", "claudecode"]);
+    let _ = stub::ambient_agent_env_keys(&env);
+}
+#[test]
+fn tests_stub_run_cli_output_and_async_variants() {
+    let result = run_cli_async(&[], None, None, None);
+    assert_eq!(result.exit_code, 0);
+    let output = run_cli_output(&[], None);
+    assert!(!output.is_empty());
+    let env = env_of(&[("AI_AGENT", "codex")]);
+    let _ = stub::run_cli_async(&[], None, Some(&env), None);
+    let _ = stub::run_cli_output(&[], None);
+}
+#[test]
+fn run_cli_outputs_stdout_or_stderr() {
+    let result = run_cli(&[], None, None, None, None);
+    let output = run_cli_output(&[], None);
+    assert_eq!(
+        output,
+        if result.stdout.is_empty() {
+            result.stderr
+        } else {
+            result.stdout
+        }
+    );
+}

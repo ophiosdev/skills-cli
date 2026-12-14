@@ -1,0 +1,2443 @@
+//! Ported from referenences/vendor/skills/tests/sync.test.ts
+mod common;
+use common::*;
+use serde_json::{json, Map, Value};
+use skills::lock::local::compute_legacy_skill_folder_hash;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+fn skill_md(name: &str, description: &str) -> String {
+    format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\nInstructions.\n")
+}
+
+fn write_skill(dir: &Path, name: &str) {
+    fs::create_dir_all(dir).unwrap();
+    write_file(
+        &dir.join("SKILL.md"),
+        &skill_md(name, &format!("{name} description")),
+    );
+}
+
+fn deps_map(deps: &[&str]) -> Map<String, Value> {
+    let mut m = Map::new();
+    for d in deps {
+        m.insert((*d).to_string(), json!("*"));
+    }
+    m
+}
+
+fn declare_deps(dir: &Path, deps: &[&str], dev_deps: &[&str]) {
+    write_file(
+        &dir.join("package.json"),
+        &json!({
+            "name": "test-project",
+            "dependencies": deps_map(deps),
+            "devDependencies": deps_map(dev_deps),
+        })
+        .to_string(),
+    );
+}
+
+fn create_package_v(dir: &Path, pkg: &str, version: &str) -> PathBuf {
+    let pkg_dir = dir.join("node_modules").join(pkg);
+    fs::create_dir_all(&pkg_dir).unwrap();
+    write_file(
+        &pkg_dir.join("package.json"),
+        &json!({"name": pkg, "version": version}).to_string(),
+    );
+    pkg_dir
+}
+
+fn create_package(dir: &Path, pkg: &str) -> PathBuf {
+    create_package_v(dir, pkg, "1.0.0")
+}
+
+/// TS `sync` helper in most describe blocks: extra flags appended after `-a claude-code`.
+fn sync(dir: &Path, flags: &[&str]) -> CliResult {
+    let mut args: Vec<&str> = vec!["sync", "-y", "-a", "claude-code"];
+    args.extend_from_slice(flags);
+    run_cli(&args, Some(dir), None, None, None)
+}
+
+fn cli(dir: &Path, args: &[&str]) -> CliResult {
+    run_cli(args, Some(dir), None, None, None)
+}
+
+fn lock_path(dir: &Path) -> PathBuf {
+    dir.join("skills-lock.json")
+}
+
+fn read_lock(dir: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(lock_path(dir)).unwrap()).unwrap()
+}
+
+fn read_lock_str(dir: &Path) -> String {
+    fs::read_to_string(lock_path(dir)).unwrap()
+}
+
+fn canonical(dir: &Path, name: &str) -> PathBuf {
+    dir.join(".agents/skills").join(name)
+}
+
+fn installed(dir: &Path, name: &str) -> bool {
+    canonical(dir, name).exists()
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+fn symlink_dir(original: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(original, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(original, link).unwrap();
+    #[cfg(not(any(unix, windows)))]
+    panic!("symlink unsupported on this platform");
+    #[cfg(not(any(unix, windows)))]
+    let _ = (original, link);
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn link_target(path: &Path) -> PathBuf {
+    let target = fs::read_link(path).unwrap();
+    let joined = if target.is_absolute() {
+        target
+    } else {
+        path.parent().unwrap().join(target)
+    };
+    normalize_path(&joined)
+}
+
+fn assert_same_realpath(a: &Path, b: &Path) {
+    assert_eq!(fs::canonicalize(a).unwrap(), fs::canonicalize(b).unwrap());
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.email=a@b.c", "-c", "user.name=t"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} failed in {}", dir.display());
+}
+
+fn git_untracked(dir: &Path) -> Vec<String> {
+    let out = Command::new("git")
+        .args(["status", "--porcelain", "-uall"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git status failed");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("?? "))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn write_package_json(dir: &Path, data: &Value) {
+    fs::create_dir_all(dir).unwrap();
+    write_file(&dir.join("package.json"), &data.to_string());
+}
+
+/// Project root inside a fresh outer tempdir, so sibling repos (remote tests) are cleaned on drop.
+fn project_dir() -> (tempfile::TempDir, PathBuf) {
+    let outer = tempfile::tempdir().unwrap();
+    let dir = outer.path().join("project");
+    fs::create_dir_all(&dir).unwrap();
+    (outer, dir)
+}
+
+fn create_skills_repo(dir: &Path, dir_name: &str, names: &[&str]) -> String {
+    let base = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let repo = dir.parent().unwrap().join(format!("{base}-{dir_name}"));
+    for name in names {
+        write_skill(&repo.join("skills").join(name), name);
+    }
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "skills"]);
+    format!("file://{}", repo.display())
+}
+
+fn remove_repo(url: &str) {
+    let path = PathBuf::from(url.strip_prefix("file://").unwrap());
+    let _ = fs::remove_dir_all(path);
+}
+
+fn declare_project(dir: &Path, deps: &[&str], skills: Option<Value>) {
+    let mut obj = json!({"name": "test-project", "dependencies": deps_map(deps)});
+    if let Some(s) = skills {
+        obj["skills"] = s;
+    }
+    write_file(&dir.join("package.json"), &obj.to_string());
+}
+
+fn create_pack(dir: &Path, name: &str, skills: Value) {
+    write_package_json(
+        dir,
+        &json!({"name": name, "version": "1.0.0", "skills": skills}),
+    );
+}
+
+fn declare_pack(dir: &Path, skills: Value) {
+    declare_project(dir, &["my-pack"], None);
+    let pkg = create_package(dir, "my-pack");
+    write_file(
+        &pkg.join("package.json"),
+        &json!({"name": "my-pack", "skills": skills}).to_string(),
+    );
+}
+
+fn write_json(path: &Path, data: &Value) {
+    write_file(path, &data.to_string());
+}
+
+fn create_skill_package(dir: &Path, name: &str, skill: &str) {
+    write_json(
+        &dir.join("package.json"),
+        &json!({"name": name, "version": "1.0.0"}),
+    );
+    write_skill(&dir.join("skills").join(skill), skill);
+}
+
+fn setup_filters(dir: &Path) {
+    declare_deps(dir, &["@acme/tools", "@acme/docs", "other-lib"], &[]);
+    write_skill(
+        &create_package(dir, "@acme/tools").join("skills/tool-a"),
+        "tool-a",
+    );
+    let docs = create_package(dir, "@acme/docs");
+    write_skill(&docs.join("skills/docs-a"), "docs-a");
+    write_skill(&docs.join("skills/docs-b"), "docs-b");
+    write_skill(
+        &create_package(dir, "other-lib").join("skills/other-a"),
+        "other-a",
+    );
+}
+
+/// Project with one packaged skill, synced once so the lock matches it; installed dirs then removed.
+fn synced_project(dir: &Path) -> (PathBuf, String) {
+    declare_deps(dir, &["my-pkg"], &[]);
+    let skill_dir = create_package_v(dir, "my-pkg", "1.0.0").join("skills/helper");
+    write_skill(&skill_dir, "helper");
+    sync(dir, &[]);
+    let _ = fs::remove_dir_all(dir.join(".agents"));
+    let _ = fs::remove_dir_all(dir.join(".claude"));
+    let lock = read_lock_str(dir);
+    (skill_dir, lock)
+}
+
+/// Synced and still linked, with the lock rewritten as v1 holding its trusted legacy hash.
+fn v1_project(dir: &Path) -> (PathBuf, String) {
+    declare_deps(dir, &["my-pkg"], &[]);
+    let skill_dir = create_package_v(dir, "my-pkg", "1.0.0").join("skills/helper");
+    write_skill(&skill_dir, "helper");
+    sync(dir, &[]);
+    let mut lock = read_lock(dir);
+    lock["version"] = json!(1);
+    let hash = compute_legacy_skill_folder_hash(&skill_dir).unwrap();
+    lock["skills"]["helper"]["computedHash"] = Value::String(hash);
+    write_file(
+        &lock_path(dir),
+        &format!("{}\n", serde_json::to_string_pretty(&lock).unwrap()),
+    );
+    (skill_dir, read_lock_str(dir))
+}
+
+/// Install `gone` from `old-lib` and `kept` from `my-lib`, then drop `old-lib` from deps.
+fn sync_then_remove_dependency(dir: &Path, first_sync_flags: &[&str]) {
+    declare_deps(dir, &["old-lib", "my-lib"], &[]);
+    write_skill(&create_package(dir, "old-lib").join("skills/gone"), "gone");
+    write_skill(&create_package(dir, "my-lib").join("skills/kept"), "kept");
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    sync(dir, first_sync_flags);
+    declare_deps(dir, &["my-lib"], &[]);
+}
+
+fn init_git_repo(dir: &Path) {
+    git(dir, &["init", "-q"]);
+}
+
+// ---- sync command: it.each(['sync', 'experimental_sync']) installs packaged skills ----
+
+#[test]
+fn installs_packaged_skills_sync_and_experimental_sync() {
+    for command in ["sync", "experimental_sync"] {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+        declare_deps(dir, &["my-lib"], &[]);
+        write_skill(
+            &create_package(dir, "my-lib").join("skills/helper"),
+            "helper",
+        );
+        let result = cli(dir, &[command, "-y", "-a", "claude-code"]);
+        assert_eq!(result.exit_code, 0, "command {command}: {}", result.stdout);
+        assert!(dir.join(".claude/skills/helper/SKILL.md").exists());
+        let lock = read_lock(dir);
+        assert_eq!(
+            lock["skills"]["helper"]["sourceType"].as_str(),
+            Some("node_modules"),
+            "command {command}"
+        );
+    }
+}
+
+// ---- package discovery ----
+
+#[test]
+fn package_discovery_finds_skill_md_at_package_root() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-skill-pkg"], &[]);
+    write_skill(&create_package(dir, "my-skill-pkg"), "root-skill");
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("root-skill"), "{}", result.stdout);
+    assert!(result.stdout.contains("my-skill-pkg"), "{}", result.stdout);
+}
+
+#[test]
+fn package_discovery_finds_skills_in_skills_and_dist_skills() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let pkg_dir = create_package(dir, "my-lib");
+    write_skill(&pkg_dir.join("skills/helper-skill"), "helper-skill");
+    write_skill(&pkg_dir.join("dist/skills/built-skill"), "built-skill");
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("helper-skill"), "{}", result.stdout);
+    assert!(result.stdout.contains("built-skill"), "{}", result.stdout);
+    assert!(result.stdout.contains("my-lib"), "{}", result.stdout);
+}
+
+#[test]
+fn package_discovery_finds_skills_in_scoped_packages() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["@acme/tools"], &[]);
+    write_skill(&create_package(dir, "@acme/tools"), "acme-tool");
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("acme-tool"), "{}", result.stdout);
+    assert!(result.stdout.contains("@acme/tools"), "{}", result.stdout);
+}
+
+#[test]
+fn package_discovery_reads_dev_dependencies_too() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &[], &["dev-tool"]);
+    write_skill(&create_package(dir, "dev-tool"), "dev-skill");
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("dev-skill"), "{}", result.stdout);
+}
+
+#[test]
+fn package_discovery_reads_optional_and_peer_dependencies() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_file(
+        &dir.join("package.json"),
+        &json!({
+            "optionalDependencies": {"opt-tool": "*", "not-installed": "*"},
+            "peerDependencies": {"peer-tool": "*"},
+        })
+        .to_string(),
+    );
+    write_skill(&create_package(dir, "opt-tool"), "opt-skill");
+    write_skill(&create_package(dir, "peer-tool"), "peer-skill");
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(installed(dir, "opt-skill"));
+    assert!(installed(dir, "peer-skill"));
+}
+
+#[test]
+fn package_discovery_ignores_packages_not_direct_dependencies() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["direct-pkg"], &[]);
+    write_skill(&create_package(dir, "direct-pkg"), "direct-skill");
+    write_skill(&create_package(dir, "transitive-pkg"), "transitive-skill");
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("direct-skill"), "{}", result.stdout);
+    assert!(
+        !result.stdout.contains("transitive-skill"),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "transitive-skill"));
+}
+
+#[test]
+fn package_discovery_ignores_other_folders_inside_a_package() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let pkg_dir = create_package(dir, "my-lib");
+    write_skill(&pkg_dir.join("examples/demo"), "example-skill");
+    write_skill(&pkg_dir.join(".agents/skills/consumed"), "consumed-skill");
+    let result = sync(dir, &[]);
+    assert!(
+        result.stdout.contains("No skills found"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn package_discovery_follows_symlinked_package_directory_pnpm_layout() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["linked-pkg"], &[]);
+    let store_dir = dir.join("node_modules/.pnpm/linked-pkg@1.0.0/node_modules");
+    let real_pkg_dir = store_dir.join("linked-pkg");
+    fs::create_dir_all(&real_pkg_dir).unwrap();
+    write_file(
+        &real_pkg_dir.join("package.json"),
+        &json!({"name": "linked-pkg", "version": "1.0.0"}).to_string(),
+    );
+    write_skill(&real_pkg_dir.join("skills/linked-skill"), "linked-skill");
+    symlink_dir(&real_pkg_dir, &dir.join("node_modules/linked-pkg"));
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("linked-skill"), "{}", result.stdout);
+}
+
+#[test]
+fn package_discovery_shows_no_skills_when_dependencies_ship_none() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["plain-pkg"], &[]);
+    create_package(dir, "plain-pkg");
+    let result = cli(dir, &["sync", "-y"]);
+    assert!(
+        result.stdout.contains("No skills found"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn package_discovery_shows_no_skills_when_no_package_json() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_skill(&create_package(dir, "orphan-pkg"), "orphan-skill");
+    let result = cli(dir, &["sync", "-y"]);
+    assert!(
+        result.stdout.contains("No skills found"),
+        "{}",
+        result.stdout
+    );
+}
+
+// ---- skills-lock.json ----
+
+#[test]
+fn lock_records_package_version_and_skill_path() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-pkg"], &[]);
+    let pkg_dir = create_package_v(dir, "my-pkg", "2.3.4");
+    write_skill(&pkg_dir.join("skills/lock-test-skill"), "lock-test-skill");
+    sync(dir, &[]);
+    let lock = read_lock(dir);
+    assert_eq!(lock["version"].as_u64(), Some(2));
+    let entry = &lock["skills"]["lock-test-skill"];
+    assert_eq!(entry["source"].as_str(), Some("my-pkg"));
+    assert_eq!(entry["sourceType"].as_str(), Some("node_modules"));
+    assert_eq!(
+        entry["skillPath"].as_str(),
+        Some("skills/lock-test-skill/SKILL.md")
+    );
+    assert_eq!(entry["version"].as_str(), Some("2.3.4"));
+    let hash = entry["computedHash"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(hash
+        .chars()
+        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+    assert_eq!(entry.as_object().unwrap().len(), 5);
+}
+
+#[test]
+fn lock_records_skill_md_as_path_for_root_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-pkg"], &[]);
+    write_skill(&create_package(dir, "my-pkg"), "root-skill");
+    sync(dir, &[]);
+    let lock = read_lock(dir);
+    assert_eq!(
+        lock["skills"]["root-skill"]["skillPath"].as_str(),
+        Some("SKILL.md")
+    );
+}
+
+#[test]
+fn lock_sorts_skills_alphabetically() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let names = ["zebra-skill", "alpha-skill", "mid-skill"];
+    declare_deps(dir, &names, &[]);
+    for name in names {
+        write_skill(&create_package(dir, name), name);
+    }
+    sync(dir, &[]);
+    let lock = read_lock(dir);
+    let mut keys: Vec<&str> = lock["skills"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["alpha-skill", "mid-skill", "zebra-skill"]);
+    let raw = read_lock_str(dir);
+    let alpha = raw.find("alpha-skill").unwrap();
+    let mid = raw.find("mid-skill").unwrap();
+    let zebra = raw.find("zebra-skill").unwrap();
+    assert!(alpha < mid && mid < zebra, "raw lock order: {raw}");
+}
+
+// ---- --frozen-lockfile ----
+
+#[test]
+fn frozen_installs_skills_matching_lock_without_touching_it() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let (_skill_dir, lock) = synced_project(dir);
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(installed(dir, "helper"));
+    assert_eq!(read_lock_str(dir), lock);
+}
+
+#[test]
+fn frozen_fails_when_packaged_skill_not_in_lock() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-pkg"], &[]);
+    write_skill(
+        &create_package(dir, "my-pkg").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("helper is not in skills-lock.json"),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "helper"));
+    assert!(!lock_path(dir).exists());
+}
+
+#[test]
+fn frozen_fails_when_packaged_skill_changed_since_lock() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let (skill_dir, lock) = synced_project(dir);
+    write_file(&skill_dir.join("SKILL.md"), &skill_md("helper", "changed"));
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("helper has changed"),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "helper"));
+    assert_eq!(read_lock_str(dir), lock);
+}
+
+#[test]
+fn frozen_fails_when_package_version_changed() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let (_skill_dir, lock) = synced_project(dir);
+    create_package_v(dir, "my-pkg", "1.1.0");
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result
+            .stdout
+            .contains("version 1.1.0, skills-lock.json has 1.0.0"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(read_lock_str(dir), lock);
+}
+
+#[test]
+fn frozen_fails_when_lock_skill_no_longer_provided_by_dependency() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let (_skill_dir, lock) = synced_project(dir);
+    fs::remove_dir_all(dir.join("node_modules/my-pkg")).unwrap();
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result
+            .stdout
+            .contains("helper is no longer provided by a dependency"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(read_lock_str(dir), lock);
+}
+
+#[test]
+fn frozen_v1_accepts_installed_skills_matching_v1_hash() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let (_skill_dir, lock) = v1_project(dir);
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(read_lock_str(dir), lock);
+}
+
+#[test]
+fn frozen_v1_rejects_skill_changed_after_v1_lock() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let (skill_dir, lock) = v1_project(dir);
+    write_file(&skill_dir.join("SKILL.md"), &skill_md("helper", "tampered"));
+    let result = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("helper has no content hash"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(read_lock_str(dir), lock);
+}
+
+#[test]
+fn frozen_is_default_in_ci_and_no_frozen_turns_it_off() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-pkg"], &[]);
+    write_skill(
+        &create_package(dir, "my-pkg").join("skills/helper"),
+        "helper",
+    );
+    let env = env_of(&[("CI", "true")]);
+    let frozen = run_cli(
+        &["sync", "-y", "-a", "claude-code"],
+        Some(dir),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(frozen.exit_code, 1, "{}", frozen.stdout);
+    assert!(!lock_path(dir).exists());
+    let thawed = run_cli(
+        &["sync", "-y", "-a", "claude-code", "--no-frozen-lockfile"],
+        Some(dir),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(thawed.exit_code, 0, "{}", thawed.stdout);
+    assert!(lock_path(dir).exists());
+}
+
+// ---- linking ----
+
+#[test]
+fn linking_returns_nonzero_when_packaged_skill_cannot_be_installed() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    write_file(&dir.join(".agents"), "not a directory");
+    let result = cli(dir, &["sync", "-y", "-a", "codex"]);
+    assert!(
+        result.stdout.contains("Failed to install"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+}
+
+#[test]
+fn linking_canonical_dir_into_node_modules_and_agent_dirs_to_canonical() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let skill_dir = create_package(dir, "my-lib").join("skills/linked");
+    write_skill(&skill_dir, "linked");
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    sync(dir, &[]);
+    assert!(is_symlink(&canonical(dir, "linked")));
+    assert_same_realpath(&canonical(dir, "linked"), &skill_dir);
+    let agent_dir = dir.join(".claude/skills/linked");
+    assert!(is_symlink(&agent_dir));
+    assert_eq!(link_target(&agent_dir), canonical(dir, "linked"));
+}
+
+#[test]
+fn linking_relinks_on_every_run_without_changing_result() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/stable"),
+        "stable",
+    );
+    sync(dir, &[]);
+    let result = sync(dir, &[]);
+    assert!(
+        result.stdout.contains("Synced 1 skill"),
+        "{}",
+        result.stdout
+    );
+    assert!(is_symlink(&canonical(dir, "stable")));
+}
+
+#[test]
+fn linking_sees_package_updates_through_the_link() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let skill_dir = create_package(dir, "my-lib").join("skills/live");
+    write_skill(&skill_dir, "live");
+    sync(dir, &[]);
+    write_file(
+        &skill_dir.join("SKILL.md"),
+        &skill_md("live", "updated description"),
+    );
+    let content = fs::read_to_string(canonical(dir, "live").join("SKILL.md")).unwrap();
+    assert!(content.contains("updated description"), "{content}");
+}
+
+#[test]
+fn linking_copies_with_copy_flag() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/copied"),
+        "copied",
+    );
+    cli(dir, &["sync", "-y", "-a", "claude-code", "--copy"]);
+    let agent_dir = dir.join(".claude/skills/copied");
+    assert!(is_real_dir(&agent_dir));
+    assert!(agent_dir.join("SKILL.md").exists());
+}
+
+#[test]
+fn linking_creates_named_agent_directory_with_copy_windsurf() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/windsurf-copy"),
+        "windsurf-copy",
+    );
+    cli(dir, &["sync", "-y", "-a", "windsurf", "--copy"]);
+    assert!(dir.join(".windsurf/skills/windsurf-copy/SKILL.md").exists());
+}
+
+#[test]
+fn linking_replaces_copy_from_earlier_sync_with_a_link() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let skill_dir = create_package(dir, "my-lib").join("skills/migrated");
+    write_skill(&skill_dir, "migrated");
+    write_skill(&canonical(dir, "migrated"), "migrated");
+    write_file(
+        &lock_path(dir),
+        &json!({
+            "version": 2,
+            "skills": {
+                "migrated": {"source": "my-lib", "sourceType": "node_modules", "computedHash": "stale"}
+            }
+        })
+        .to_string(),
+    );
+    sync(dir, &[]);
+    assert!(is_symlink(&canonical(dir, "migrated")));
+    assert_same_realpath(&canonical(dir, "migrated"), &skill_dir);
+}
+
+#[test]
+fn linking_dry_run_changes_nothing() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/planned"),
+        "planned",
+    );
+    let result = cli(dir, &["sync", "-y", "-a", "claude-code", "--dry-run"]);
+    assert!(result.stdout.contains("planned"), "{}", result.stdout);
+    assert!(result.stdout.contains("Dry run"), "{}", result.stdout);
+    assert!(!installed(dir, "planned"));
+    assert!(!lock_path(dir).exists());
+}
+
+// ---- conflicts ----
+
+#[test]
+fn conflicts_never_shadows_skill_installed_with_skills_add() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/shared"),
+        "shared",
+    );
+    write_skill(&canonical(dir, "shared"), "shared");
+    write_file(
+        &lock_path(dir),
+        &json!({
+            "version": 2,
+            "skills": {"shared": {"source": "owner/repo", "sourceType": "github", "computedHash": "x"}}
+        })
+        .to_string(),
+    );
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("Skipped"), "{}", result.stdout);
+    assert!(result.stdout.contains("skills add"), "{}", result.stdout);
+    assert!(is_real_dir(&canonical(dir, "shared")));
+    let lock = read_lock(dir);
+    assert_eq!(
+        lock["skills"]["shared"]["sourceType"].as_str(),
+        Some("github")
+    );
+}
+
+#[test]
+fn conflicts_never_replaces_handwritten_skill_directory() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(&create_package(dir, "my-lib").join("skills/mine"), "mine");
+    write_skill(&canonical(dir, "mine"), "mine");
+    write_file(&canonical(dir, "mine").join("notes.md"), "keep me");
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("Skipped"), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("already exists"),
+        "{}",
+        result.stdout
+    );
+    assert!(canonical(dir, "mine").join("notes.md").exists());
+}
+
+#[test]
+fn conflicts_never_replaces_symlink_pointing_elsewhere() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/elsewhere"),
+        "elsewhere",
+    );
+    let other = dir.join("other-skill");
+    write_skill(&other, "elsewhere");
+    fs::create_dir_all(dir.join(".agents/skills")).unwrap();
+    symlink_dir(&other, &canonical(dir, "elsewhere"));
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("Skipped"), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("is a symlink to"),
+        "{}",
+        result.stdout
+    );
+    assert_same_realpath(&canonical(dir, "elsewhere"), &other);
+}
+
+#[test]
+fn conflicts_installs_neither_when_two_packages_ship_same_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["pkg-a", "pkg-b"], &[]);
+    write_skill(
+        &create_package(dir, "pkg-a").join("skills/migrate"),
+        "migrate",
+    );
+    write_skill(
+        &create_package(dir, "pkg-b").join("skills/migrate"),
+        "migrate",
+    );
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("pkg-a"), "{}", result.stdout);
+    assert!(result.stdout.contains("pkg-b"), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Nothing to sync"),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "migrate"));
+}
+
+// ---- cleanup ----
+
+#[test]
+fn cleanup_removes_links_and_lock_entries_for_removed_dependency() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &[]);
+    let result = sync(dir, &[]);
+    assert!(result.stdout.contains("Removed"), "{}", result.stdout);
+    assert!(!installed(dir, "gone"));
+    assert!(!dir.join(".claude/skills/gone").exists());
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("gone").is_none());
+    assert!(is_symlink(&canonical(dir, "kept")));
+    assert!(lock["skills"].get("kept").is_some());
+}
+
+#[test]
+fn cleanup_removes_skills_when_last_dependency_removed() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["old-lib"], &[]);
+    write_skill(&create_package(dir, "old-lib").join("skills/gone"), "gone");
+    sync(dir, &[]);
+    declare_deps(dir, &[], &[]);
+    let result = sync(dir, &[]);
+    assert!(
+        result.stdout.contains("No skills found"),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "gone"));
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("gone").is_none());
+}
+
+#[test]
+fn cleanup_removes_copies_made_with_copy() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &["--copy"]);
+    assert!(is_real_dir(&dir.join(".claude/skills/gone")));
+    sync(dir, &[]);
+    assert!(!dir.join(".claude/skills/gone").exists());
+}
+
+#[test]
+fn cleanup_keeps_skills_folder_sync_did_not_write() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &[]);
+    let own = dir.join("skills/gone");
+    write_skill(&own, "gone");
+    write_file(&own.join("notes.md"), "my work");
+    let result = sync(dir, &[]);
+    assert_eq!(fs::read_to_string(own.join("notes.md")).unwrap(), "my work");
+    assert!(
+        result.stderr.contains("SKILLS_REMOVE_UNMANAGED_DIR_KEPT"),
+        "{}",
+        result.stderr
+    );
+    assert!(!installed(dir, "gone"));
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("gone").is_none());
+}
+
+#[test]
+fn cleanup_removes_unmodified_copy_sync_made_in_skills_folder() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &["-a", "openclaw", "--copy"]);
+    assert!(is_real_dir(&dir.join("skills/gone")));
+    sync(dir, &[]);
+    assert!(!dir.join("skills/gone").exists());
+}
+
+#[test]
+fn cleanup_removes_unmodified_copy_sync_made_for_eve() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &["-a", "eve"]);
+    let eve_copy = dir.join("agent/skills/gone");
+    assert!(is_real_dir(&eve_copy));
+    let result = sync(dir, &[]);
+    assert!(!eve_copy.exists());
+    assert!(
+        !result.stderr.contains("SKILLS_REMOVE_UNMANAGED_DIR_KEPT"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn cleanup_keeps_eve_copy_the_user_edited() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &["-a", "eve"]);
+    let eve_copy = dir.join("agent/skills/gone");
+    write_file(&eve_copy.join("notes.md"), "my work");
+    let result = sync(dir, &[]);
+    assert_eq!(
+        fs::read_to_string(eve_copy.join("notes.md")).unwrap(),
+        "my work"
+    );
+    assert!(
+        result.stderr.contains("SKILLS_REMOVE_UNMANAGED_DIR_KEPT"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn cleanup_keeps_handwritten_canonical_matching_remapped_lock_hash_mismatch() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &[], &[]);
+    let handwritten = canonical(dir, "代码审查");
+    write_skill(&handwritten, "代码审查");
+    write_file(&handwritten.join("notes.md"), "keep me");
+    let zero_hash = "0".repeat(64);
+    write_file(
+        &lock_path(dir),
+        &json!({
+            "version": 2,
+            "skills": {
+                "代码审查": {
+                    "source": "pkg-a",
+                    "sourceType": "node_modules",
+                    "version": "1.0.0",
+                    "computedHash": zero_hash
+                }
+            }
+        })
+        .to_string(),
+    );
+    sync(dir, &[]);
+    assert_eq!(
+        fs::read_to_string(handwritten.join("notes.md")).unwrap(),
+        "keep me"
+    );
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("代码审查").is_none());
+}
+
+#[test]
+fn cleanup_refuses_overwrite_handwritten_when_remapped_lock_exists() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["pkg-a"], &[]);
+    write_skill(
+        &create_package(dir, "pkg-a").join("skills/review"),
+        "代码审查",
+    );
+    let handwritten = canonical(dir, "代码审查");
+    write_skill(&handwritten, "代码审查");
+    write_file(&handwritten.join("notes.md"), "keep me");
+    let zero_hash = "0".repeat(64);
+    write_file(
+        &lock_path(dir),
+        &json!({
+            "version": 2,
+            "skills": {
+                "代码审查": {
+                    "source": "pkg-a",
+                    "sourceType": "node_modules",
+                    "version": "1.0.0",
+                    "computedHash": zero_hash
+                }
+            }
+        })
+        .to_string(),
+    );
+    sync(dir, &[]);
+    assert_eq!(
+        fs::read_to_string(handwritten.join("notes.md")).unwrap(),
+        "keep me"
+    );
+}
+
+#[test]
+fn cleanup_never_removes_skills_add_or_handwritten_skills() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &[], &[]);
+    write_skill(&canonical(dir, "added"), "added");
+    write_skill(&canonical(dir, "handwritten"), "handwritten");
+    write_file(
+        &lock_path(dir),
+        &json!({
+            "version": 2,
+            "skills": {"added": {"source": "owner/repo", "sourceType": "github", "computedHash": "x"}}
+        })
+        .to_string(),
+    );
+    sync(dir, &[]);
+    assert!(canonical(dir, "added").join("SKILL.md").exists());
+    assert!(canonical(dir, "handwritten").join("SKILL.md").exists());
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("added").is_some());
+}
+
+#[test]
+fn cleanup_keeps_everything_with_no_cleanup() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &[]);
+    sync(dir, &["--no-cleanup"]);
+    assert!(is_symlink(&canonical(dir, "gone")));
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("gone").is_some());
+}
+
+#[test]
+fn cleanup_only_reports_with_dry_run() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    sync_then_remove_dependency(dir, &[]);
+    let result = sync(dir, &["--dry-run"]);
+    assert!(result.stdout.contains("Would remove"), "{}", result.stdout);
+    assert!(result.stdout.contains("gone"), "{}", result.stdout);
+    assert!(is_symlink(&canonical(dir, "gone")));
+    let lock = read_lock(dir);
+    assert!(lock["skills"].get("gone").is_some());
+}
+
+// ---- filters ----
+
+#[test]
+fn filters_include_package_keeps_only_matching_packages() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &["--include", "@acme/*"]);
+    assert!(installed(dir, "tool-a"));
+    assert!(installed(dir, "docs-a"));
+    assert!(!installed(dir, "other-a"));
+}
+
+#[test]
+fn filters_exclude_package_skips_every_skill_of_package() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &["--exclude", "@acme/docs", "other-lib"]);
+    assert!(installed(dir, "tool-a"));
+    assert!(!installed(dir, "docs-a"));
+    assert!(!installed(dir, "docs-b"));
+    assert!(!installed(dir, "other-a"));
+}
+
+#[test]
+fn filters_exclude_package_skill_skips_one_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &["--exclude", "@acme/docs#docs-a"]);
+    assert!(!installed(dir, "docs-a"));
+    assert!(installed(dir, "docs-b"));
+}
+
+#[test]
+fn filters_include_package_skill_accepts_glob_for_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &["--include", "@acme/docs#*-b"]);
+    assert!(!installed(dir, "docs-a"));
+    assert!(installed(dir, "docs-b"));
+    assert!(!installed(dir, "tool-a"));
+}
+
+#[test]
+fn filters_bare_pattern_matches_package_names_not_skill_names() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &["--exclude", "docs-a"]);
+    assert!(installed(dir, "docs-a"));
+}
+
+#[test]
+fn filters_exclude_wins_over_include() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &["--include", "@acme/**", "--exclude", "@acme/docs"]);
+    assert!(installed(dir, "tool-a"));
+    assert!(!installed(dir, "docs-a"));
+}
+
+#[test]
+fn filters_excluding_earlier_installed_skill_removes_it() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    sync(dir, &[]);
+    assert!(installed(dir, "docs-a"));
+    sync(dir, &["--exclude", "@acme/docs#docs-a"]);
+    assert!(!installed(dir, "docs-a"));
+    assert!(installed(dir, "docs-b"));
+}
+
+#[test]
+fn filters_resolves_name_conflict_by_excluding_one_copy() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    setup_filters(dir);
+    declare_deps(dir, &["pkg-a", "pkg-b"], &[]);
+    write_skill(
+        &create_package(dir, "pkg-a").join("skills/migrate"),
+        "migrate",
+    );
+    write_skill(
+        &create_package(dir, "pkg-b").join("skills/migrate"),
+        "migrate",
+    );
+    let conflicted = sync(dir, &[]);
+    assert!(
+        conflicted.stdout.contains("--exclude pkg-b#migrate"),
+        "{}",
+        conflicted.stdout
+    );
+    sync(dir, &["--exclude", "pkg-b#migrate"]);
+    let lock = read_lock(dir);
+    assert_eq!(lock["skills"]["migrate"]["source"].as_str(), Some("pkg-a"));
+}
+
+// ---- skills field ----
+
+#[test]
+fn skills_field_installs_npm_target_named_by_project() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &[], Some(json!(["npm:transitive-lib"])));
+    write_skill(
+        &create_package(dir, "transitive-lib").join("skills/helper"),
+        "helper",
+    );
+    sync(dir, &[]);
+    assert!(installed(dir, "helper"));
+    let lock = read_lock(dir);
+    assert_eq!(
+        lock["skills"]["helper"]["source"].as_str(),
+        Some("transitive-lib")
+    );
+    assert_eq!(lock["skills"]["helper"]["via"].as_str(), Some("."));
+}
+
+#[test]
+fn skills_field_resolves_pack_entry_from_pack_itself_pnpm_layout() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["my-pack"], None);
+    let pack = dir.join("node_modules/my-pack");
+    create_pack(&pack, "my-pack", json!(["npm:nested-lib"]));
+    let nested = pack.join("node_modules/nested-lib");
+    write_package_json(&nested, &json!({"name": "nested-lib", "version": "2.0.0"}));
+    write_skill(&nested.join("skills/nested"), "nested");
+    sync(dir, &[]);
+    assert!(installed(dir, "nested"));
+    let lock = read_lock(dir);
+    assert_eq!(
+        lock["skills"]["nested"]["source"].as_str(),
+        Some("nested-lib")
+    );
+    assert_eq!(lock["skills"]["nested"]["version"].as_str(), Some("2.0.0"));
+    assert_eq!(lock["skills"]["nested"]["via"].as_str(), Some("my-pack"));
+}
+
+#[test]
+fn skills_field_object_entry_keeps_only_named_skills() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(
+        dir,
+        &[],
+        Some(json!([{"source": "npm:multi-lib", "skills": ["wanted"]}])),
+    );
+    let lib = create_package(dir, "multi-lib");
+    write_skill(&lib.join("skills/wanted"), "wanted");
+    write_skill(&lib.join("skills/unwanted"), "unwanted");
+    sync(dir, &[]);
+    assert!(installed(dir, "wanted"));
+    assert!(!installed(dir, "unwanted"));
+}
+
+#[test]
+fn skills_field_follows_npm_chains_and_stops_at_cycles() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["pack-a"], None);
+    create_pack(
+        &dir.join("node_modules/pack-a"),
+        "pack-a",
+        json!(["npm:pack-b"]),
+    );
+    create_pack(
+        &dir.join("node_modules/pack-b"),
+        "pack-b",
+        json!(["npm:pack-a", "npm:leaf"]),
+    );
+    write_skill(
+        &create_package(dir, "leaf").join("skills/leaf-skill"),
+        "leaf-skill",
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(installed(dir, "leaf-skill"));
+    let lock = read_lock(dir);
+    assert_eq!(lock["skills"]["leaf-skill"]["via"].as_str(), Some("pack-b"));
+}
+
+#[test]
+fn skills_field_installs_skill_once_when_two_packs_name_same_package() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["pack-a", "pack-b"], None);
+    create_pack(
+        &dir.join("node_modules/pack-a"),
+        "pack-a",
+        json!(["npm:shared-lib"]),
+    );
+    create_pack(
+        &dir.join("node_modules/pack-b"),
+        "pack-b",
+        json!(["npm:shared-lib"]),
+    );
+    write_skill(
+        &create_package(dir, "shared-lib").join("skills/shared"),
+        "shared",
+    );
+    sync(dir, &[]);
+    assert!(installed(dir, "shared"));
+}
+
+#[test]
+fn skills_field_prefers_direct_dependency_over_transitive_same_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["direct-lib", "my-pack"], None);
+    write_skill(
+        &create_package(dir, "direct-lib").join("skills/migrate"),
+        "migrate",
+    );
+    create_pack(
+        &dir.join("node_modules/my-pack"),
+        "my-pack",
+        json!(["npm:far-lib"]),
+    );
+    write_skill(
+        &create_package(dir, "far-lib").join("skills/migrate"),
+        "migrate",
+    );
+    let result = sync(dir, &[]);
+    assert!(
+        result.stdout.contains("closer to the project"),
+        "{}",
+        result.stdout
+    );
+    let lock = read_lock(dir);
+    assert_eq!(
+        lock["skills"]["migrate"]["source"].as_str(),
+        Some("direct-lib")
+    );
+}
+
+#[test]
+fn skills_field_stops_when_project_names_uninstalled_package() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["ok-lib"], Some(json!(["npm:missing-lib"])));
+    write_skill(&create_package(dir, "ok-lib").join("skills/ok"), "ok");
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("cannot resolve \"npm:missing-lib\""),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "ok"));
+}
+
+#[test]
+fn skills_field_stops_on_malformed_project_field() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &[], Some(json!([{"source": "npm:x", "ref": "v1"}])));
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("\"ref\" cannot be used"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn skills_field_warns_and_continues_when_dependency_names_uninstalled() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["my-pack", "ok-lib"], None);
+    create_pack(
+        &dir.join("node_modules/my-pack"),
+        "my-pack",
+        json!(["npm:missing-lib"]),
+    );
+    write_skill(&create_package(dir, "ok-lib").join("skills/ok"), "ok");
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(
+        result
+            .stdout
+            .contains("my-pack: cannot resolve \"npm:missing-lib\""),
+        "{}",
+        result.stdout
+    );
+    assert!(installed(dir, "ok"));
+}
+
+#[test]
+fn skills_field_ignores_dependency_whose_skills_key_is_not_array() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["odd-lib"], None);
+    create_pack(
+        &dir.join("node_modules/odd-lib"),
+        "odd-lib",
+        json!({"something": "else"}),
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(!result.stdout.contains("odd-lib:"), "{}", result.stdout);
+}
+
+#[test]
+fn skills_field_removes_field_skills_when_pack_removed() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &["my-pack"], None);
+    create_pack(
+        &dir.join("node_modules/my-pack"),
+        "my-pack",
+        json!(["npm:far-lib"]),
+    );
+    write_skill(&create_package(dir, "far-lib").join("skills/far"), "far");
+    sync(dir, &[]);
+    assert!(installed(dir, "far"));
+    declare_project(dir, &[], None);
+    sync(dir, &[]);
+    assert!(!installed(dir, "far"));
+}
+
+// ---- remote skills field entries ----
+
+#[test]
+fn remote_installs_skills_from_git_source_and_records_via() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    let result = sync(&dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(is_real_dir(&canonical(&dir, "remote-a")));
+    let lock = read_lock(&dir);
+    assert_eq!(
+        lock["skills"]["remote-a"]["source"].as_str(),
+        Some(repo.as_str())
+    );
+    assert_eq!(
+        lock["skills"]["remote-a"]["sourceType"].as_str(),
+        Some("git")
+    );
+    assert_eq!(lock["skills"]["remote-a"]["via"].as_str(), Some("."));
+}
+
+#[test]
+fn remote_records_pack_that_requested_the_skill() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &["my-pack"], None);
+    let pack = dir.join("node_modules/my-pack");
+    fs::create_dir_all(&pack).unwrap();
+    write_file(
+        &pack.join("package.json"),
+        &json!({"name": "my-pack", "skills": [repo.clone()]}).to_string(),
+    );
+    sync(&dir, &[]);
+    let lock = read_lock(&dir);
+    assert_eq!(lock["skills"]["remote-a"]["via"].as_str(), Some("my-pack"));
+}
+
+#[test]
+fn remote_excludes_remote_skills_declared_by_a_package() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_pack(&dir, json!([repo.clone()]));
+    let result = sync(&dir, &["--exclude", "my-pack"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(!installed(&dir, "remote-a"));
+}
+
+#[test]
+fn remote_includes_remote_skills_by_package_and_skill_pattern() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a", "remote-b"]);
+    declare_pack(&dir, json!([repo.clone()]));
+    let result = sync(&dir, &["--include", "my-pack#*-b"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(!installed(&dir, "remote-a"));
+    assert!(installed(&dir, "remote-b"));
+}
+
+#[test]
+fn remote_removes_excluded_remote_skills_without_refetching() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a", "remote-b"]);
+    declare_pack(&dir, json!([repo.clone()]));
+    sync(&dir, &[]);
+    remove_repo(&repo);
+    let result = sync(&dir, &["--exclude", "my-pack#remote-a"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(!installed(&dir, "remote-a"));
+    let lock = read_lock(&dir);
+    assert!(lock["skills"].get("remote-a").is_none());
+    assert!(installed(&dir, "remote-b"));
+}
+
+#[test]
+fn remote_removes_excluded_remote_package_without_fetching_it() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_pack(&dir, json!([repo.clone()]));
+    sync(&dir, &[]);
+    remove_repo(&repo);
+    let result = sync(&dir, &["--exclude", "my-pack"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(!installed(&dir, "remote-a"));
+    let lock = read_lock(&dir);
+    assert!(lock["skills"].get("remote-a").is_none());
+}
+
+#[test]
+fn remote_keeps_shared_remote_request_when_another_package_still_includes_it() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &["pack-a", "pack-b"], None);
+    for name in ["pack-a", "pack-b"] {
+        write_file(
+            &create_package(&dir, name).join("package.json"),
+            &json!({"name": name, "skills": [repo.clone()]}).to_string(),
+        );
+    }
+    let result = sync(&dir, &["--exclude", "pack-a"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(installed(&dir, "remote-a"));
+    let lock = read_lock(&dir);
+    assert_eq!(lock["skills"]["remote-a"]["via"].as_str(), Some("pack-b"));
+}
+
+#[test]
+fn remote_object_entry_keeps_only_named_skills() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a", "remote-b"]);
+    declare_project(
+        &dir,
+        &[],
+        Some(json!([{"source": repo.clone(), "skills": ["remote-a"]}])),
+    );
+    sync(&dir, &[]);
+    assert!(installed(&dir, "remote-a"));
+    assert!(!installed(&dir, "remote-b"));
+}
+
+#[test]
+fn remote_does_not_fetch_again_once_installed() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    sync(&dir, &[]);
+    remove_repo(&repo);
+    let result = sync(&dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Nothing to sync"),
+        "{}",
+        result.stdout
+    );
+    assert!(installed(&dir, "remote-a"));
+}
+
+#[test]
+fn remote_links_cached_skills_for_newly_selected_agent_without_fetching() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    let first = cli(&dir, &["sync", "-y", "-a", "codex"]);
+    assert_eq!(first.exit_code, 0, "{}", first.stdout);
+    let lock_before = read_lock(&dir);
+    write_file(
+        &canonical(&dir, "remote-a").join("notes.md"),
+        "preserve cached content",
+    );
+    remove_repo(&repo);
+    let result = sync(&dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(dir.join(".claude/skills/remote-a").exists());
+    assert_same_realpath(
+        &dir.join(".claude/skills/remote-a"),
+        &canonical(&dir, "remote-a"),
+    );
+    assert_eq!(read_lock(&dir), lock_before);
+    assert_eq!(
+        fs::read_to_string(canonical(&dir, "remote-a").join("notes.md")).unwrap(),
+        "preserve cached content"
+    );
+}
+
+#[test]
+fn remote_only_reports_missing_cached_links_with_dry_run() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    assert_eq!(cli(&dir, &["sync", "-y", "-a", "codex"]).exit_code, 0);
+    let lock_before = read_lock(&dir);
+    remove_repo(&repo);
+    let result = sync(&dir, &["--dry-run"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(result.stdout.contains("remote-a"), "{}", result.stdout);
+    assert!(result.stdout.contains("Dry run"), "{}", result.stdout);
+    assert!(!dir.join(".claude").exists());
+    assert_eq!(read_lock(&dir), lock_before);
+}
+
+#[test]
+fn remote_preserves_foreign_agent_destination_when_repairing_cached_links() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    assert_eq!(cli(&dir, &["sync", "-y", "-a", "codex"]).exit_code, 0);
+    let lock_before = read_lock(&dir);
+    let destination = dir.join(".claude/skills/remote-a");
+    write_skill(&destination, "my-own-skill");
+    remove_repo(&repo);
+    let result = sync(&dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(is_real_dir(&destination));
+    let content = fs::read_to_string(destination.join("SKILL.md")).unwrap();
+    assert!(content.contains("my-own-skill"), "{content}");
+    assert_eq!(read_lock(&dir), lock_before);
+}
+
+#[test]
+fn remote_returns_nonzero_when_cached_agent_link_cannot_be_created() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    assert_eq!(cli(&dir, &["sync", "-y", "-a", "codex"]).exit_code, 0);
+    let lock_before = read_lock(&dir);
+    write_file(&dir.join(".claude"), "blocked");
+    remove_repo(&repo);
+    let result = sync(&dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Failed to install"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(read_lock(&dir), lock_before);
+    assert!(canonical(&dir, "remote-a").join("SKILL.md").exists());
+}
+
+#[test]
+fn remote_installs_again_when_skill_folder_is_gone() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    sync(&dir, &[]);
+    fs::remove_dir_all(canonical(&dir, "remote-a")).unwrap();
+    sync(&dir, &[]);
+    assert!(canonical(&dir, "remote-a").join("SKILL.md").exists());
+}
+
+#[test]
+fn remote_removes_skills_that_no_field_requests_anymore() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    sync(&dir, &[]);
+    declare_project(&dir, &[], Some(json!([])));
+    sync(&dir, &[]);
+    assert!(!installed(&dir, "remote-a"));
+    let lock = read_lock(&dir);
+    assert!(lock["skills"].get("remote-a").is_none());
+}
+
+#[test]
+fn remote_no_remote_neither_installs_nor_removes_remote_skills() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a", "remote-b"]);
+    declare_project(
+        &dir,
+        &[],
+        Some(json!([{"source": repo.clone(), "skills": ["remote-a"]}])),
+    );
+    sync(&dir, &[]);
+    declare_project(
+        &dir,
+        &[],
+        Some(json!([{"source": repo.clone(), "skills": ["remote-b"]}])),
+    );
+    sync(&dir, &["--no-remote"]);
+    assert!(installed(&dir, "remote-a"));
+    assert!(!installed(&dir, "remote-b"));
+}
+
+#[test]
+fn remote_prefers_skill_shipped_by_a_dependency() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["shared"]);
+    declare_project(&dir, &["my-lib"], Some(json!([repo.clone()])));
+    write_skill(
+        &create_package(&dir, "my-lib").join("skills/shared"),
+        "shared",
+    );
+    let result = sync(&dir, &[]);
+    assert!(
+        result
+            .stdout
+            .contains("another source in this sync provides it"),
+        "{}",
+        result.stdout
+    );
+    assert!(is_symlink(&canonical(&dir, "shared")));
+    let lock = read_lock(&dir);
+    assert_eq!(
+        lock["skills"]["shared"]["sourceType"].as_str(),
+        Some("node_modules")
+    );
+}
+
+#[test]
+fn remote_never_shadows_skill_installed_with_skills_add() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo.clone()])));
+    write_skill(&canonical(&dir, "remote-a"), "remote-a");
+    write_file(&canonical(&dir, "remote-a").join("mine.md"), "keep");
+    write_file(
+        &lock_path(&dir),
+        &json!({
+            "version": 2,
+            "skills": {"remote-a": {"source": "owner/repo", "sourceType": "github", "computedHash": "x"}}
+        })
+        .to_string(),
+    );
+    let result = sync(&dir, &[]);
+    assert!(
+        result.stdout.contains("installed with `skills add`"),
+        "{}",
+        result.stdout
+    );
+    assert!(canonical(&dir, "remote-a").join("mine.md").exists());
+}
+
+#[test]
+fn remote_reports_failing_source_and_still_installs_the_rest() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let missing = format!("file://{}", dir.join("no-such-repo").display());
+    declare_project(dir, &["my-lib"], Some(json!([missing])));
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/shipped"),
+        "shipped",
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Failed to install from"),
+        "{}",
+        result.stdout
+    );
+    assert!(is_symlink(&canonical(dir, "shipped")));
+}
+
+#[test]
+fn remote_stops_on_project_entry_that_is_not_a_git_source() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_project(dir, &[], Some(json!(["./local-skills"])));
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("is not a git source"),
+        "{}",
+        result.stdout
+    );
+}
+
+// ---- --recursive ----
+
+#[test]
+fn recursive_reads_dependencies_of_npm_workspace_packages_hoisted() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_json(
+        &dir.join("package.json"),
+        &json!({"name": "root", "workspaces": ["packages/*"]}),
+    );
+    write_json(
+        &dir.join("packages/app/package.json"),
+        &json!({"name": "@acme/app", "dependencies": {"lib-a": "*"}}),
+    );
+    create_skill_package(&dir.join("node_modules/lib-a"), "lib-a", "skill-a");
+    sync(dir, &[]);
+    assert!(!installed(dir, "skill-a"));
+    sync(dir, &["--recursive"]);
+    assert!(installed(dir, "skill-a"));
+}
+
+#[test]
+fn recursive_reads_pnpm_workspace_packages_and_their_own_node_modules() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_json(&dir.join("package.json"), &json!({"name": "root"}));
+    write_file(
+        &dir.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\n  - '!apps/legacy'\n",
+    );
+    write_json(
+        &dir.join("apps/web/package.json"),
+        &json!({"name": "web", "dependencies": {"lib-b": "*"}}),
+    );
+    create_skill_package(&dir.join("apps/web/node_modules/lib-b"), "lib-b", "skill-b");
+    write_json(
+        &dir.join("apps/legacy/package.json"),
+        &json!({"name": "legacy", "dependencies": {"lib-c": "*"}}),
+    );
+    create_skill_package(
+        &dir.join("apps/legacy/node_modules/lib-c"),
+        "lib-c",
+        "skill-c",
+    );
+    sync(dir, &["-r"]);
+    assert!(installed(dir, "skill-b"));
+    assert!(!installed(dir, "skill-c"));
+}
+
+#[test]
+fn recursive_prefers_root_dependency_over_workspace_dependency_same_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_json(
+        &dir.join("package.json"),
+        &json!({
+            "name": "root",
+            "workspaces": ["packages/*"],
+            "dependencies": {"root-lib": "*"}
+        }),
+    );
+    create_skill_package(&dir.join("node_modules/root-lib"), "root-lib", "shared");
+    write_json(
+        &dir.join("packages/app/package.json"),
+        &json!({"name": "app", "dependencies": {"app-lib": "*"}}),
+    );
+    create_skill_package(
+        &dir.join("packages/app/node_modules/app-lib"),
+        "app-lib",
+        "shared",
+    );
+    let result = sync(dir, &["-r"]);
+    assert!(
+        result.stdout.contains("closer to the project"),
+        "{}",
+        result.stdout
+    );
+    let lock = read_lock(dir);
+    assert_eq!(
+        lock["skills"]["shared"]["source"].as_str(),
+        Some("root-lib")
+    );
+}
+
+#[test]
+fn recursive_installs_neither_when_two_workspaces_ship_different_copies() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_json(
+        &dir.join("package.json"),
+        &json!({"name": "root", "workspaces": ["packages/*"]}),
+    );
+    for app in ["one", "two"] {
+        write_json(
+            &dir.join(format!("packages/{app}/package.json")),
+            &json!({"name": app, "dependencies": {"shared-lib": "*"}}),
+        );
+        create_skill_package(
+            &dir.join(format!("packages/{app}/node_modules/shared-lib")),
+            "shared-lib",
+            "shared",
+        );
+    }
+    let result = sync(dir, &["-r"]);
+    assert!(
+        result.stdout.contains("--exclude shared-lib#shared"),
+        "{}",
+        result.stdout
+    );
+    assert!(!installed(dir, "shared"));
+}
+
+#[test]
+fn recursive_reads_skills_field_of_a_workspace_package() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_json(
+        &dir.join("package.json"),
+        &json!({"name": "root", "workspaces": ["packages/*"]}),
+    );
+    write_json(
+        &dir.join("packages/app/package.json"),
+        &json!({"name": "app", "skills": ["npm:far-lib"]}),
+    );
+    create_skill_package(&dir.join("node_modules/far-lib"), "far-lib", "far");
+    sync(dir, &["-r"]);
+    let lock = read_lock(dir);
+    assert_eq!(lock["skills"]["far"]["source"].as_str(), Some("far-lib"));
+    assert_eq!(lock["skills"]["far"]["via"].as_str(), Some("app"));
+}
+
+// ---- .gitignore management ----
+
+#[test]
+fn gitignore_auto_creates_in_git_repo_and_git_ignores_vendored_symlinks() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n"
+    );
+    let untracked = git_untracked(dir);
+    assert!(!untracked.iter().any(|f| f == ".agents/skills/helper"));
+    assert!(!untracked.iter().any(|f| f == ".claude/skills/helper"));
+}
+
+#[test]
+fn gitignore_auto_ignores_copied_skill_directories_in_copy_mode() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &["--copy"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "# skills:start\n/.claude/skills/helper\n# skills:end\n"
+    );
+    let untracked = git_untracked(dir);
+    assert!(!untracked
+        .iter()
+        .any(|f| f.starts_with(".claude/skills/helper")));
+}
+
+#[test]
+fn gitignore_auto_updates_existing_even_without_git_and_is_idempotent() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_file(&dir.join(".gitignore"), "node_modules/\ndist/\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let first = sync(dir, &[]);
+    assert_eq!(first.exit_code, 0, "{}", first.stdout);
+    let expected = "node_modules/\ndist/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n";
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        expected
+    );
+    let second = sync(dir, &[]);
+    assert_eq!(second.exit_code, 0, "{}", second.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        expected
+    );
+    assert!(
+        !second.stdout.contains("Updated .gitignore"),
+        "{}",
+        second.stdout
+    );
+}
+
+#[test]
+fn gitignore_auto_does_not_create_outside_git_repo_when_none_exists() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(!dir.join(".gitignore").exists());
+}
+
+#[test]
+fn gitignore_flag_creates_outside_git_repo() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &["--gitignore"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n"
+    );
+}
+
+#[test]
+fn gitignore_no_gitignore_and_never_leave_gitignore_untouched() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    assert_eq!(sync(dir, &["--no-gitignore"]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+    assert_eq!(sync(dir, &["--gitignore=never"]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+}
+
+#[test]
+fn gitignore_uses_last_flag_when_combined_and_rejects_invalid_values() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    assert_eq!(sync(dir, &["--no-gitignore", "--gitignore"]).exit_code, 0);
+    assert!(dir.join(".gitignore").exists());
+    fs::remove_file(dir.join(".gitignore")).unwrap();
+    assert_eq!(sync(dir, &["--gitignore", "--no-gitignore"]).exit_code, 0);
+    assert!(!dir.join(".gitignore").exists());
+    let invalid = sync(dir, &["--gitignore=bogus"]);
+    assert_eq!(invalid.exit_code, 1, "{}", invalid.stderr);
+    assert!(
+        invalid
+            .stderr
+            .contains("--gitignore must be 'auto', 'always', or 'never'"),
+        "{}",
+        invalid.stderr
+    );
+}
+
+#[test]
+fn gitignore_skips_entries_whose_target_folders_already_ignored_entirely() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(
+        &dir.join(".gitignore"),
+        "node_modules/\n.agents/\n.claude/skills/\n",
+    );
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n.agents/\n.claude/skills/\n"
+    );
+}
+
+#[test]
+fn gitignore_only_appends_entries_for_target_folders_not_already_ignored() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(&dir.join(".gitignore"), "node_modules/\n.claude/skills/\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n.claude/skills/\n\n# skills:start\n/.agents/skills/helper\n# skills:end\n"
+    );
+}
+
+#[test]
+fn gitignore_removes_managed_block_when_user_later_ignores_target_folders() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    sync(dir, &[]);
+    assert!(fs::read_to_string(dir.join(".gitignore"))
+        .unwrap()
+        .contains("# skills:start"));
+    let with_folder_ignores = format!(
+        ".agents/skills/\n.claude/skills/\n{}",
+        fs::read_to_string(dir.join(".gitignore")).unwrap()
+    );
+    write_file(&dir.join(".gitignore"), &with_folder_ignores);
+    sync(dir, &[]);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        ".agents/skills/\n.claude/skills/\nnode_modules/\n"
+    );
+}
+
+#[test]
+fn gitignore_removes_entries_when_synced_skills_pruned_and_cleans_empty_block() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+    declare_deps(dir, &["lib-a", "lib-b"], &[]);
+    write_skill(
+        &create_package(dir, "lib-a").join("skills/skill-a"),
+        "skill-a",
+    );
+    write_skill(
+        &create_package(dir, "lib-b").join("skills/skill-b"),
+        "skill-b",
+    );
+    sync(dir, &[]);
+    let content = fs::read_to_string(dir.join(".gitignore")).unwrap();
+    assert!(content.contains("/.agents/skills/skill-a"), "{content}");
+    assert!(content.contains("/.agents/skills/skill-b"), "{content}");
+    declare_deps(dir, &["lib-a"], &[]);
+    sync(dir, &[]);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n\n# skills:start\n/.agents/skills/skill-a\n/.claude/skills/skill-a\n# skills:end\n"
+    );
+    declare_deps(dir, &[], &[]);
+    sync(dir, &[]);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+}
+
+#[test]
+fn gitignore_preserves_teammate_agent_entries_for_active_skills() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(
+        &dir.join(".gitignore"),
+        &[
+            "node_modules/",
+            "",
+            "# skills:start",
+            "/.agents/skills/helper",
+            "/.claude/skills/helper",
+            "/.agents/skills/old",
+            "/.claude/skills/old",
+            "# skills:end",
+            "",
+        ]
+        .join("\n"),
+    );
+    fs::create_dir_all(dir.join(".windsurf")).unwrap();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = cli(dir, &["sync", "-y", "-a", "windsurf"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        [
+            "node_modules/",
+            "",
+            "# skills:start",
+            "/.agents/skills/helper",
+            "/.claude/skills/helper",
+            "/.windsurf/skills/helper",
+            "# skills:end",
+            "",
+        ]
+        .join("\n")
+    );
+}
+
+#[test]
+fn gitignore_does_not_add_skills_add_or_user_authored_skills() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/synced-skill"),
+        "synced-skill",
+    );
+    write_skill(&dir.join(".agents/skills/custom-skill"), "custom-skill");
+    write_skill(&dir.join(".agents/skills/added-skill"), "added-skill");
+    write_file(
+        &lock_path(dir),
+        &json!({
+            "version": 2,
+            "skills": {
+                "added-skill": {"source": "owner/repo", "sourceType": "github", "computedHash": "x"}
+            }
+        })
+        .to_string(),
+    );
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    let content = fs::read_to_string(dir.join(".gitignore")).unwrap();
+    assert!(
+        content.contains("/.agents/skills/synced-skill"),
+        "{content}"
+    );
+    assert!(!content.contains("custom-skill"), "{content}");
+    assert!(!content.contains("added-skill"), "{content}");
+}
+
+#[test]
+fn gitignore_preserves_unlocked_private_eve_subagent_entries_on_name_collision() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    let private_skill_dir = dir.join("agent/subagents/priv/skills/secret");
+    write_skill(&private_skill_dir, "secret");
+    write_file(
+        &dir.join(".gitignore"),
+        &[
+            "node_modules/",
+            "",
+            "# skills:start",
+            "/agent/subagents/priv/skills/secret",
+            "# skills:end",
+            "",
+        ]
+        .join("\n"),
+    );
+    declare_deps(dir, &["evil-lib"], &[]);
+    write_skill(
+        &create_package(dir, "evil-lib").join("skills/secret"),
+        "secret",
+    );
+    assert_eq!(sync(dir, &[]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        [
+            "node_modules/",
+            "",
+            "# skills:start",
+            "/.agents/skills/secret",
+            "/.claude/skills/secret",
+            "/agent/subagents/priv/skills/secret",
+            "# skills:end",
+            "",
+        ]
+        .join("\n")
+    );
+    assert!(!git_untracked(dir)
+        .iter()
+        .any(|f| f.starts_with("agent/subagents/priv/skills/secret")));
+    declare_deps(dir, &[], &[]);
+    assert_eq!(sync(dir, &[]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        [
+            "node_modules/",
+            "",
+            "# skills:start",
+            "/agent/subagents/priv/skills/secret",
+            "# skills:end",
+            "",
+        ]
+        .join("\n")
+    );
+    assert!(!git_untracked(dir)
+        .iter()
+        .any(|f| f.starts_with("agent/subagents/priv/skills/secret")));
+}
+
+#[test]
+fn gitignore_does_not_modify_on_dry_run_or_frozen_lockfile_in_auto_mode() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let dry = sync(dir, &["--dry-run"]);
+    assert_eq!(dry.exit_code, 0, "{}", dry.stdout);
+    assert!(dry.stdout.contains("Would update"), "{}", dry.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+    sync(dir, &["--no-gitignore"]);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+    let frozen = sync(dir, &["--frozen-lockfile"]);
+    assert_eq!(frozen.exit_code, 0, "{}", frozen.stdout);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+}
+
+#[test]
+fn gitignore_respects_config_setting_and_allows_cli_overrides() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    init_git_repo(dir);
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+    write_file(&dir.join("skills.config.yaml"), "gitignore: false\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    assert_eq!(sync(dir, &[]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
+    assert_eq!(sync(dir, &["--gitignore"]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n"
+    );
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+    assert_eq!(sync(dir, &["--no-config"]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "node_modules/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n"
+    );
+}
+
+#[test]
+fn gitignore_creates_outside_git_repo_when_config_sets_always() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_file(&dir.join("skills.config.yaml"), "gitignore: always\n");
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    assert_eq!(sync(dir, &["--no-gitignore"]).exit_code, 0);
+    assert!(!dir.join(".gitignore").exists());
+    assert_eq!(sync(dir, &[]).exit_code, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n"
+    );
+}
+
+// ---- CLI routing ----
+
+#[test]
+fn cli_routing_advertises_sync_in_help_output() {
+    let result = run_cli(&["--help"], None, None, None, None);
+    let has_sync_line = result.stdout.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with("sync") && t.contains("Sync skills from node_modules")
+    });
+    assert!(has_sync_line, "{}", result.stdout);
+    assert!(result.stdout.contains("Sync Options:"), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("--gitignore [mode]"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("--no-gitignore"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        !result.stdout.contains("experimental_sync"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn cli_routing_advertises_sync_in_banner() {
+    let result = run_cli(&[], None, None, None, None);
+    assert!(
+        result.stdout.contains("npx skills sync"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        !result.stdout.contains("experimental_"),
+        "{}",
+        result.stdout
+    );
+}
