@@ -195,6 +195,16 @@ impl EnvGuard {
         Self { saved }
     }
 }
+/// Restores the runtime index-size limit on drop (incl. unwind).
+/// Armed only after a successful setter call; drop uses catch_unwind so a
+/// panicking setter can never abort the test binary (review-001 #2).
+struct RuntimeLimitGuard;
+impl Drop for RuntimeLimitGuard {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(|| set_well_known_max_index_bytes(None));
+    }
+}
+
 impl Drop for EnvGuard {
     fn drop(&mut self) {
         for (k, v) in self.saved.drain(..) {
@@ -1439,6 +1449,7 @@ fn reads_a_larger_index_when_cli_runtime_limit_is_raised_via_setwellknownmaxinde
     let _lock = lock_env();
     let _env = EnvGuard::set(&[]);
     set_well_known_max_index_bytes(Some(2 * 1024 * 1024));
+    let _limit_guard = RuntimeLimitGuard;
     assert_eq!(
         skills::sources::wellknown::get_well_known_max_index_bytes(),
         2 * 1024 * 1024

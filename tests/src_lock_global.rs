@@ -36,14 +36,20 @@ fn with_state_home<T>(f: impl FnOnce(&Path) -> T) -> T {
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // Restores env on drop, including panic unwind (review-001 #4 residual).
+    struct RestoreEnv;
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            set_env("XDG_STATE_HOME", None);
+            set_env("GITHUB_TOKEN", None);
+            set_env("GH_TOKEN", None);
+            set_env("GITEA_TOKEN", None);
+        }
+    }
+    let _restore = RestoreEnv;
     let temp = tempfile::tempdir().unwrap();
     set_env("XDG_STATE_HOME", Some(temp.path().to_str().unwrap()));
-    let result = f(temp.path());
-    set_env("XDG_STATE_HOME", None);
-    set_env("GITHUB_TOKEN", None);
-    set_env("GH_TOKEN", None);
-    set_env("GITEA_TOKEN", None);
-    result
+    f(temp.path())
 }
 
 #[test]
