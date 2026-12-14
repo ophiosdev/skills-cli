@@ -134,7 +134,7 @@ fn spawn_capture() -> (String, Arc<Mutex<Vec<String>>>) {
 fn captured_paths(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .map(|r| r.split_whitespace().nth(1).unwrap_or("").to_string())
         .collect()
@@ -381,7 +381,7 @@ fn installs_from_another_git_host_and_preserves_opted_in_telemetry() {
     assert_eq!(tele_paths.len(), 1, "one telemetry request: {tele_paths:?}");
     let tele_requests: Vec<String> = requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|r| r.contains("/tele/t"))
         .cloned()
@@ -511,7 +511,7 @@ fn does_not_look_up_a_self_hosted_repo_on_the_github_api() {
     // opted-in telemetry event is sent with the source intact.
     let tele_requests: Vec<String> = requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|r| r.contains("/tele/t"))
         .cloned()
@@ -612,7 +612,7 @@ fn track_source_install_suppresses_token_urls_and_sends_clean_install_url() {
     wait_for_telemetry(&requests);
     let sent: Vec<String> = requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|r| r.contains("/tele/t"))
         .cloned()

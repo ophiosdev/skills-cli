@@ -386,7 +386,7 @@ fn run_row(row: Row) {
     // have been downloaded for every row.
     let saw_download = requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|r| r.contains("/api/download/"));
     assert!(

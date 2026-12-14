@@ -303,7 +303,7 @@ fn warns_when_github_cannot_confirm_the_repo_is_public_but_not_for_a_private_rep
     assert_eq!(private_info.private, Some(true));
     assert!(requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|r| r.contains("/repos/owner/repo")));
 
@@ -316,7 +316,7 @@ fn warns_when_github_cannot_confirm_the_repo_is_public_but_not_for_a_private_rep
     assert!(unknown_info.unwrap().is_none());
     assert!(requests2
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|r| r.contains("/repos/owner/repo")));
 }

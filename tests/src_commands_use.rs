@@ -194,7 +194,7 @@ fn reason_for(status: u16) -> &'static str {
 fn request_paths(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .map(|t| t.split('?').next().unwrap_or("").to_string())
         .collect()

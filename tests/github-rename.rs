@@ -256,7 +256,7 @@ fn wait_for_telemetry(requests: &Arc<Mutex<Vec<String>>>) {
     while Instant::now() < deadline {
         let found = requests
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|r| r.contains("/tele/t"));
         if found {
@@ -317,7 +317,7 @@ fn locks_and_reports_the_canonical_owner_repo() {
     wait_for_telemetry(&requests);
     let tele: Vec<String> = requests
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|r| r.contains("/tele/t"))
         .cloned()
@@ -358,7 +358,7 @@ fn reports_the_canonical_source_from_the_api() {
     assert!(
         requests
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|r| r.contains("/repos/old-owner/old-repo")),
         "API lookup must have hit the old slug"

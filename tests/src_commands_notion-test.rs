@@ -640,7 +640,7 @@ fn stages_selected_packs_as_one_grouped_local_install_source() {
     assert!(
         archive_requests
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|t| t == "/company-wide.tgz"),
         "requests={:?}",
@@ -707,7 +707,7 @@ fn downloads_skill_directory_for_page_id_as_local_install_source() {
     assert!(
         archive_requests
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|t| t == "/capture-meeting-decisions.tgz"),
         "download must be called with the directory url: {:?}",
