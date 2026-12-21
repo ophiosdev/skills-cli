@@ -1,0 +1,12 @@
+[tools]
+rust = "stable"
+node = { version = "22.20.0", lazy = true }
+pnpm = { version = "12.28.0", lazy = true }
+
+[env]
+# Pinned upstream `skills` reference snapshot used by the alignment
+# harness (see PROCESS.md). Bump procedure lives there.
+SKILLS_TS_VERSION = "1.10.1"
+# Repo + commit the snapshot is fetched from (tarball by commit SHA).
+SKILLS_TS_REPO = "tmeckel/skills"
+SKILLS_TS_SHA = "dc84d00fb18ff02a8c461ad6ce998401b809d94f"

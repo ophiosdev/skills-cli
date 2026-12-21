@@ -1,7 +1,16 @@
 # AGENTS.md
 
-Rust port of the `skills` CLI (`referenences/vendor/skills/`, v1.10.1).
-Pure Rust, CLI only — no JS/TS API. See `PORTING.md` for status and mapping.
+Rust port of the `skills` CLI (upstream v1.10.1; reference snapshot
+fetched by pin — see `PROCESS.md`).
+Pure Rust, CLI only — no library API surface. See `PROCESS.md` for
+alignment process and port contracts.
+
+## Git rules (hard rule)
+
+- Never commit, tag, push, reset, rebase, amend, stash-pop, or otherwise
+  change git history or refs. Read-only git (`status`, `log`, `diff`) only.
+- All changes stay in the working tree for the human to review and commit.
+  The human owns commits, tags, and pushes — including GPG signing.
 
 ## 1. Check tools first (before any build/test work)
 
@@ -22,7 +31,7 @@ If any system tool is missing, stop and tell the user to install the
 system packages (the agent usually has no sudo). Exact command (Debian):
 
 ```bash
-sudo apt-get update && sudo apt-get install -y build-essential binutils libc6-dev pkg-config git-lfs perl
+apt-get update && apt-get install -y build-essential binutils libc6-dev pkg-config git-lfs perl
 ```
 
 `build-essential` provides `gcc`/`cc` and `make`; `binutils` provides
@@ -44,11 +53,7 @@ If `cargo` is unavailable through mise, install it with
 
 ```bash
 mise exec -- cargo test --no-run   # compile all tests
-mise exec -- cargo test            # full suite (red until step 2 lands)
-mise exec -- cargo test --test sanitize-name
+mise exec -- cargo test -- --test-threads=2
+mise exec -- cargo test --test sanitize-name -- --test-threads=2
 mise exec -- cargo fmt
 ```
-
-State: all 133 test files ported and compiling; lib functions in `src/`
-are `todo!()` stubs, so most tests fail by design until implemented.
-Details and the step-2 plan: `PORTING.md`.
