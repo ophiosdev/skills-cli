@@ -1,4 +1,4 @@
-//! Shared types mirroring `src/types.ts`.
+//! Shared types mirroring `src/types`.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -354,9 +354,10 @@ pub struct Skill {
     pub skill_md_file: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
+    #[default]
     Github,
     Gitlab,
     Git,
@@ -376,11 +377,6 @@ pub struct ParsedSource {
     pub skill_filter: Option<String>,
 }
 
-impl Default for SourceKind {
-    fn default() -> Self {
-        Self::Github
-    }
-}
 impl Default for ParsedSource {
     fn default() -> Self {
         Self {

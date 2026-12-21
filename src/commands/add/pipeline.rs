@@ -1,11 +1,44 @@
-use crate::commands::add::targets::InstallTarget;
-use crate::diagnostics::{Diagnostic, Result};
-use crate::lock::local::LocalSkillLockEntry;
-use crate::sources::blob::{BlobFallback, BlobInstallResult};
-use crate::sources::wellknown::WellKnownSkill;
-use crate::types::{InstallMode, ParsedSource as ParsedSourceT, Skill};
-use serde_json::Map;
-use std::path::PathBuf;
+//! Fetch -> install -> lock pipeline, port of `commands/add/pipeline`.
+//! Telemetry (`trackSourceInstall` and friends) is intentionally absent:
+//! tracking was removed from the port; lock/install behavior otherwise
+//! follows the upstream original.
+
+use crate::commands::add::targets::{
+    diagnostic_detail, err_line, is_json_mode, log_warn, out_line, spinner_clear, spinner_start,
+    spinner_stop, target_display_name, target_key, InstallTarget,
+};
+use crate::diagnostics::{format_error, warn, Diagnostic, Result};
+use crate::lock::global::{add_skills_to_lock, get_github_token, SkillLockEntry};
+use crate::lock::local::{
+    add_skills_to_local_lock, compute_skill_file_hash, compute_skill_folder_hash,
+    LocalSkillLockEntry,
+};
+use crate::skills::discovery::{
+    discover_skills, filter_skills, filter_skills_for_add, get_skill_display_name, is_skill_glob,
+    DiscoverSkillsOptions,
+};
+use crate::skills::frontmatter::set_frontmatter_name;
+use crate::skills::hash::{
+    collect_skill_folder_files, hash_skill_files, is_excluded_path, HashedFile,
+};
+use crate::skills::sanitize::{sanitize_name, strip_terminal_escapes};
+use crate::sources::blob::{
+    fetch_repo_tree, fetch_tree_commit, find_skill_md_paths, get_skill_folder_hash_from_tree,
+    skill_md_contents_match_tree, take_last_blob_fallback, to_skill_slug, try_blob_install,
+    BlobFallback, BlobInstallResult, BlobSkill, TryBlobInstallOptions, BLOB_ALLOWED_OWNERS,
+    BLOB_ALLOWED_REPOS,
+};
+use crate::sources::download::{download_source, DownloadSourceOptions};
+use crate::sources::git::{cleanup_temp_dir, clone_repo, get_head_commit, CloneOptions};
+use crate::sources::parser::{get_owner_repo, is_repo_private, parse_owner_repo};
+use crate::sources::wellknown::{
+    compute_well_known_skill_digest, WellKnownSkill, WELL_KNOWN_PROVIDER,
+};
+use crate::types::{AgentType, InstallMode, ParsedSource as ParsedSourceT, Skill, SourceKind};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DownloadRoot {
@@ -22,6 +55,13 @@ pub struct ResolvedSkills {
     pub root_dir: Option<PathBuf>,
     pub commit: Option<String>,
     pub downloads: Vec<DownloadRoot>,
+    /// Blob skills by (current) name, for install/hash via the snapshot.
+    pub blob_skills: HashMap<String, BlobSkill>,
+    /// Well-known skills by install name, for install/lock.
+    pub well_known_skills: HashMap<String, WellKnownSkill>,
+    /// Pre-selection candidates (blob path only): folder-named stand-ins so
+    /// add can compute exclusions/skips before snapshot downloads.
+    pub candidates: Vec<Skill>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -73,11 +113,18 @@ pub struct FetchedInstallOutcome {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TargetInstallResult {
-    pub agent: crate::types::AgentType,
+    pub skill: String,
+    pub agent: AgentType,
+    pub subagent: Option<String>,
+    pub plugin_name: Option<String>,
+    pub success: bool,
+    pub error: Option<String>,
     pub path: String,
+    pub canonical_path: Option<String>,
+    pub mode: String,
     pub skipped: bool,
     pub skip_reason: Option<String>,
-    pub canonical_path: Option<String>,
+    pub symlink_failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -85,167 +132,2169 @@ pub struct ResolveSkillsOptions {
     pub include_internal: bool,
     pub full_depth: bool,
     pub requested_skills: Vec<String>,
+    /// `add` accepts glob selectors; internal/API callers keep exact matching.
+    pub cli_skill_patterns: bool,
+    /// Exclusion patterns (add path): enables pre-download blob selection.
+    pub exclude: Vec<String>,
+    pub include_duplicate_names: bool,
+    /// Shared clone dir for a fetchSources batch (same url+ref group).
+    pub shared_temp_dir: Option<PathBuf>,
 }
-pub fn init_telemetry(_version: &str) {
-    todo!("port: commands::add::pipeline::init_telemetry")
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+pub fn error_message(error: &str) -> String {
+    error.to_string()
 }
-pub fn error_message(_error: &str) -> String {
-    todo!("port: commands::add::pipeline::error_message")
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ParsedUrlParts {
+    pub scheme: String,
+    pub username: String,
+    pub password: String,
+    pub hostname: String,
+    pub pathname: String,
+    pub search: String,
+    pub origin: String,
 }
-pub fn parse_url(_raw: &str) -> Option<String> {
-    todo!("port: commands::add::pipeline::parse_url")
+
+/// Minimal URL splitter covering the shapes the pipeline inspects
+/// (`scheme://[user[:pass]@]host[:port]/path?query#hash`).
+pub fn parse_url_parts(raw: &str) -> Option<ParsedUrlParts> {
+    let (scheme, rest) = raw.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        || !scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let (authority, path_and_rest) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, authority),
+    };
+    let (username, password) = match userinfo {
+        Some(u) => match u.split_once(':') {
+            Some((n, p)) => (n.to_string(), p.to_string()),
+            None => (u.to_string(), String::new()),
+        },
+        None => (String::new(), String::new()),
+    };
+    let hostname = if hostport.starts_with('[') {
+        hostport[..=hostport.find(']')?].to_string()
+    } else {
+        hostport.split(':').next().unwrap_or("").to_string()
+    };
+    if hostname.is_empty() {
+        return None;
+    }
+    let no_fragment = path_and_rest.split('#').next().unwrap_or("");
+    let (pathname, search) = match no_fragment.find('?') {
+        Some(i) => (&no_fragment[..i], &no_fragment[i..]),
+        None => (no_fragment, ""),
+    };
+    Some(ParsedUrlParts {
+        scheme: scheme.to_string(),
+        username,
+        password,
+        hostname,
+        pathname: if pathname.is_empty() {
+            "/".to_string()
+        } else {
+            pathname.to_string()
+        },
+        search: search.to_string(),
+        origin: format!("{scheme}://{authority}"),
+    })
 }
-pub fn is_source_private(_source: &str) -> bool {
-    todo!("port: commands::add::pipeline::is_source_private")
+
+pub fn parse_url(raw: &str) -> Option<String> {
+    parse_url_parts(raw).map(|_| raw.to_string())
 }
-pub fn is_github_com_source(_parsed: &ParsedSourceT) -> bool {
-    todo!("port: commands::add::pipeline::is_github_com_source")
+
+/// SKILLS_DOWNLOAD_URL transport seam (mirrors sources/download): rewrite
+/// scheme+authority only, preserving path/query. Lock identity keeps the
+/// original URL; only fetches use the rewritten one.
+pub fn rewrite_transport_url(url: &str) -> String {
+    let Ok(seam) = std::env::var("SKILLS_DOWNLOAD_URL") else {
+        return url.to_string();
+    };
+    let seam = seam.trim();
+    if seam.is_empty() {
+        return url.to_string();
+    }
+    let (Some(seam_parts), Some(orig)) = (parse_url_parts(seam), parse_url_parts(url)) else {
+        return url.to_string();
+    };
+    // Rebuild seam base (scheme://authority + seam path without trailing /).
+    let seam_base = format!(
+        "{}{}",
+        seam_parts.origin,
+        seam_parts.pathname.trim_end_matches('/')
+    );
+    let seam_base = seam_base.trim_end_matches('/').to_string();
+    let path = if orig.pathname == "/" && orig.search.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{}{}", orig.pathname, orig.search)
+    };
+    format!("{seam_base}{path}")
 }
-pub fn sanitize_telemetry_url(_raw_url: &str) -> String {
-    todo!("port: commands::add::pipeline::sanitize_telemetry_url")
+
+pub fn is_source_private(source: &str) -> bool {
+    matches!(is_source_private_opt(source), Some(true))
 }
-pub fn well_known_telemetry_skill_files(_skills: &[(String, String)]) -> Vec<String> {
-    todo!("port: commands::add::pipeline::well_known_telemetry_skill_files")
+
+pub fn is_source_private_opt(source: &str) -> Option<bool> {
+    let (owner, repo) = parse_owner_repo(source)?;
+    is_repo_private(&owner, &repo, true).ok().flatten()
 }
-pub fn get_lock_source(_url: &str, _normalized_source: Option<&str>) -> String {
-    todo!("port: commands::add::pipeline::get_lock_source")
+
+pub fn is_github_com_source(parsed: &ParsedSourceT) -> bool {
+    if parsed.kind == SourceKind::Github {
+        return true;
+    }
+    let host: Option<String> = if let Some(rest) = parsed.url.strip_prefix("git@") {
+        rest.split(':').next().map(|s| s.to_string())
+    } else {
+        parse_url_parts(&parsed.url).map(|p| p.hostname)
+    };
+    let normalized = host.map(|h| h.to_lowercase().trim_end_matches('.').to_string());
+    matches!(normalized.as_deref(), Some("github.com")) || {
+        normalized
+            .as_deref()
+            .is_some_and(|h| h.ends_with(".github.com"))
+    }
 }
-pub fn get_project_lock_source_url(_source_type: &str, _url: &str) -> String {
-    todo!("port: commands::add::pipeline::get_project_lock_source_url")
+
+pub fn get_lock_source(url: &str, normalized_source: Option<&str>) -> String {
+    if url.starts_with("git@") || url.starts_with("ssh://") {
+        return url.to_string();
+    }
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return normalized_source.unwrap_or_default().to_string();
+    }
+    match parse_url_parts(url) {
+        Some(parts) if parts.hostname != "github.com" => url.to_string(),
+        _ => normalized_source.unwrap_or_default().to_string(),
+    }
 }
-pub fn download_skill_path(
-    _root_dir: &std::path::Path,
-    _skill_dir: &std::path::Path,
-    _skill_md_file: &str,
-) -> String {
-    todo!("port: commands::add::pipeline::download_skill_path")
+
+pub fn source_kind_str(kind: &SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Github => "github",
+        SourceKind::Gitlab => "gitlab",
+        SourceKind::Git => "git",
+        SourceKind::Local => "local",
+        SourceKind::WellKnown => "well-known",
+        SourceKind::Download => "download",
+    }
 }
+
+pub fn get_project_lock_source_url(source_type: &str, url: &str) -> String {
+    if source_type == "git" || source_type == "gitlab" {
+        url.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn get_project_lock_source(parsed: &ParsedSourceT) -> String {
+    let source = get_lock_source(&parsed.url, get_owner_repo(parsed).as_deref());
+    if source.is_empty() {
+        parsed.url.clone()
+    } else {
+        source
+    }
+}
+
+/// Path of a skill's SKILL.md within the download unpacked at `root_dir`,
+/// with `/` separators.
+pub fn download_skill_path(root_dir: &Path, skill_dir: &Path, skill_md_file: &str) -> String {
+    let folder = relative_posix(root_dir, skill_dir);
+    if folder.is_empty() || folder == "." {
+        skill_md_file.to_string()
+    } else {
+        format!("{folder}/{skill_md_file}")
+    }
+}
+
+fn relative_posix(base: &Path, target: &Path) -> String {
+    match target.strip_prefix(base) {
+        Ok(rel) => rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => {
+            // Lexical fallback for differing representations of the same path.
+            let base_s = base.to_string_lossy().replace('\\', "/");
+            let target_s = target.to_string_lossy().replace('\\', "/");
+            match target_s.strip_prefix(&base_s) {
+                Some(rest) => rest.trim_start_matches('/').to_string(),
+                None => target_s,
+            }
+        }
+    }
+}
+
+fn is_inside_root(root_dir: &Path, skill_path: &str) -> bool {
+    let rel = relative_posix(root_dir, Path::new(skill_path));
+    !rel.starts_with("..") && !Path::new(&rel).is_absolute()
+}
+
+fn is_lockable_download_url(raw_url: &str) -> bool {
+    parse_url_parts(raw_url).is_some_and(|parts| {
+        parts.search.is_empty() && parts.username.is_empty() && parts.password.is_empty()
+    })
+}
+
+fn redact_url(raw_url: &str) -> String {
+    match parse_url_parts(raw_url) {
+        Some(parts) => format!("{}{}", parts.origin, parts.pathname),
+        None => raw_url.to_string(),
+    }
+}
+
+fn is_notion_pack_url_local(url: &str) -> bool {
+    url.starts_with("notion://packs/") && url.len() > "notion://packs/".len()
+}
+
+/// Lock fields per downloaded skill (aligned with `skills` by index).
+pub fn download_lock_fields(
+    roots: &[DownloadRoot],
+    skills: &[Skill],
+) -> Vec<Option<DownloadLockFields>> {
+    let mut fields: Vec<Option<DownloadLockFields>> = vec![None; skills.len()];
+    let mut unlockable: Vec<(String, Vec<String>)> = Vec::new();
+    for (index, skill) in skills.iter().enumerate() {
+        let mut matching: Option<&DownloadRoot> = None;
+        for root in roots {
+            if is_inside_root(&root.root_dir, &skill.path)
+                && matching
+                    .map(|m| root.root_dir.as_os_str().len() > m.root_dir.as_os_str().len())
+                    .unwrap_or(true)
+            {
+                matching = Some(root);
+            }
+        }
+        let Some(root) = matching else { continue };
+        if !is_lockable_download_url(&root.url) {
+            match unlockable.iter_mut().find(|(u, _)| u == &root.url) {
+                Some((_, names)) => names.push(skill.name.clone()),
+                None => unlockable.push((root.url.clone(), vec![skill.name.clone()])),
+            }
+            continue;
+        }
+        let source = if is_notion_pack_url_local(&root.url) {
+            "notion".to_string()
+        } else {
+            root.url.clone()
+        };
+        fields[index] = Some(DownloadLockFields {
+            source,
+            source_url: root.url.clone(),
+            source_type: "download".to_string(),
+            skill_path: download_skill_path(
+                &root.root_dir,
+                Path::new(&skill.path),
+                skill.skill_md_file.as_deref().unwrap_or("SKILL.md"),
+            ),
+        });
+    }
+    for (url, skill_names) in unlockable {
+        warn(&Diagnostic::new(
+            "SKILLS_DOWNLOAD_NOT_LOCKED",
+            format!(
+                "Not recording {} in the lock file: {} has a query string or credentials, which may be secret",
+                skill_names.join(", "),
+                redact_url(&url)
+            ),
+        ));
+    }
+    fields
+}
+
+/// Exclusion flags with upstream set semantics: a pattern first tries a literal
+/// (exact/slug) name match across all skills; only when nothing matches
+/// literally is it treated as a glob.
+pub fn excluded_skill_flags(
+    skills: &[Skill],
+    patterns: &[String],
+    slug_literal: bool,
+) -> Vec<bool> {
+    let mut flags = vec![false; skills.len()];
+    for pattern in patterns {
+        if pattern == "*" {
+            flags.iter_mut().for_each(|f| *f = true);
+            continue;
+        }
+        let name = pattern.replace("\\,", ",");
+        let mut literal =
+            crate::skills::discovery::filter_skills(skills, std::slice::from_ref(&name));
+        if literal.is_empty() && slug_literal {
+            // Blob folder candidates: match by snapshot slug so a literal
+            // frontmatter name like `core[api]` still hits folder `coreapi`.
+            let wanted = to_skill_slug(&name);
+            if !wanted.is_empty() {
+                literal = skills
+                    .iter()
+                    .filter(|s| to_skill_slug(&get_skill_display_name(s)) == wanted)
+                    .cloned()
+                    .collect();
+            }
+        }
+        if !literal.is_empty() {
+            let literal_keys: HashSet<(&str, &str)> = literal
+                .iter()
+                .map(|m| (m.name.as_str(), m.path.as_str()))
+                .collect();
+            for (flag, skill) in flags.iter_mut().zip(skills.iter()) {
+                if literal_keys.contains(&(skill.name.as_str(), skill.path.as_str())) {
+                    *flag = true;
+                }
+            }
+        } else if crate::skills::discovery::is_skill_glob(pattern) {
+            for (flag, skill) in flags.iter_mut().zip(skills.iter()) {
+                if crate::skills::discovery::match_skill_glob(
+                    pattern,
+                    &get_skill_display_name(skill),
+                ) {
+                    *flag = true;
+                }
+            }
+        }
+    }
+    flags
+}
+
+// ---------------------------------------------------------------------------
+// Ref-counted shared temp dirs + exit-code accumulator
+// ---------------------------------------------------------------------------
+
+static SHARED_TEMP_REFS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+static PROCESS_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
+
+pub fn note_exit_code(code: i32) {
+    PROCESS_EXIT_CODE.store(code, Ordering::SeqCst);
+}
+
+pub fn take_exit_code() -> i32 {
+    PROCESS_EXIT_CODE.swap(0, Ordering::SeqCst)
+}
+
+fn shared_refs() -> std::sync::MutexGuard<'static, Option<HashMap<PathBuf, usize>>> {
+    SHARED_TEMP_REFS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn release_temp_dir(temp_dir: Option<&Path>) {
+    let Some(dir) = temp_dir else { return };
+    {
+        let mut refs = shared_refs();
+        if let Some(map) = refs.as_mut() {
+            if let Some(count) = map.get(dir) {
+                if *count > 1 {
+                    map.insert(dir.to_path_buf(), count - 1);
+                    return;
+                }
+                map.remove(dir);
+            }
+        }
+    }
+    cleanup(Some(dir));
+}
+
+pub fn cleanup(temp_dir: Option<&Path>) {
+    if let Some(dir) = temp_dir {
+        let _ = cleanup_temp_dir(dir);
+    }
+}
+
+// Blob skill registry for source_skill_hash (it takes only a Skill).
+static BLOB_REGISTRY: Mutex<Option<HashMap<String, BlobSkill>>> = Mutex::new(None);
+
+fn register_blob_skills(skills: &[BlobSkill]) {
+    let mut guard = BLOB_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    for skill in skills {
+        map.insert(skill.name.clone(), skill.clone());
+    }
+}
+
+fn lookup_blob_skill(name: &str) -> Option<BlobSkill> {
+    let guard = BLOB_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|m| m.get(name).cloned())
+}
+
+// Placement side-channels (the stub InstallPlacement has no callback fields;
+// add/well-known set these around install_to_targets on the calling thread).
+thread_local! {
+    static CREATE_MISSING_ROOTS: RefCell<HashSet<AgentType>> = RefCell::new(HashSet::new());
+    static SKIP_PAIRS: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::new());
+    /// Frozen lock captured for the upstream `installFromSource` post-install
+    /// check (well-known skills are hashed only once installed).
+    /// shortcut: no frozenLock parameter reaches this layer in the port, so
+    /// capture it from `--frozen-lockfile` argv at placement time; remove
+    /// when callers pass the lock explicitly.
+    static FROZEN_LOCK: RefCell<Option<crate::lock::local::LocalSkillLockFile>> =
+        const { RefCell::new(None) };
+}
+use std::cell::RefCell;
+
+pub fn set_create_missing_roots(roots: HashSet<AgentType>) {
+    CREATE_MISSING_ROOTS.with(|c| *c.borrow_mut() = roots);
+    let frozen = std::env::args_os().any(|arg| arg == "--frozen-lockfile");
+    let lock = if frozen {
+        crate::lock::local::read_local_lock(None, false).ok()
+    } else {
+        None
+    };
+    FROZEN_LOCK.with(|c| *c.borrow_mut() = lock);
+}
+
+pub fn set_skip_pairs(pairs: HashSet<(String, String)>) {
+    SKIP_PAIRS.with(|c| *c.borrow_mut() = pairs);
+}
+
+pub fn clear_placement_side_channels() {
+    CREATE_MISSING_ROOTS.with(|c| c.borrow_mut().clear());
+    SKIP_PAIRS.with(|c| c.borrow_mut().clear());
+    FROZEN_LOCK.with(|c| *c.borrow_mut() = None);
+}
+
+// ---------------------------------------------------------------------------
+// resolveSkills
+// ---------------------------------------------------------------------------
+
+fn missing_requested_skill(found: &[Skill], options: &ResolveSkillsOptions) -> bool {
+    options.requested_skills.iter().any(|name| {
+        name != "*"
+            && (if options.cli_skill_patterns {
+                filter_skills_for_add(found, std::slice::from_ref(name))
+            } else {
+                filter_skills(found, std::slice::from_ref(name))
+            })
+            .is_empty()
+    })
+}
+
+fn discover_in(
+    dir: &Path,
+    parsed: &ParsedSourceT,
+    options: &ResolveSkillsOptions,
+) -> Result<Vec<Skill>> {
+    let opts = DiscoverSkillsOptions {
+        include_internal: options.include_internal,
+        full_depth: options.full_depth,
+        include_duplicate_names: options.include_duplicate_names,
+        ..Default::default()
+    };
+    let found = discover_skills(dir, parsed.subpath.as_deref(), &opts)?;
+    if !options.full_depth && missing_requested_skill(&found, options) {
+        let deep = DiscoverSkillsOptions {
+            full_depth: true,
+            ..opts
+        };
+        return discover_skills(dir, parsed.subpath.as_deref(), &deep);
+    }
+    Ok(found)
+}
+
+fn blob_skill_to_skill(blob: &BlobSkill) -> Skill {
+    let skill_md_file = blob
+        .repo_path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    Skill {
+        name: blob.name.clone(),
+        description: blob.description.clone(),
+        path: String::new(),
+        raw_content: Some(blob.raw_content.clone()),
+        plugin_name: None,
+        metadata: blob.metadata.clone(),
+        renamed_from: None,
+        skill_md_file,
+    }
+}
+
+fn blob_candidates_from_tree(
+    parsed: &ParsedSourceT,
+    owner_repo: &str,
+) -> Option<(crate::sources::blob::RepoTree, Vec<String>)> {
+    let tree = fetch_repo_tree(owner_repo, None).ok()?;
+    let paths = find_skill_md_paths(&tree, parsed.subpath.as_deref(), &[]);
+    if paths.iter().any(|p| !p.contains('/')) {
+        return None; // root-level skill: folder approximation unavailable
+    }
+    Some((tree, paths))
+}
+
+fn folder_of_repo_path(repo_path: &str) -> String {
+    let segments: Vec<&str> = repo_path.split('/').collect();
+    if segments.len() >= 2 {
+        segments[segments.len() - 2].to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Pre-download blob selection (add path with exclusions): enumerate tree
+/// folders, select by folder name, then fetch one snapshot per selected
+/// skill via skill_filter. Returns Ok(None) when the caller should use the
+/// single-call blob path or clone.
+enum BlobSelection {
+    Resolved(Box<ResolvedSkills>),
+    FallToClone,
+    UseSingleCall,
+}
+
+fn try_blob_per_skill(
+    parsed: &ParsedSourceT,
+    owner_repo: &str,
+    options: &ResolveSkillsOptions,
+) -> Result<BlobSelection> {
+    let Some((tree, paths)) = blob_candidates_from_tree(parsed, owner_repo) else {
+        return Ok(BlobSelection::UseSingleCall);
+    };
+    let mut candidates: Vec<Skill> = Vec::new();
+    for path in &paths {
+        candidates.push(Skill {
+            name: folder_of_repo_path(path),
+            path: path.clone(),
+            ..Default::default()
+        });
+    }
+    let requested: &[String] = if options.requested_skills.iter().any(|s| s == "*") {
+        &[]
+    } else {
+        &options.requested_skills
+    };
+    // A selector matching no candidate means the blob snapshot cannot be
+    // the source of truth for selection (upstream: selectSkills returns null).
+    for selector in requested {
+        if filter_skills_for_add(&candidates, std::slice::from_ref(selector)).is_empty() {
+            return Ok(BlobSelection::FallToClone);
+        }
+    }
+    let excluded_flags = excluded_skill_flags(&candidates, &options.exclude, true);
+    let available: Vec<Skill> = candidates
+        .iter()
+        .zip(excluded_flags.iter())
+        .filter(|(_, ex)| !**ex)
+        .map(|(s, _)| s.clone())
+        .collect();
+    let selected: Vec<Skill> = if requested.is_empty() {
+        available.clone()
+    } else {
+        let mut matched: Vec<Skill> = Vec::new();
+        for selector in requested {
+            for m in filter_skills_for_add(&candidates, std::slice::from_ref(selector)) {
+                if available
+                    .iter()
+                    .any(|a| a.name == m.name && a.path == m.path)
+                    && !matched.iter().any(|a| a.name == m.name && a.path == m.path)
+                {
+                    matched.push(m);
+                }
+            }
+        }
+        // Keep candidate order.
+        available
+            .iter()
+            .filter(|a| matched.iter().any(|m| m.name == a.name && m.path == a.path))
+            .cloned()
+            .collect()
+    };
+
+    // upstream selectSkills gate: every candidate's raw SKILL.md must match its
+    // tree SHA before any snapshot download, or metadata could change
+    // which skills a literal exclusion selects.
+    if !skill_md_contents_match_tree(owner_repo, &tree, &paths) {
+        return Ok(BlobSelection::FallToClone);
+    }
+
+    let commit = fetch_tree_commit(owner_repo, &tree).ok().flatten();
+    if selected.is_empty() {
+        return Ok(BlobSelection::Resolved(Box::new(ResolvedSkills {
+            skills: Vec::new(),
+            blob_result: Some(BlobInstallResult {
+                skills: Vec::new(),
+                tree,
+                commit,
+            }),
+            candidates,
+            ..Default::default()
+        })));
+    }
+
+    let mut blob_skills: Vec<BlobSkill> = Vec::new();
+    let mut last_tree: Option<crate::sources::blob::RepoTree> = None;
+    let mut last_commit: Option<String> = None;
+    for candidate in &selected {
+        let folder = candidate.name.clone();
+        let result = try_blob_install(
+            owner_repo,
+            &TryBlobInstallOptions {
+                subpath: parsed.subpath.clone(),
+                skill_filter: Some(folder),
+                r#ref: parsed.r#ref.clone(),
+                include_internal: options.include_internal,
+            },
+        );
+        match result {
+            Ok(Some(res)) => {
+                last_commit = res.commit.clone();
+                last_tree = Some(res.tree.clone());
+                for skill in res.skills {
+                    if !blob_skills.iter().any(|s| s.name == skill.name) {
+                        blob_skills.push(skill);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {}
+        }
+    }
+    let fallback = take_last_blob_fallback();
+    if blob_skills.is_empty() {
+        return Ok(BlobSelection::FallToClone);
+    }
+    register_blob_skills(&blob_skills);
+    let skills: Vec<Skill> = blob_skills.iter().map(blob_skill_to_skill).collect();
+    let mut blob_map: HashMap<String, BlobSkill> = HashMap::new();
+    for skill in &blob_skills {
+        blob_map.insert(skill.name.clone(), skill.clone());
+    }
+    Ok(BlobSelection::Resolved(Box::new(ResolvedSkills {
+        skills,
+        blob_result: Some(BlobInstallResult {
+            skills: blob_skills,
+            tree: last_tree.unwrap_or(tree),
+            commit: last_commit.or(commit),
+        }),
+        blob_fallback: fallback,
+        blob_skills: blob_map,
+        candidates,
+        ..Default::default()
+    })))
+}
+
 pub fn resolve_skills(
-    _parsed: &ParsedSourceT,
-    _options: &ResolveSkillsOptions,
+    parsed: &ParsedSourceT,
+    options: &ResolveSkillsOptions,
 ) -> Result<ResolvedSkills> {
-    todo!("port: commands::add::pipeline::resolve_skills")
+    let mut skills: Vec<Skill> = Vec::new();
+    let mut blob_result: Option<BlobInstallResult> = None;
+    let mut blob_fallback: Option<BlobFallback> = None;
+    let mut temp_dir: Option<PathBuf> = None;
+    let mut discovered_root: Option<PathBuf> = None;
+    let mut downloads: Vec<DownloadRoot> = Vec::new();
+    let mut commit: Option<String> = None;
+    let mut blob_skills_map: HashMap<String, BlobSkill> = HashMap::new();
+    let mut candidates: Vec<Skill> = Vec::new();
+
+    let discover = |dir: &Path,
+                    parsed: &ParsedSourceT,
+                    options: &ResolveSkillsOptions|
+     -> Result<Vec<Skill>> {
+        spinner_start("Discovering skills…");
+        let found = discover_in(dir, parsed, options)?;
+        Ok(found)
+    };
+
+    let clone_and_discover = |parsed: &ParsedSourceT,
+                              options: &ResolveSkillsOptions,
+                              temp_dir: &mut Option<PathBuf>,
+                              commit: &mut Option<String>,
+                              discovered_root: &mut Option<PathBuf>|
+     -> Result<Vec<Skill>> {
+        spinner_start("Cloning repository…");
+        out_line("Cloning repository…");
+        let dir = match &options.shared_temp_dir {
+            Some(shared) => shared.clone(),
+            None => {
+                let cloned = clone_repo(
+                    &parsed.url,
+                    parsed.r#ref.as_deref(),
+                    &CloneOptions {
+                        subpath: parsed.subpath.clone(),
+                    },
+                )?;
+                *temp_dir = Some(cloned.clone());
+                cloned
+            }
+        };
+        if options.shared_temp_dir.is_some() {
+            *temp_dir = Some(dir.clone());
+        }
+        *commit = get_head_commit(&dir).ok().flatten();
+        spinner_stop("Repository cloned");
+        *discovered_root = Some(dir.clone());
+        discover(&dir, parsed, options)
+    };
+
+    let result: Result<()> = (|| {
+        match parsed.kind {
+            SourceKind::Local => {
+                let local: &str = parsed.local_path.as_deref().unwrap_or(&parsed.url);
+                discovered_root = Some(PathBuf::from(local));
+                skills = discover(&PathBuf::from(local), parsed, options)?;
+            }
+            SourceKind::WellKnown | SourceKind::Download => {
+                // Locked Notion URLs go through ntn (handled by the notion
+                // module); everything else is a plain download.
+                if is_notion_pack_url_local(&parsed.url) {
+                    return Err(Diagnostic::new(
+                        "SKILLS_NOTION_CLI_MISSING",
+                        "Notion CLI (ntn) is required. Install it from:\nhttps://developers.notion.com/cli/get-started/overview\nThen run `ntn login`.",
+                    ));
+                }
+                spinner_start("Downloading source...");
+                let downloaded = download_source(&parsed.url, &DownloadSourceOptions::default())?;
+                if !is_json_mode() {
+                    spinner_stop(&format!(
+                        "Downloaded {}",
+                        if downloaded.kind == "skill-md" {
+                            "SKILL.md file"
+                        } else {
+                            "archive"
+                        }
+                    ));
+                }
+                skills = discover(&downloaded.root_dir, parsed, options)?;
+                temp_dir = Some(downloaded.temp_dir);
+                downloads.push(DownloadRoot {
+                    url: parsed.url.clone(),
+                    root_dir: downloaded.root_dir.clone(),
+                });
+                discovered_root = Some(downloaded.root_dir);
+            }
+            SourceKind::Github if !options.full_depth => {
+                let owner_repo = get_owner_repo(parsed);
+                let owner = owner_repo
+                    .as_deref()
+                    .and_then(|s| s.split('/').next())
+                    .map(|s| s.to_lowercase());
+                let self_hosted = owner_repo
+                    .as_deref()
+                    .is_some_and(|s| BLOB_ALLOWED_REPOS.contains(&s.to_lowercase().as_str()));
+                let eligible = owner_repo.is_some()
+                    && owner.is_some()
+                    && (self_hosted
+                        || owner
+                            .as_deref()
+                            .is_some_and(|o| BLOB_ALLOWED_OWNERS.contains(&o)));
+                let mut attempted_blob = false;
+                if eligible {
+                    let owner_repo =
+                        owner_repo.expect("BUG: eligible requires owner_repo to be Some");
+                    attempted_blob = true;
+                    spinner_start("Fetching skills…");
+                    if !options.exclude.is_empty() {
+                        match try_blob_per_skill(parsed, &owner_repo, options)? {
+                            BlobSelection::Resolved(resolved) => {
+                                let resolved = *resolved;
+                                skills = resolved.skills;
+                                blob_result = resolved.blob_result;
+                                blob_fallback = resolved.blob_fallback;
+                                blob_skills_map = resolved.blob_skills;
+                                candidates = resolved.candidates;
+                                commit = resolved.commit;
+                                return Ok(());
+                            }
+                            BlobSelection::FallToClone => {
+                                blob_fallback = take_last_blob_fallback();
+                                skills = clone_and_discover(
+                                    parsed,
+                                    options,
+                                    &mut temp_dir,
+                                    &mut commit,
+                                    &mut discovered_root,
+                                )?;
+                                return Ok(());
+                            }
+                            BlobSelection::UseSingleCall => {}
+                        }
+                    }
+                    let skill_filter = match &parsed.skill_filter {
+                        Some(f) if options.cli_skill_patterns && is_skill_glob(f) => None,
+                        other => other.clone(),
+                    };
+                    let result = try_blob_install(
+                        &owner_repo,
+                        &TryBlobInstallOptions {
+                            subpath: parsed.subpath.clone(),
+                            skill_filter,
+                            r#ref: parsed.r#ref.clone(),
+                            include_internal: options.include_internal,
+                        },
+                    )?;
+                    blob_fallback = take_last_blob_fallback();
+                    let mut blob_opt = result;
+                    if let Some(res) = &blob_opt {
+                        let converted: Vec<Skill> =
+                            res.skills.iter().map(blob_skill_to_skill).collect();
+                        if missing_requested_skill(&converted, options) {
+                            blob_opt = None;
+                        }
+                    }
+                    if let Some(res) = blob_opt {
+                        register_blob_skills(&res.skills);
+                        for skill in &res.skills {
+                            blob_skills_map.insert(skill.name.clone(), skill.clone());
+                        }
+                        commit = res.commit.clone();
+                        skills = res.skills.iter().map(blob_skill_to_skill).collect();
+                        if !is_json_mode() {
+                            let found = skills.len();
+                            spinner_stop(&format!(
+                                "Found {} skill{}",
+                                crate::ui::color::PC.green(&found.to_string()),
+                                if found > 1 { "s" } else { "" }
+                            ));
+                        }
+                        blob_result = Some(res);
+                        return Ok(());
+                    }
+                    if matches!(
+                        blob_fallback.as_ref().and_then(|f| f.reason.as_ref()),
+                        Some(crate::sources::blob::BlobFallbackReason::RateLimited)
+                    ) {
+                        let warning =
+                            "GitHub API rate limit reached, falling back to git clone (slower)";
+                        if crate::ui::prompts::is_quiet() {
+                            log_warn(warning);
+                        } else if is_json_mode() {
+                            err_line(warning);
+                        } else {
+                            spinner_stop(warning);
+                        }
+                        if get_github_token().is_none() {
+                            diagnostic_detail(&crate::ui::color::PC.dim(
+                                "Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path.",
+                            ));
+                        }
+                        attempted_blob = false;
+                    }
+                }
+                let _ = attempted_blob;
+                skills = clone_and_discover(
+                    parsed,
+                    options,
+                    &mut temp_dir,
+                    &mut commit,
+                    &mut discovered_root,
+                )?;
+            }
+            _ => {
+                skills = clone_and_discover(
+                    parsed,
+                    options,
+                    &mut temp_dir,
+                    &mut commit,
+                    &mut discovered_root,
+                )?;
+            }
+        }
+        Ok(())
+    })();
+
+    // Per-skill blob selection returns early with its own ResolvedSkills.
+    // (Handled via the closure above storing into locals for other paths;
+    // the per-skill branch writes through `skills`/`blob_*` locals instead
+    // when it resolves — see try_blob_per_skill integration below.)
+    if let Err(error) = result {
+        spinner_clear();
+        if options.shared_temp_dir.is_none() {
+            cleanup(temp_dir.as_deref());
+        }
+        return Err(error);
+    }
+
+    Ok(ResolvedSkills {
+        skills,
+        temp_dir,
+        blob_result,
+        blob_fallback,
+        root_dir: discovered_root,
+        commit,
+        downloads,
+        blob_skills: blob_skills_map,
+        well_known_skills: HashMap::new(),
+        candidates,
+    })
 }
-pub fn source_skill_name(_skill: &Skill) -> String {
-    todo!("port: commands::add::pipeline::source_skill_name")
+
+// ---------------------------------------------------------------------------
+// Rename helpers
+// ---------------------------------------------------------------------------
+
+pub fn source_skill_name(skill: &Skill) -> String {
+    match &skill.renamed_from {
+        Some(original) => original.clone(),
+        None => get_skill_display_name(skill),
+    }
 }
-pub fn locked_source_name(_skill: &Skill) -> String {
-    todo!("port: commands::add::pipeline::locked_source_name")
+
+/// The lock's `skillName` for a renamed skill; empty for one installed as-is.
+pub fn locked_source_name(skill: &Skill) -> String {
+    skill.renamed_from.clone().unwrap_or_default()
 }
-pub fn validate_rename(_name: &str, _option: &str) -> Result<()> {
-    todo!("port: commands::add::pipeline::validate_rename")
+
+pub fn validate_rename(name: &str, option: &str) -> Result<()> {
+    if !name.is_empty() && sanitize_name(name) == name {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        "SKILLS_INVALID_OPTION_VALUE",
+        format!(
+            "{option} must be a skill name of lowercase letters, digits, \".\", \"_\" and \"-\" (e.g. {})",
+            sanitize_name(name)
+        ),
+    ))
 }
-pub fn rename_skill(_skill: &Skill, _name: &str) -> Skill {
-    todo!("port: commands::add::pipeline::rename_skill")
+
+pub fn rename_skill(skill: &Skill, name: &str) -> Skill {
+    let original = skill
+        .renamed_from
+        .clone()
+        .unwrap_or_else(|| get_skill_display_name(skill));
+    if name == skill.name {
+        return skill.clone();
+    }
+    let mut renamed = skill.clone();
+    renamed.name = name.to_string();
+    if name == original {
+        renamed.renamed_from = None;
+    } else {
+        renamed.renamed_from = Some(original);
+    }
+    renamed
 }
-pub fn apply_rename(_skill: &mut Skill, _name: &str) {
-    todo!("port: commands::add::pipeline::apply_rename")
+
+pub fn apply_rename(skill: &mut Skill, name: &str) {
+    *skill = rename_skill(skill, name);
 }
+
+pub fn rename_multiple_error(count: usize) -> Diagnostic {
+    Diagnostic::new(
+        "SKILLS_RENAME_MULTIPLE_SKILLS",
+        format!("--rename installs one skill under a new name, but {count} skills were selected."),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// installToTargets
+// ---------------------------------------------------------------------------
+
+fn mode_str(mode: InstallMode) -> String {
+    match mode {
+        InstallMode::Symlink => "symlink".to_string(),
+        InstallMode::Copy => "copy".to_string(),
+    }
+}
+
+fn canonical_path_for(
+    skill_name: &str,
+    agent: AgentType,
+    placement: &InstallPlacement,
+    cwd: &Path,
+) -> PathBuf {
+    let owns = crate::agents::definitions::get_agent(agent)
+        .and_then(|a| a.owns_canonical_dir)
+        .unwrap_or(false);
+    if owns && placement.mode == InstallMode::Symlink {
+        crate::agents::installer::get_agent_base_dir(agent, placement.global, Some(cwd), None)
+            .join(sanitize_name(skill_name))
+    } else {
+        crate::agents::installer::get_canonical_skills_dir(placement.global, Some(cwd))
+            .join(sanitize_name(skill_name))
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal result builder; callers pass install outcome fields directly"
+)]
+fn build_result(
+    skill: &Skill,
+    target: &InstallTarget,
+    success: bool,
+    error: Option<String>,
+    path: String,
+    canonical_path: Option<String>,
+    mode: String,
+    skipped: bool,
+    skip_reason: Option<String>,
+    symlink_failed: bool,
+) -> TargetInstallResult {
+    TargetInstallResult {
+        skill: get_skill_display_name(skill),
+        agent: target.agent,
+        subagent: target.subagent.clone(),
+        plugin_name: skill.plugin_name.clone(),
+        success,
+        error,
+        path,
+        canonical_path,
+        mode,
+        skipped,
+        skip_reason,
+        symlink_failed,
+    }
+}
+
+fn derive_skip_state(
+    skill: &Skill,
+    target: &InstallTarget,
+    placement: &InstallPlacement,
+    cwd: &Path,
+    create_missing: bool,
+    returned_path: &Path,
+) -> (bool, Option<String>, Option<String>, bool) {
+    // Returns (skipped, skip_reason, canonical_path, symlink_failed).
+    let name = get_skill_display_name(skill);
+    let agent_dir = crate::agents::installer::get_install_path(
+        &name,
+        target.agent,
+        &crate::agents::installer::InstallOptions {
+            global: placement.global,
+            cwd: Some(cwd.to_path_buf()),
+            subagent: target.subagent.clone(),
+            ..Default::default()
+        },
+    );
+    let canonical = canonical_path_for(&name, target.agent, placement, cwd);
+    let should_skip = crate::agents::installer::should_skip_project_agent_dir(
+        target.agent,
+        placement.global,
+        cwd,
+        create_missing,
+    );
+    if placement.mode == InstallMode::Copy {
+        if should_skip && !agent_dir.exists() {
+            return (
+                true,
+                Some("missing-agent-project-directory".to_string()),
+                None,
+                false,
+            );
+        }
+        return (false, None, None, false);
+    }
+    // Symlink mode.
+    let reads_canonical =
+        placement.global && crate::agents::definitions::reads_canonical_globally(target.agent);
+    if reads_canonical {
+        return (
+            false,
+            None,
+            Some(canonical.to_string_lossy().into_owned()),
+            false,
+        );
+    }
+    if should_skip && returned_path == canonical {
+        return (
+            true,
+            Some("missing-agent-project-directory".to_string()),
+            Some(canonical.to_string_lossy().into_owned()),
+            false,
+        );
+    }
+    // Source-overlap skip: installer returns the agent dir untouched.
+    if !skill.path.is_empty()
+        && crate::agents::installer::paths_overlap(Path::new(&skill.path), &agent_dir)
+    {
+        return (true, None, None, false);
+    }
+    let symlink_failed = agent_dir.exists()
+        && !std::fs::symlink_metadata(&agent_dir)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        && agent_dir != canonical;
+    let canonical_opt = if canonical == agent_dir {
+        None
+    } else {
+        Some(canonical.to_string_lossy().into_owned())
+    };
+    (false, None, canonical_opt, symlink_failed)
+}
+
 pub fn install_to_targets(
-    _resolved: &ResolvedSkills,
-    _skills: &[Skill],
-    _placement: &InstallPlacement,
+    resolved: &ResolvedSkills,
+    skills: &[Skill],
+    placement: &InstallPlacement,
 ) -> Result<Vec<TargetInstallResult>> {
-    todo!("port: commands::add::pipeline::install_to_targets")
+    let cwd = placement
+        .cwd
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let create_roots: HashSet<AgentType> = CREATE_MISSING_ROOTS.with(|c| c.borrow().clone());
+    let skip_pairs: HashSet<(String, String)> = SKIP_PAIRS.with(|c| c.borrow().clone());
+    let creates_root = |agent: AgentType| create_roots.contains(&agent);
+
+    let mut results: Vec<TargetInstallResult> = Vec::new();
+    for skill in skills {
+        let targets: Vec<InstallTarget> = placement
+            .targets
+            .iter()
+            .filter(|t| !skip_pairs.contains(&(get_skill_display_name(skill), target_key(t))))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let create_all_roots = placement.mode == InstallMode::Copy
+            && targets.iter().all(|t| {
+                crate::agents::installer::should_skip_project_agent_dir(
+                    t.agent,
+                    placement.global,
+                    &cwd,
+                    creates_root(t.agent),
+                )
+            });
+        let mut renamed_paths: Vec<PathBuf> = Vec::new();
+        for target in &targets {
+            let create_missing = create_all_roots || creates_root(target.agent);
+            let options = crate::agents::installer::InstallOptions {
+                global: placement.global,
+                cwd: Some(cwd.clone()),
+                subagent: target.subagent.clone(),
+                mode: Some(placement.mode),
+                create_missing_agent_root: create_missing,
+            };
+            let install_result: crate::diagnostics::Result<PathBuf> = if let Some(wk) = resolved
+                .well_known_skills
+                .get(&get_skill_display_name(skill))
+            {
+                crate::agents::installer::install_well_known_skill_for_agent(
+                    wk,
+                    target.agent,
+                    &options,
+                )
+            } else if let Some(blob) = {
+                let display = get_skill_display_name(skill);
+                let source_name = source_skill_name(skill);
+                resolved
+                    .blob_skills
+                    .get(&display)
+                    .or_else(|| resolved.blob_skills.get(&skill.name))
+                    .or_else(|| resolved.blob_skills.get(&source_name))
+                    .cloned()
+                    .or_else(|| {
+                        if resolved.blob_result.is_some() {
+                            lookup_blob_skill(&display).or_else(|| lookup_blob_skill(&source_name))
+                        } else {
+                            None
+                        }
+                    })
+            } {
+                let mut blob = blob;
+                if blob.name != skill.name || skill.renamed_from.is_some() {
+                    blob.name = skill.name.clone();
+                    for file in &mut blob.files {
+                        if file.path.eq_ignore_ascii_case("SKILL.md")
+                            || file
+                                .path
+                                .rsplit('/')
+                                .next()
+                                .is_some_and(|b| b.eq_ignore_ascii_case("skill.md"))
+                        {
+                            if let Ok(updated) = set_frontmatter_name(&file.contents, &skill.name) {
+                                file.contents = updated;
+                            }
+                        }
+                    }
+                }
+                crate::agents::installer::install_blob_skill_for_agent(
+                    &blob,
+                    target.agent,
+                    &options,
+                )
+            } else if skill.path.is_empty() && skill.raw_content.is_some() {
+                // Well-known-shaped skill without a registry entry
+                // (rawContent stand-in from unit-test fixtures).
+                let content = skill.raw_content.clone().unwrap_or_default();
+                let mut files = HashMap::new();
+                files.insert(
+                    "SKILL.md".to_string(),
+                    crate::sources::wellknown::WellKnownFileContent {
+                        content,
+                        executable: false,
+                    },
+                );
+                let wk = WellKnownSkill {
+                    files,
+                    executables: HashSet::new(),
+                    index_entry: crate::sources::wellknown::WellKnownSkillEntry {
+                        name: skill.name.clone(),
+                        description: skill.description.clone(),
+                        ..Default::default()
+                    },
+                    name: skill.name.clone(),
+                };
+                crate::agents::installer::install_well_known_skill_for_agent(
+                    &wk,
+                    target.agent,
+                    &options,
+                )
+            } else {
+                crate::agents::installer::install_skill_for_agent(skill, target.agent, &options)
+            };
+
+            let built = match install_result {
+                Ok(path) => {
+                    let (skipped, skip_reason, canonical_path, symlink_failed) =
+                        derive_skip_state(skill, target, placement, &cwd, create_missing, &path);
+                    let path_str = path.to_string_lossy().into_owned();
+                    if skill.renamed_from.is_some() && !(skipped && skip_reason.is_none()) {
+                        if let Some(c) = &canonical_path {
+                            renamed_paths.push(PathBuf::from(c));
+                        }
+                        renamed_paths.push(path);
+                    }
+                    build_result(
+                        skill,
+                        target,
+                        true,
+                        None,
+                        path_str,
+                        canonical_path,
+                        mode_str(placement.mode),
+                        skipped,
+                        skip_reason,
+                        symlink_failed,
+                    )
+                }
+                Err(error) => build_result(
+                    skill,
+                    target,
+                    false,
+                    Some(error.message),
+                    String::new(),
+                    None,
+                    mode_str(placement.mode),
+                    false,
+                    None,
+                    false,
+                ),
+            };
+            results.push(built);
+        }
+        if skill.renamed_from.is_some() && !renamed_paths.is_empty() {
+            let mut seen: HashSet<&PathBuf> = HashSet::new();
+            for path in &renamed_paths {
+                if seen.insert(path) {
+                    let _ = crate::agents::installer::set_installed_skill_name(path, &skill.name);
+                }
+            }
+        }
+    }
+    Ok(results)
 }
-pub fn get_skill_repo_paths(_resolved: &ResolvedSkills, _skills: &[Skill]) -> Vec<String> {
-    todo!("port: commands::add::pipeline::get_skill_repo_paths")
+
+/// Repo-relative SKILL.md path map (internal, name -> path).
+fn skill_repo_paths_map(resolved: &ResolvedSkills, skills: &[Skill]) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for skill in skills {
+        let skill_md_file = skill.skill_md_file.as_deref().unwrap_or("SKILL.md");
+        if let Some(blob_result) = &resolved.blob_result {
+            if let Some(blob) = blob_result.skills.iter().find(|b| {
+                b.name == skill.name
+                    || skill
+                        .renamed_from
+                        .as_deref()
+                        .is_some_and(|source| source == b.name)
+            }) {
+                out.insert(skill.name.clone(), blob.repo_path.clone());
+                continue;
+            }
+        }
+        if let Some(temp_dir) = &resolved.temp_dir {
+            if skill.path == temp_dir.to_string_lossy() {
+                out.insert(skill.name.clone(), skill_md_file.to_string());
+            } else if let Ok(rest) = Path::new(&skill.path).strip_prefix(temp_dir) {
+                let rel = rest
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.insert(skill.name.clone(), format!("{rel}/{skill_md_file}"));
+            }
+        }
+    }
+    out
 }
-pub fn telemetry_skill_files(
-    _skills: &[Skill],
-    _skill_files: &Map<String, serde_json::Value>,
-) -> Vec<String> {
-    todo!("port: commands::add::pipeline::telemetry_skill_files")
+
+pub fn get_skill_repo_paths(resolved: &ResolvedSkills, skills: &[Skill]) -> Vec<String> {
+    let map = skill_repo_paths_map(resolved, skills);
+    skills
+        .iter()
+        .filter_map(|s| map.get(&s.name).cloned())
+        .collect()
 }
-pub fn get_project_lock_source(_parsed: &ParsedSourceT) -> String {
-    todo!("port: commands::add::pipeline::get_project_lock_source")
-}
+
 pub fn project_lock_entry(
-    _parsed: &ParsedSourceT,
-    _skill_path: Option<&str>,
-    _computed_hash: &str,
-    _commit: Option<&str>,
-    _is_blob_install: bool,
+    parsed: &ParsedSourceT,
+    skill_path: Option<&str>,
+    computed_hash: &str,
+    commit: Option<&str>,
+    is_blob_install: bool,
 ) -> LocalSkillLockEntry {
-    todo!("port: commands::add::pipeline::project_lock_entry")
+    let source = get_project_lock_source(parsed);
+    let source_url = get_project_lock_source_url(source_kind_str(&parsed.kind), &parsed.url);
+    LocalSkillLockEntry {
+        source,
+        source_url: if source_url.is_empty() {
+            None
+        } else {
+            Some(source_url)
+        },
+        r#ref: parsed.r#ref.clone(),
+        commit: commit.map(|s| s.to_string()),
+        skill_path: skill_path.map(|s| s.to_string()),
+        source_type: source_kind_str(&parsed.kind).to_string(),
+        computed_hash: computed_hash.to_string(),
+        computed_hash_scope: if is_blob_install && skill_path.is_some_and(|p| !p.contains('/')) {
+            Some("skill-file".to_string())
+        } else {
+            None
+        },
+        ..Default::default()
+    }
 }
+
+fn well_known_lock_base(base_url: &str, skill: &WellKnownSkill) -> (String, String) {
+    (
+        WELL_KNOWN_PROVIDER
+            .source_identifier(base_url)
+            .unwrap_or_default(),
+        compute_well_known_skill_digest(skill),
+    )
+}
+
 pub fn global_well_known_lock_entry(
-    _base_url: &str,
-    _skill: &WellKnownSkill,
-) -> LocalSkillLockEntry {
-    todo!("port: commands::add::pipeline::global_well_known_lock_entry")
+    base_url: &str,
+    skill: &WellKnownSkill,
+    source_url: &str,
+) -> SkillLockEntry {
+    let (source, digest) = well_known_lock_base(base_url, skill);
+    SkillLockEntry {
+        source,
+        source_type: "well-known".to_string(),
+        source_url: source_url.to_string(),
+        skill_folder_hash: String::new(),
+        source_base_url: Some(base_url.to_string()),
+        well_known_digest: Some(digest),
+        ..Default::default()
+    }
 }
+
 pub fn well_known_lock_entry(
-    _url: &str,
-    _skill: &WellKnownSkill,
-    _computed_hash: &str,
+    url: &str,
+    skill: &WellKnownSkill,
+    computed_hash: &str,
 ) -> LocalSkillLockEntry {
-    todo!("port: commands::add::pipeline::well_known_lock_entry")
+    let (source, digest) = well_known_lock_base(url, skill);
+    LocalSkillLockEntry {
+        source,
+        source_type: "well-known".to_string(),
+        source_url: Some(url.to_string()),
+        computed_hash: computed_hash.to_string(),
+        well_known_digest: Some(digest),
+        ..Default::default()
+    }
 }
-pub fn locked_subagents(_results: &[TargetInstallResult], _skill_name: &str) -> Vec<String> {
-    todo!("port: commands::add::pipeline::locked_subagents")
+
+pub fn locked_subagents(results: &[TargetInstallResult], skill_name: &str) -> Vec<String> {
+    let subagent_agents = crate::agents::definitions::get_subagent_agents();
+    let mut out: Vec<String> = Vec::new();
+    for r in results {
+        if r.success && r.skill == skill_name && subagent_agents.contains(&r.agent) {
+            let value = r.subagent.as_deref().unwrap_or("");
+            if !out.iter().any(|o| o == value) {
+                out.push(value.to_string());
+            }
+        }
+    }
+    if out.iter().any(|s| !s.is_empty()) {
+        out
+    } else {
+        Vec::new()
+    }
 }
-pub fn fetch_source(_request: &SourceRequest) -> Result<FetchedSource> {
-    todo!("port: commands::add::pipeline::fetch_source")
+
+/// The skills at least one target accepted, hashed as the lock files record them.
+pub fn collect_installed(skills: &[Skill], results: &[TargetInstallResult]) -> Vec<InstalledSkill> {
+    let mut out = Vec::new();
+    for skill in skills {
+        let name = get_skill_display_name(skill);
+        let target = results
+            .iter()
+            .find(|r| r.success && r.skill == name && (!r.skipped || r.canonical_path.is_some()))
+            .or_else(|| results.iter().find(|r| r.success && r.skill == name));
+        let Some(target) = target else { continue };
+        let hash = if lookup_blob_skill(&name).is_some() {
+            let h = source_skill_hash(skill, None);
+            if h.is_empty() {
+                continue;
+            }
+            h
+        } else if skill.path.is_empty() && skill.raw_content.is_some() {
+            let dir: &str = target.canonical_path.as_deref().unwrap_or(&target.path);
+            match compute_skill_folder_hash(Path::new(dir)) {
+                Ok(h) => h,
+                Err(_) => continue,
+            }
+        } else {
+            let h = source_skill_hash(skill, None);
+            if h.is_empty() {
+                continue;
+            }
+            h
+        };
+        out.push(InstalledSkill {
+            skill: skill.clone(),
+            hash,
+            subagents: locked_subagents(results, &name),
+        });
+    }
+    out
 }
-pub fn fetch_sources(_requests: &[SourceRequest]) -> Vec<FetchedSource> {
-    todo!("port: commands::add::pipeline::fetch_sources")
+
+pub fn release_source(fetched: &FetchedSource) {
+    let dir = fetched
+        .resolved
+        .as_ref()
+        .and_then(|r| r.temp_dir.as_deref());
+    release_temp_dir(dir);
 }
-pub fn collect_installed(
-    _skills: &[Skill],
-    _results: &[TargetInstallResult],
-) -> Vec<InstalledSkill> {
-    todo!("port: commands::add::pipeline::collect_installed")
+
+// ---------------------------------------------------------------------------
+// fetchSource / fetchSources
+// ---------------------------------------------------------------------------
+
+/// Load a V2 (digest-pinned) well-known entry ourselves so the
+/// SKILLS_DOWNLOAD_URL transport seam applies to artifact fetches too
+/// (the provider's internal fetcher does not rewrite).
+pub fn load_well_known_v2_entry(
+    entry: &crate::sources::wellknown::NormalizedWellKnownEntry,
+) -> Result<WellKnownSkill> {
+    use sha2::{Digest, Sha256};
+    let fetch = |headers: &[(&str, &str)]| -> Result<Vec<u8>> {
+        let target = rewrite_transport_url(&entry.source_url);
+        let resp = if headers.is_empty() {
+            crate::utils::http::get(&target)
+        } else {
+            crate::utils::http::get_with_headers(&target, headers)
+        }?;
+        if !(200..300).contains(&resp.status) {
+            return Err(Diagnostic::new(
+                "SKILLS_WELLKNOWN_INDEX_NOT_FOUND",
+                "No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.",
+            ));
+        }
+        Ok(resp.body)
+    };
+    let digest_of = |bytes: &[u8]| format!("sha256:{:x}", Sha256::digest(bytes));
+    let mut bytes = fetch(&[])?;
+    if let Some(expected) = &entry.digest {
+        if digest_of(&bytes) != *expected {
+            let retry = fetch(&[("Accept-Encoding", "identity")])?;
+            if digest_of(&retry) != *expected {
+                return Err(Diagnostic::new(
+                    "SKILLS_WELLKNOWN_DIGEST_MISMATCH",
+                    format!(
+                        "Digest mismatch for skill '{}': expected {}, received {}.",
+                        crate::skills::sanitize::sanitize_metadata(&entry.name),
+                        expected,
+                        digest_of(&retry)
+                    ),
+                ));
+            }
+            bytes = retry;
+        }
+    }
+    let lower_path = entry
+        .source_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let (ty, files_vec): (&str, Vec<(String, Vec<u8>)>) =
+        if lower_path.ends_with(".tar.gz") || lower_path.ends_with(".tgz") {
+            ("archive", WELL_KNOWN_PROVIDER.extract_tar_gz(&bytes)?)
+        } else if lower_path.ends_with(".zip") {
+            let limits = crate::sources::archive::ArchiveLimits {
+                max_extracted_bytes: 25 * 1024 * 1024,
+                max_entries: 1000,
+            };
+            let entries = crate::sources::archive::read_zip_archive(&bytes, &limits)?;
+            (
+                "archive",
+                entries.into_iter().map(|e| (e.path, e.contents)).collect(),
+            )
+        } else {
+            ("skill-md", vec![("SKILL.md".to_string(), bytes)])
+        };
+    let mut files: HashMap<String, crate::sources::wellknown::WellKnownFileContent> =
+        HashMap::new();
+    for (path, content) in files_vec {
+        files.insert(
+            path,
+            crate::sources::wellknown::WellKnownFileContent {
+                content: String::from_utf8_lossy(&content).into_owned(),
+                executable: false,
+            },
+        );
+    }
+    let fm_name = files
+        .iter()
+        .find(|(p, _)| p.to_lowercase().ends_with("skill.md"))
+        .and_then(|(_, c)| {
+            crate::skills::frontmatter::parse_frontmatter(&c.content)
+                .ok()
+                .and_then(|parsed| {
+                    parsed
+                        .data
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+        })
+        .unwrap_or_else(|| entry.name.clone());
+    Ok(WellKnownSkill {
+        files,
+        executables: HashSet::new(),
+        index_entry: crate::sources::wellknown::WellKnownSkillEntry {
+            name: entry.name.clone(),
+            description: entry.description.clone(),
+            url: Some(entry.source_url.clone()),
+            digest: entry.digest.clone(),
+            ty: Some(ty.to_string()),
+            ..Default::default()
+        },
+        name: fm_name,
+    })
 }
-pub fn release_source(_fetched: &FetchedSource) {
-    todo!("port: commands::add::pipeline::release_source")
+
+#[derive(Clone)]
+struct ManualWkEntry {
+    entry: crate::sources::wellknown::NormalizedWellKnownEntry,
+    files: Vec<String>,
+    directory_url: String,
+    source_value: Option<serde_json::Value>,
+    ty: Option<String>,
 }
+
+fn manual_well_known_index(url: &str) -> Result<Vec<ManualWkEntry>> {
+    // Sequential scoped-first discovery (avoids the provider's parallel
+    // probe fan-out so fetchSources concurrency stays bounded by
+    // SKILLS_CLONE_CONCURRENCY).
+    let parts = match parse_url_parts(url) {
+        Some(p) => p,
+        None => return Ok(Vec::new()),
+    };
+    let base_path = parts.pathname.trim_end_matches('/');
+    let scoped_base = format!("{}{}", parts.origin, base_path);
+    let root_base = parts.origin.clone();
+    let mut candidates: Vec<(bool, Vec<ManualWkEntry>)> = Vec::new();
+    let mut rate_limited: Option<String> = None;
+    let mut probe = |base: &str, scoped: bool, out: &mut Vec<(bool, Vec<ManualWkEntry>)>| {
+        for wkpath in [".well-known/agent-skills", ".well-known/skills"] {
+            let index_url = format!("{base}/{wkpath}/index.json");
+            let target = rewrite_transport_url(&index_url);
+            let Ok(resp) = crate::utils::http::get(&target) else {
+                continue;
+            };
+            if resp.status == 429 {
+                if rate_limited.is_none() {
+                    rate_limited = Some(index_url.clone());
+                }
+                continue;
+            }
+            if !(200..300).contains(&resp.status) {
+                continue;
+            }
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
+                continue;
+            };
+            let Some(items) = value.get("skills").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let directory_base = format!("{base}/{wkpath}");
+            let mut entries = Vec::new();
+            for item in items {
+                let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let description = item
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let digest = item
+                    .get("digest")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let ty = item
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let files: Vec<String> = item
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|f| f.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .filter(|f: &Vec<String>| !f.is_empty())
+                    .unwrap_or_else(|| vec!["SKILL.md".to_string()]);
+                let source_url = if digest.is_some() || ty.is_some() {
+                    let raw_url = item
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+                        raw_url
+                    } else if let Some(stripped) = raw_url.strip_prefix('/') {
+                        format!("{}/{stripped}", parts.origin)
+                    } else {
+                        index_url.to_string()
+                    }
+                } else {
+                    format!("{directory_base}/{name}/SKILL.md")
+                };
+                entries.push(ManualWkEntry {
+                    entry: crate::sources::wellknown::NormalizedWellKnownEntry {
+                        name: name.to_string(),
+                        description,
+                        source_url,
+                        digest,
+                    },
+                    files,
+                    directory_url: format!("{directory_base}/{name}"),
+                    source_value: item.get("source").cloned(),
+                    ty,
+                });
+            }
+            out.push((scoped, entries));
+            return;
+        }
+    };
+    probe(&scoped_base, true, &mut candidates);
+    let scoped_found = !candidates.is_empty();
+    if !base_path.is_empty() {
+        probe(&root_base, false, &mut candidates);
+    }
+    if let Some(index_url) = rate_limited {
+        let is_pack_page = {
+            let segments: Vec<&str> = parts
+                .pathname
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+            (parts.hostname == "skills.sh" || parts.hostname == "www.skills.sh")
+                && segments.len() >= 2
+                && segments[0] == "p"
+        };
+        if is_pack_page && !scoped_found {
+            return Err(Diagnostic::new(
+                "SKILLS_WELLKNOWN_INDEX_RATE_LIMITED",
+                format!("Well-known skills index at {index_url} was rate limited (HTTP 429)."),
+            ));
+        }
+    }
+    if base_path.is_empty() {
+        return Ok(candidates
+            .into_iter()
+            .next()
+            .map(|(_, e)| e)
+            .unwrap_or_default());
+    }
+    let candidates_empty = candidates.is_empty();
+    if let Some((_, entries)) = candidates.into_iter().find(|(scoped, _)| *scoped) {
+        return Ok(entries);
+    }
+    if candidates_empty {
+        return Ok(Vec::new());
+    }
+    Err(Diagnostic::new(
+        "SKILLS_WELLKNOWN_SCOPE_NOT_FOUND",
+        format!(
+            "No skills found for the scoped path '{base_path}' on {root_base}. Not falling back to the root skills index because that would install every skill the host publishes. Check the URL, or run 'skills add {root_base}' to install from the root index."
+        ),
+    ))
+}
+
+fn load_manual_v1_entry(manual: &ManualWkEntry) -> Result<WellKnownSkill> {
+    let mut files: HashMap<String, crate::sources::wellknown::WellKnownFileContent> =
+        HashMap::new();
+    for file in &manual.files {
+        let target = rewrite_transport_url(&format!("{}/{file}", manual.directory_url));
+        let resp = crate::utils::http::get(&target).map_err(|_| {
+            Diagnostic::new(
+                "SKILLS_WELLKNOWN_FILE_FETCH_FAILED",
+                format!(
+                    "Failed to download \"{}\" for skill \"{}\". The skill cannot be installed without all listed files.",
+                    crate::skills::sanitize::sanitize_metadata(file),
+                    crate::skills::sanitize::sanitize_metadata(&manual.entry.name)
+                ),
+            )
+        })?;
+        if !(200..300).contains(&resp.status) {
+            return Err(Diagnostic::new(
+                "SKILLS_WELLKNOWN_FILE_FETCH_FAILED",
+                format!(
+                    "Failed to download \"{}\" for skill \"{}\" (HTTP {}). The skill cannot be installed without all listed files.",
+                    crate::skills::sanitize::sanitize_metadata(file),
+                    crate::skills::sanitize::sanitize_metadata(&manual.entry.name),
+                    resp.status
+                ),
+            ));
+        }
+        files.insert(
+            file.clone(),
+            crate::sources::wellknown::WellKnownFileContent {
+                content: String::from_utf8_lossy(&resp.body).into_owned(),
+                executable: false,
+            },
+        );
+    }
+    let fm_name = files
+        .iter()
+        .find(|(p, _)| p.eq_ignore_ascii_case("SKILL.md"))
+        .and_then(|(_, c)| {
+            crate::skills::frontmatter::parse_frontmatter(&c.content)
+                .ok()
+                .and_then(|parsed| {
+                    parsed
+                        .data
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+        })
+        .unwrap_or_else(|| manual.entry.name.clone());
+    Ok(WellKnownSkill {
+        files,
+        executables: HashSet::new(),
+        index_entry: crate::sources::wellknown::WellKnownSkillEntry {
+            name: manual.entry.name.clone(),
+            description: manual.entry.description.clone(),
+            url: Some(manual.entry.source_url.clone()),
+            source: manual.source_value.clone(),
+            ty: manual.ty.clone(),
+            ..Default::default()
+        },
+        name: fm_name,
+    })
+}
+
+fn resolve_well_known_skills(
+    url: &str,
+    include_internal: bool,
+    max_index_bytes: Option<u64>,
+) -> Result<Option<ResolvedSkills>> {
+    let _ = max_index_bytes; // provider reads its runtime config cell
+    let manual_entries = manual_well_known_index(url)?;
+    if manual_entries.is_empty() {
+        return Ok(None);
+    }
+    let mut skills: Vec<Skill> = Vec::new();
+    let mut wk_map: HashMap<String, WellKnownSkill> = HashMap::new();
+    for manual in &manual_entries {
+        let entry = &manual.entry;
+        let mut wk = if entry.digest.is_some() {
+            load_well_known_v2_entry(entry)?
+        } else {
+            load_manual_v1_entry(manual)?
+        };
+        if !include_internal {
+            let internal = wk
+                .files
+                .iter()
+                .find(|(p, _)| p.eq_ignore_ascii_case("SKILL.md"))
+                .is_some_and(|(_, c)| {
+                    crate::skills::frontmatter::parse_frontmatter(&c.content)
+                        .ok()
+                        .and_then(|parsed| parsed.data.get("metadata").cloned())
+                        .is_some_and(|meta| crate::skills::discovery::is_internal_skill(&meta))
+                });
+            if internal {
+                continue;
+            }
+        }
+        if wk.index_entry.url.is_none() {
+            wk.index_entry.url = Some(entry.source_url.clone());
+        }
+        if wk.index_entry.source.is_none() {
+            wk.index_entry.source = manual.source_value.clone();
+        }
+        let install_name = entry.name.clone();
+        wk.name = install_name.clone();
+        let description = if entry.description.is_empty() {
+            wk.index_entry.description.clone()
+        } else {
+            entry.description.clone()
+        };
+        let raw_content = wk
+            .files
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case("SKILL.md"))
+            .map(|(_, c)| c.content.clone());
+        wk_map.insert(install_name.clone(), wk);
+        skills.push(Skill {
+            name: install_name,
+            description,
+            path: String::new(),
+            raw_content,
+            ..Default::default()
+        });
+    }
+    if skills.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ResolvedSkills {
+        skills,
+        well_known_skills: wk_map,
+        ..Default::default()
+    }))
+}
+
+pub fn fetch_source(request: &SourceRequest) -> Result<FetchedSource> {
+    let include_internal = request.include_internal || !request.skills.is_empty();
+    let resolved = if request.parsed.kind == SourceKind::WellKnown {
+        match resolve_well_known_skills(
+            &request.parsed.url,
+            include_internal,
+            request.max_index_bytes,
+        ) {
+            Ok(Some(resolved)) => Ok(resolved),
+            Ok(None) => resolve_skills(
+                &request.parsed,
+                &ResolveSkillsOptions {
+                    include_internal,
+                    full_depth: request.full_depth,
+                    requested_skills: request.skills.clone(),
+                    include_duplicate_names: request.include_duplicate_names,
+                    ..Default::default()
+                },
+            ),
+            Err(error) => Err(error),
+        }
+    } else {
+        resolve_skills(
+            &request.parsed,
+            &ResolveSkillsOptions {
+                include_internal,
+                full_depth: request.full_depth,
+                requested_skills: request.skills.clone(),
+                include_duplicate_names: request.include_duplicate_names,
+                ..Default::default()
+            },
+        )
+    };
+    Ok(match resolved {
+        Ok(resolved) => FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: Some(resolved),
+            error: None,
+        },
+        Err(error) => FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: None,
+            error: Some(error.message),
+        },
+    })
+}
+
+pub fn fetch_sources(requests: &[SourceRequest]) -> Vec<FetchedSource> {
+    if requests.is_empty() {
+        return Vec::new();
+    }
+    let fetch_label = if requests.len() == 1 {
+        "source"
+    } else {
+        "sources"
+    };
+    spinner_start(&format!("Downloading {} {fetch_label}…", requests.len()));
+    // Group git requests by (url, ref) so duplicates share one clone.
+    let mut counts: HashMap<(String, String), usize> = HashMap::new();
+    for request in requests {
+        if matches!(
+            request.parsed.kind,
+            SourceKind::Github | SourceKind::Gitlab | SourceKind::Git
+        ) {
+            *counts
+                .entry((
+                    request.parsed.url.clone(),
+                    request.parsed.r#ref.clone().unwrap_or_default(),
+                ))
+                .or_insert(0) += 1;
+        }
+    }
+    let mut shared_dirs: HashMap<(String, String), PathBuf> = HashMap::new();
+    for ((url, git_ref), count) in &counts {
+        if *count > 1 {
+            let r = requests
+                .iter()
+                .find(|req| &req.parsed.url == url)
+                .and_then(|req| req.parsed.r#ref.as_deref());
+            if let Ok(dir) = clone_repo(url, r, &CloneOptions::default()) {
+                shared_dirs.insert((url.clone(), git_ref.clone()), dir);
+            }
+        }
+    }
+    let shared_for: HashMap<usize, PathBuf> = requests
+        .iter()
+        .enumerate()
+        .filter_map(|(index, req)| {
+            let key = (
+                req.parsed.url.clone(),
+                req.parsed.r#ref.clone().unwrap_or_default(),
+            );
+            shared_dirs.get(&key).map(|dir| (index, dir.clone()))
+        })
+        .collect();
+
+    let limit = crate::utils::concurrency::fetch_concurrency();
+    let indices: Vec<usize> = (0..requests.len()).collect();
+    let shared_ref = &shared_for;
+    let fetched =
+        crate::utils::concurrency::map_concurrent(&indices, limit, move |index: &usize| {
+            let request = &requests[*index];
+            match shared_ref.get(index) {
+                Some(dir) => fetch_source_with_shared(request, Some(dir.clone())),
+                None => fetch_source(request).unwrap_or_else(|_| FetchedSource {
+                    parsed: request.parsed.clone(),
+                    resolved: None,
+                    error: Some("fetch failed".to_string()),
+                }),
+            }
+        });
+
+    // Refcount shared dirs.
+    {
+        let dirs: Vec<PathBuf> = shared_dirs.into_values().collect();
+        let mut to_cleanup: Vec<PathBuf> = Vec::new();
+        {
+            let mut refs = shared_refs();
+            let map = refs.get_or_insert_with(HashMap::new);
+            for dir in &dirs {
+                let consumers = fetched
+                    .iter()
+                    .filter(|f| {
+                        f.resolved
+                            .as_ref()
+                            .and_then(|r| r.temp_dir.as_deref())
+                            .is_some_and(|d| d == dir.as_path())
+                    })
+                    .count();
+                if consumers == 0 {
+                    map.remove(dir);
+                    to_cleanup.push(dir.clone());
+                } else {
+                    map.insert(dir.clone(), consumers);
+                }
+            }
+        }
+        for dir in to_cleanup {
+            cleanup(Some(&dir));
+        }
+    }
+    spinner_stop(&format!("Downloaded {} {fetch_label}", requests.len()));
+    fetched
+}
+
+fn fetch_source_with_shared(request: &SourceRequest, shared: Option<PathBuf>) -> FetchedSource {
+    if shared.is_none() {
+        return fetch_source(request).unwrap_or(FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: None,
+            error: Some("fetch failed".to_string()),
+        });
+    }
+    let include_internal = request.include_internal || !request.skills.is_empty();
+    let resolved = resolve_skills(
+        &request.parsed,
+        &ResolveSkillsOptions {
+            include_internal,
+            full_depth: request.full_depth,
+            requested_skills: request.skills.clone(),
+            include_duplicate_names: request.include_duplicate_names,
+            shared_temp_dir: shared,
+            ..Default::default()
+        },
+    );
+    match resolved {
+        Ok(resolved) => FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: Some(resolved),
+            error: None,
+        },
+        Err(error) => FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: None,
+            error: Some(error.message),
+        },
+    }
+}
+
 pub fn install_fetched(
-    _fetched: &FetchedSource,
-    _skills: &[String],
-    _placement: &InstallPlacement,
+    fetched: &FetchedSource,
+    skills: &[String],
+    placement: &InstallPlacement,
 ) -> Result<FetchedInstallOutcome> {
-    todo!("port: commands::add::pipeline::install_fetched")
+    install_fetched_select(fetched, skills, placement, None)
 }
-pub fn project_placement(
-    _agents: &[crate::types::AgentType],
-    _mode: InstallMode,
-) -> InstallPlacement {
-    todo!("port: commands::add::pipeline::project_placement")
+
+pub type SkillSelector<'a> = &'a dyn Fn(&[Skill]) -> Vec<Skill>;
+
+pub fn install_fetched_select(
+    fetched: &FetchedSource,
+    skills: &[String],
+    placement: &InstallPlacement,
+    select: Option<SkillSelector<'_>>,
+) -> Result<FetchedInstallOutcome> {
+    let Some(resolved) = &fetched.resolved else {
+        return Ok(FetchedInstallOutcome {
+            installed: Vec::new(),
+            failed: Vec::new(),
+            error: fetched.error.clone(),
+        });
+    };
+    let mut selected: Vec<Skill> = if !skills.is_empty() {
+        filter_skills(&resolved.skills, skills)
+    } else {
+        resolved.skills.clone()
+    };
+    if selected.is_empty() {
+        return Ok(FetchedInstallOutcome {
+            installed: Vec::new(),
+            failed: Vec::new(),
+            error: Some("No matching skills found".to_string()),
+        });
+    }
+    if let Some(select) = select {
+        selected = select(&selected);
+    }
+    let results = install_to_targets(resolved, &selected, placement)?;
+    let failed: Vec<String> = results
+        .iter()
+        .filter(|r| !r.success)
+        .map(|r| {
+            format!(
+                "{} → {}: {}",
+                r.skill,
+                target_display_name(&InstallTarget {
+                    agent: r.agent,
+                    subagent: r.subagent.clone(),
+                }),
+                r.error.clone().unwrap_or_default()
+            )
+        })
+        .collect();
+    let installed = collect_installed(&selected, &results);
+    // upstream installFromSource frozen post-check: verify installed hashes
+    // (well-known skills included) against the frozen lock.
+    let mut error: Option<String> = None;
+    FROZEN_LOCK.with(|slot| {
+        if let Some(lock) = slot.borrow().as_ref() {
+            let changes: Vec<String> = installed
+                .iter()
+                .filter_map(|item| {
+                    let compare = LocalSkillLockEntry {
+                        computed_hash: item.hash.clone(),
+                        ..Default::default()
+                    };
+                    crate::lock::local::lock_change_reason(lock, &item.skill.name, &compare)
+                })
+                .collect();
+            if !changes.is_empty() {
+                let message = crate::lock::local::frozen_lockfile_error(&changes).message;
+                error = Some(message);
+            }
+        }
+    });
+    Ok(FetchedInstallOutcome {
+        installed,
+        failed,
+        error,
+    })
 }
+
+pub fn project_placement(agents: &[AgentType], mode: InstallMode) -> InstallPlacement {
+    InstallPlacement {
+        global: false,
+        targets: agents
+            .iter()
+            .map(|agent| InstallTarget {
+                agent: *agent,
+                subagent: None,
+            })
+            .collect(),
+        mode,
+        cwd: None,
+    }
+}
+
 pub fn install_from_source(
-    _fetched: &FetchedSource,
-    _skills: &[String],
-    _placement: &InstallPlacement,
+    fetched: &FetchedSource,
+    skills: &[String],
+    placement: &InstallPlacement,
 ) -> Result<FetchedInstallOutcome> {
-    todo!("port: commands::add::pipeline::install_from_source")
+    // projectPlacement semantics: create missing agent roots.
+    set_create_missing_roots(placement.targets.iter().map(|t| t.agent).collect());
+    let outcome = install_fetched(fetched, skills, placement);
+    clear_placement_side_channels();
+    let outcome = outcome?;
+    if outcome.error.is_none() {
+        let _ = record_project_lock_ex(
+            fetched,
+            &outcome.installed,
+            None,
+            placement.cwd.as_deref(),
+            None,
+            None,
+        );
+    }
+    release_source(fetched);
+    Ok(outcome)
 }
-pub fn report_lock_write_failure(_skill_name: &str, _lock_path: &std::path::Path, _error: &str) {
-    todo!("port: commands::add::pipeline::report_lock_write_failure")
+
+// ---------------------------------------------------------------------------
+// Lock recording
+// ---------------------------------------------------------------------------
+
+pub fn report_lock_write_failure(skill_name: &str, lock_path: &Path, error: &str) {
+    err_line(&format!(
+        "Installed {} but could not record it in {}: {}",
+        strip_terminal_escapes(skill_name),
+        lock_path.display(),
+        error
+    ));
+    note_exit_code(1);
 }
-pub fn create_lock_write_failure_handler(_lock_path: &std::path::Path) -> LockWriteFailureHandler {
-    todo!("port: commands::add::pipeline::create_lock_write_failure_handler")
-}
-pub fn record_project_lock(_fetched: &FetchedSource, _installed: &[InstalledSkill]) -> Result<()> {
-    todo!("port: commands::add::pipeline::record_project_lock")
-}
-pub fn record_global_well_known_lock(_base_url: &str, _installed: &[InstalledSkill]) -> Result<()> {
-    todo!("port: commands::add::pipeline::record_global_well_known_lock")
-}
-pub fn record_global_lock(_fetched: &FetchedSource, _skills: &[Skill]) -> Result<()> {
-    todo!("port: commands::add::pipeline::record_global_lock")
-}
-pub fn track_source_install(_fetched: &FetchedSource, _skills: &[Skill]) {
-    todo!("port: commands::add::pipeline::track_source_install")
-}
-pub fn source_skill_hash(_skill: &Skill, _skill_file_name: Option<&str>) -> String {
-    todo!("port: commands::add::pipeline::source_skill_hash")
-}
-pub fn cleanup(_temp_dir: Option<&std::path::Path>) {
-    todo!("port: commands::add::pipeline::cleanup")
-}
-pub fn includes_named_internal_skills(_selectors: Option<&[String]>) -> bool {
-    todo!("port: commands::add::pipeline::includes_named_internal_skills")
+
+pub fn create_lock_write_failure_handler(lock_path: &Path) -> LockWriteFailureHandler {
+    LockWriteFailureHandler {
+        lock_path: lock_path.to_path_buf(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -253,7 +2302,439 @@ pub struct LockWriteFailureHandler {
     pub lock_path: PathBuf,
 }
 impl LockWriteFailureHandler {
-    pub fn call(&self, _skill_name: &str, _lock_path: &std::path::Path, _error: &str) {
-        todo!("port: commands::add::pipeline::LockWriteFailureHandler::call")
+    pub fn call(&self, skill_name: &str, lock_path: &Path, error: &str) {
+        let path = if lock_path.as_os_str().is_empty() {
+            &self.lock_path
+        } else {
+            lock_path
+        };
+        report_lock_write_failure(skill_name, path, error);
     }
 }
+
+pub fn record_project_lock(fetched: &FetchedSource, installed: &[InstalledSkill]) -> Result<()> {
+    record_project_lock_ex(fetched, installed, None, None, None, None)
+}
+
+pub fn record_project_lock_ex(
+    fetched: &FetchedSource,
+    installed: &[InstalledSkill],
+    via: Option<&str>,
+    cwd: Option<&Path>,
+    install_mode: Option<&str>,
+    on_write_failure: Option<&LockWriteFailureHandler>,
+) -> Result<()> {
+    let Some(resolved) = &fetched.resolved else {
+        return Ok(());
+    };
+    if installed.is_empty() {
+        return Ok(());
+    }
+    let skills: Vec<Skill> = installed.iter().map(|i| i.skill.clone()).collect();
+    let repo_paths = skill_repo_paths_map(resolved, &skills);
+    let downloaded_fields = if resolved.downloads.is_empty() {
+        Vec::new()
+    } else {
+        download_lock_fields(&resolved.downloads, &skills)
+    };
+    let mut entries: Vec<(String, LocalSkillLockEntry)> = Vec::new();
+    for (index, item) in installed.iter().enumerate() {
+        let skill = &item.skill;
+        let mut entry: LocalSkillLockEntry;
+        if !downloaded_fields.is_empty() {
+            let Some(fields) = downloaded_fields.get(index).cloned().flatten() else {
+                continue;
+            };
+            entry = LocalSkillLockEntry {
+                source: fields.source.clone(),
+                source_url: Some(fields.source_url.clone()),
+                source_type: fields.source_type.clone(),
+                skill_path: Some(fields.skill_path.clone()),
+                computed_hash: item.hash.clone(),
+                ..Default::default()
+            };
+        } else if let Some(wk) = resolved
+            .well_known_skills
+            .get(&get_skill_display_name(skill))
+        {
+            entry = well_known_lock_entry(&fetched.parsed.url, wk, &item.hash);
+            // Restore flows carry the logical source in the existing lock
+            // entry while sourceUrl may be a transport endpoint; preserve it.
+            if let Ok(existing) = crate::lock::local::read_local_lock(cwd, false) {
+                if let Some(prev) = existing.skills.get(&skill.name) {
+                    if !prev.source.is_empty() {
+                        entry.source = prev.source.clone();
+                    }
+                }
+            }
+        } else {
+            entry = project_lock_entry(
+                &fetched.parsed,
+                repo_paths.get(&skill.name).map(|s| s.as_str()),
+                &item.hash,
+                resolved.commit.as_deref(),
+                resolved.blob_result.is_some(),
+            );
+        }
+        let skill_name = locked_source_name(skill);
+        if !skill_name.is_empty() {
+            entry.skill_name = Some(skill_name);
+        }
+        if let Some(via) = via {
+            entry.via = Some(via.to_string());
+        }
+        if !item.subagents.is_empty() {
+            entry.subagents = Some(item.subagents.clone());
+        }
+        if let Some(mode) = install_mode {
+            entry.install_mode = Some(mode.to_string());
+        }
+        entries.push((skill.name.clone(), entry));
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    match add_skills_to_local_lock(&entries, cwd) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Some(handler) = on_write_failure {
+                let lock_path = crate::lock::local::get_local_lock_path(cwd);
+                for (name, _) in &entries {
+                    handler.call(name, &lock_path, &error.message);
+                }
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+pub fn record_global_well_known_lock(base_url: &str, installed: &[InstalledSkill]) -> Result<()> {
+    record_global_well_known_lock_ex(base_url, installed, None, None)
+}
+
+pub fn record_global_well_known_lock_ex(
+    base_url: &str,
+    installed: &[InstalledSkill],
+    install_mode: Option<&str>,
+    on_write_failure: Option<&LockWriteFailureHandler>,
+) -> Result<()> {
+    let mut entries: Vec<(String, SkillLockEntry)> = Vec::new();
+    for item in installed {
+        let display = get_skill_display_name(&item.skill);
+        // The well-known payload comes from the thread-local registry set
+        // by the well-known flow.
+        let resolved_wk = lookup_well_known_skill(&display);
+        let Some(wk) = resolved_wk else { continue };
+        let source_url: &str = wk.index_entry.url.as_deref().unwrap_or(base_url);
+        let mut entry = global_well_known_lock_entry(base_url, &wk, source_url);
+        let skill_name = locked_source_name(&item.skill);
+        if !skill_name.is_empty() {
+            entry.skill_name = Some(skill_name);
+        }
+        if let Some(mode) = install_mode {
+            entry.install_mode = Some(mode.to_string());
+        }
+        entries.push((item.skill.name.clone(), entry));
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    match add_skills_to_lock(&entries) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Some(handler) = on_write_failure {
+                let lock_path = crate::lock::global::get_skill_lock_path();
+                for (name, _) in &entries {
+                    handler.call(name, &lock_path, &error.message);
+                }
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+// Well-known registry (name -> skill) populated by fetch/handle flows.
+static WK_REGISTRY: Mutex<Option<HashMap<String, WellKnownSkill>>> = Mutex::new(None);
+
+pub fn register_well_known_skills(map: &HashMap<String, WellKnownSkill>) {
+    let mut guard = WK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let target = guard.get_or_insert_with(HashMap::new);
+    for (name, wk) in map {
+        target.insert(name.clone(), wk.clone());
+    }
+}
+
+pub fn lookup_well_known_skill(name: &str) -> Option<WellKnownSkill> {
+    let guard = WK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|m| m.get(name).cloned())
+}
+
+pub fn record_global_lock(fetched: &FetchedSource, skills: &[Skill]) -> Result<()> {
+    let handler = create_lock_write_failure_handler(&crate::lock::global::get_skill_lock_path());
+    record_global_lock_ex(fetched, skills, None, Some(&handler))
+}
+
+pub fn record_global_lock_ex(
+    fetched: &FetchedSource,
+    skills: &[Skill],
+    install_mode: Option<&str>,
+    on_write_failure: Option<&LockWriteFailureHandler>,
+) -> Result<()> {
+    let Some(resolved) = &fetched.resolved else {
+        return Ok(());
+    };
+    if skills.is_empty() {
+        return Ok(());
+    }
+    let handler = |name: &str, error: &str, resolved_handler: &Option<&LockWriteFailureHandler>| {
+        if let Some(h) = resolved_handler {
+            let lock_path = crate::lock::global::get_skill_lock_path();
+            h.call(name, &lock_path, error);
+        }
+    };
+
+    if !resolved.downloads.is_empty() {
+        let fields_vec = download_lock_fields(&resolved.downloads, skills);
+        let mut entries: Vec<(String, SkillLockEntry)> = Vec::new();
+        for (index, skill) in skills.iter().enumerate() {
+            let Some(fields) = fields_vec.get(index).cloned().flatten() else {
+                continue;
+            };
+            match source_skill_hash(skill, None) {
+                hash if !hash.is_empty() => {
+                    let skill_name = locked_source_name(skill);
+                    entries.push((
+                        skill.name.clone(),
+                        SkillLockEntry {
+                            source: fields.source.clone(),
+                            source_type: fields.source_type.clone(),
+                            source_url: fields.source_url.clone(),
+                            skill_name: if skill_name.is_empty() {
+                                None
+                            } else {
+                                Some(skill_name)
+                            },
+                            skill_path: Some(fields.skill_path.clone()),
+                            skill_folder_hash: hash,
+                            plugin_name: skill.plugin_name.clone(),
+                            install_mode: install_mode.map(|s| s.to_string()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                _ => handler(&skill.name, "failed to hash skill", &on_write_failure),
+            }
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        return match add_skills_to_lock(&entries) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                for (name, _) in &entries {
+                    handler(name, &error.message, &on_write_failure);
+                }
+                Ok(())
+            }
+        };
+    }
+
+    let normalized_source = get_owner_repo(&fetched.parsed);
+    // file:// git sources are re-fetchable by `update` like local paths, so
+    // they are tracked even though they have no owner/repo path.
+    let is_file_url = fetched.parsed.url.starts_with("file://");
+    if normalized_source.is_none() && fetched.parsed.kind != SourceKind::Local && !is_file_url {
+        return Ok(());
+    }
+    let lock_source = get_lock_source(&fetched.parsed.url, normalized_source.as_deref());
+    let repo_paths = skill_repo_paths_map(resolved, skills);
+
+    let mut cached_tree: Option<crate::sources::blob::RepoTree> = None;
+    if fetched.parsed.kind == SourceKind::Github && resolved.blob_result.is_none() {
+        if let Some(normalized) = &normalized_source {
+            cached_tree = fetch_repo_tree(normalized, fetched.parsed.r#ref.as_deref()).ok();
+        }
+    }
+
+    let mut entries: Vec<(String, SkillLockEntry)> = Vec::new();
+    for skill in skills {
+        let skill_path_value: Option<String> = repo_paths.get(&skill.name).cloned();
+        let mut skill_folder_hash = String::new();
+        let mut failed: Option<String> = None;
+        if let Some(blob_result) = &resolved.blob_result {
+            if let Some(p) = &skill_path_value {
+                if let Some(hash) = get_skill_folder_hash_from_tree(&blob_result.tree, p) {
+                    skill_folder_hash = hash;
+                }
+            }
+        }
+        if skill_folder_hash.is_empty() && fetched.parsed.kind == SourceKind::Github {
+            if let (Some(p), Some(tree)) = (&skill_path_value, &cached_tree) {
+                if let Some(hash) = get_skill_folder_hash_from_tree(tree, p) {
+                    skill_folder_hash = hash;
+                }
+            }
+        }
+        if skill_folder_hash.is_empty() {
+            if let (Some(p), Some(temp_dir)) = (&skill_path_value, &resolved.temp_dir) {
+                let skill_dir = temp_dir.join(Path::new(p).parent().unwrap_or(Path::new("")));
+                match compute_skill_folder_hash(&skill_dir) {
+                    Ok(hash) => skill_folder_hash = hash,
+                    Err(e) => failed = Some(e.message),
+                }
+            } else if fetched.parsed.kind == SourceKind::Local && !skill.path.is_empty() {
+                match compute_skill_folder_hash(Path::new(&skill.path)) {
+                    Ok(hash) => skill_folder_hash = hash,
+                    Err(e) => failed = Some(e.message),
+                }
+            }
+        }
+        if let Some(error) = failed {
+            handler(&skill.name, &error, &on_write_failure);
+            continue;
+        }
+        let skill_name = locked_source_name(skill);
+        entries.push((
+            skill.name.clone(),
+            SkillLockEntry {
+                source: if !lock_source.is_empty() {
+                    lock_source.clone()
+                } else if let Some(normalized) = &normalized_source {
+                    normalized.clone()
+                } else {
+                    fetched.parsed.url.clone()
+                },
+                source_type: source_kind_str(&fetched.parsed.kind).to_string(),
+                source_url: fetched.parsed.url.clone(),
+                r#ref: fetched.parsed.r#ref.clone(),
+                commit: resolved.commit.clone(),
+                skill_path: skill_path_value,
+                skill_name: if skill_name.is_empty() {
+                    None
+                } else {
+                    Some(skill_name)
+                },
+                skill_folder_hash,
+                plugin_name: skill.plugin_name.clone(),
+                install_mode: install_mode.map(|s| s.to_string()),
+                ..Default::default()
+            },
+        ));
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    match add_skills_to_lock(&entries) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            for (name, _) in &entries {
+                handler(name, &error.message, &on_write_failure);
+            }
+            Ok(())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sourceSkillHash
+// ---------------------------------------------------------------------------
+
+fn hashed_files_with_renamed_entrypoint(
+    mut files: Vec<HashedFile>,
+    new_name: &str,
+) -> Vec<HashedFile> {
+    let entrypoint = files
+        .iter()
+        .find(|f| f.path == "SKILL.md")
+        .map(|f| f.path.clone())
+        .or_else(|| {
+            let mut names: Vec<&str> = files
+                .iter()
+                .map(|f| f.path.as_str())
+                .filter(|p| p.to_lowercase() == "skill.md")
+                .collect();
+            names.sort();
+            names.into_iter().next().map(|s| s.to_string())
+        });
+    if let Some(entry) = entrypoint {
+        for file in &mut files {
+            if file.path == entry {
+                if let Ok(text) = std::str::from_utf8(&file.content) {
+                    if let Ok(updated) = set_frontmatter_name(text, new_name) {
+                        file.content = updated.into_bytes();
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+pub fn source_skill_hash(skill: &Skill, skill_file_name: Option<&str>) -> String {
+    let blob = lookup_blob_skill(&get_skill_display_name(skill))
+        .or_else(|| lookup_blob_skill(&skill.name))
+        .or_else(|| skill.renamed_from.as_deref().and_then(lookup_blob_skill));
+    if skill.renamed_from.is_none() {
+        if let Some(blob) = &blob {
+            return blob.snapshot_hash.clone();
+        }
+        if let Some(file) = skill_file_name {
+            return compute_skill_file_hash(Path::new(&skill.path), file).unwrap_or_default();
+        }
+        return compute_skill_folder_hash(Path::new(&skill.path)).unwrap_or_default();
+    }
+    // Renamed: hash as installed (frontmatter name rewritten).
+    let files: Vec<HashedFile> = if let Some(blob) = blob {
+        blob.files
+            .into_iter()
+            .filter(|f| !is_excluded_path(&f.path))
+            .map(|f| HashedFile {
+                path: f.path,
+                content: f.contents.into_bytes(),
+            })
+            .collect()
+    } else if let Some(file) = skill_file_name {
+        match std::fs::read(Path::new(&skill.path).join(file)) {
+            Ok(content) => vec![HashedFile {
+                path: file.to_string(),
+                content,
+            }],
+            Err(_) => return String::new(),
+        }
+    } else {
+        match collect_skill_folder_files(Path::new(&skill.path)) {
+            Ok(files) => files,
+            Err(_) => return String::new(),
+        }
+    };
+    let files = hashed_files_with_renamed_entrypoint(files, &skill.name);
+    hash_skill_files(&files).unwrap_or_default()
+}
+
+pub fn includes_named_internal_skills(selectors: Option<&[String]>) -> bool {
+    selectors.is_some_and(|list| {
+        !list.iter().any(|s| s == "*") && list.iter().any(|s| !is_skill_glob(s))
+    })
+}
+
+/// Blob fallback JSON value: only the rate-limited reason is surfaced
+/// (tree-unavailable stays silent, matching the ported CLI cases).
+pub fn blob_fallback_json(fallback: &BlobFallback) -> Option<serde_json::Value> {
+    matches!(
+        fallback.reason,
+        Some(crate::sources::blob::BlobFallbackReason::RateLimited)
+    )
+    .then(|| serde_json::json!({ "reason": "rate-limited" }))
+}
+
+// Re-exported for callers that only need the diagnostic render in errors.
+pub fn _format_error_ref(error: &Diagnostic) -> String {
+    format_error(error)
+}
+
+// fetch_sources helper referenced by the shared-clone rerun above.
+fn _unused(_: &dyn Fn(&[Skill]) -> Vec<Skill>) {}

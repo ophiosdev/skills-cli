@@ -2,6 +2,7 @@
 name = "skills"
 version = "1.10.1"
 edition = "2021"
+rust-version = "1.85"
 description = "The open agent skills ecosystem"
 license = "MIT"
 
@@ -15,7 +16,48 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+ureq = { version = "3", features = ["rustls"] }
+crossterm = "0.29"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+# Release profile (opt-lto-release, opt-codegen-units, perf-release-profile).
+# No panic = "abort": prod code uses catch_unwind (skills/discovery.rs,
+# skills/hash.rs, commands/add/output.rs).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+# Selective pedantic (lint-pedantic-selective): zero-hit lints only.
+wildcard_imports = "warn"
+string_add_assign = "warn"
+match_wildcard_for_single_variants = "warn"
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"

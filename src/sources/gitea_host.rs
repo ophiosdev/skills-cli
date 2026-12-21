@@ -1,6 +1,11 @@
-pub fn normalized_hostname(_hostname: &str) -> String {
-    todo!("port: sources::gitea_host::normalized_hostname")
+pub fn normalized_hostname(hostname: &str) -> String {
+    let lowered = hostname.to_lowercase();
+    let lowered = lowered.strip_suffix('.').unwrap_or(&lowered).to_owned();
+    lowered.strip_prefix("www.").unwrap_or(&lowered).to_owned()
 }
-pub fn is_gitea_host(_hostname: &str) -> bool {
-    todo!("port: sources::gitea_host::is_gitea_host")
+
+/// Public Gitea/Forgejo hosts whose bare `owner/repo` pages are repo pages, not packs.
+pub fn is_gitea_host(hostname: &str) -> bool {
+    let host = normalized_hostname(hostname);
+    host == "codeberg.org" || host.starts_with("gitea.")
 }

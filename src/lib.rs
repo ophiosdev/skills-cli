@@ -1,4 +1,4 @@
-//! Rust port of the `skills` CLI. Internal modules only; no JS API surface.
+//! Rust port of the `skills` CLI. Internal modules only; no library API surface.
 pub mod agents;
 pub mod cli;
 pub mod commands;

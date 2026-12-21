@@ -1,5 +1,30 @@
-use crate::diagnostics::{Diagnostic, Result};
-use crate::types::{AgentType, SkillsConfig};
+use crate::agents::definitions::{
+    detect_installed_agents, get_agent, get_agent_ids, get_universal_agents, is_universal_agent,
+};
+use crate::agents::installer::{
+    get_canonical_path, get_install_path, install_skill_for_agent, InstallOptions,
+};
+use crate::commands::add::pipeline::{
+    clear_placement_side_channels, fetch_sources, install_fetched_select, project_placement,
+    record_project_lock_ex, release_source, rename_skill, set_create_missing_roots,
+    source_skill_hash, SourceRequest,
+};
+use crate::commands::args::{
+    bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
+};
+use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
+use crate::diagnostics::{format_error, Diagnostic, Result};
+use crate::lock::local::{
+    frozen_lockfile_error, get_locked_skill_state, lock_change_reason, read_local_lock,
+    LocalSkillLockEntry,
+};
+use crate::sources::parser::{parse_source, ParseSourceOptions};
+use crate::types::{AgentType, InstallMode, ParsedSource, Skill, SkillsConfig, SourceKind};
+use crate::ui::color::PC;
+use crate::ui::prompts::{
+    clack_log_error, clack_log_info, clack_log_message, clack_log_success, clack_log_warn,
+};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -9,18 +34,864 @@ pub struct InstallFromLockOptions {
     pub frozen_lockfile: bool,
     pub force: bool,
     pub no_config: bool,
-    pub no_telemetry: bool,
 }
+
+#[derive(Debug, Clone, Default)]
+struct AgentsCfg {
+    include: Option<Vec<String>>,
+    exclude: Vec<String>,
+    default: Vec<String>,
+}
+
+fn agents_cfg(config: &SkillsConfig) -> AgentsCfg {
+    let get_list = |key: &str| -> Vec<String> {
+        config
+            .extra
+            .get("agents")
+            .and_then(|v| v.get(key))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let include_raw = config
+        .extra
+        .get("agents")
+        .and_then(|v| v.get("include"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+        });
+    AgentsCfg {
+        include: include_raw,
+        exclude: get_list("exclude"),
+        default: get_list("default"),
+    }
+}
+
+fn agent_allowed(id: &AgentType, cfg: &AgentsCfg) -> bool {
+    let id_str = id.as_str();
+    if let Some(include) = &cfg.include {
+        if !include.iter().any(|a| a == id_str) {
+            return false;
+        }
+    }
+    !cfg.exclude.iter().any(|a| a == id_str)
+}
+
+fn display_name(agent: AgentType) -> String {
+    get_agent(agent)
+        .map(|c| c.display_name)
+        .unwrap_or_else(|| agent.as_str().to_string())
+}
+
+fn format_skill_names(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| PC.cyan(n))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_skill_count(count: usize) -> String {
+    format!(
+        "{} skill{}",
+        PC.cyan(&count.to_string()),
+        if count == 1 { "" } else { "s" }
+    )
+}
+
 pub fn resolve_restore_agents(
-    _requested: Option<&[String]>,
-    _cwd: &Path,
-    _agents_config: Option<&SkillsConfig>,
+    requested: Option<&[String]>,
+    cwd: &Path,
+    agents_config: Option<&SkillsConfig>,
 ) -> Result<Vec<AgentType>> {
-    todo!("port: commands::install::resolve_restore_agents")
+    let valid = get_agent_ids();
+    let cfg = agents_config.map(agents_cfg);
+    let filter_allowed = |list: &[AgentType]| -> Vec<AgentType> {
+        match &cfg {
+            Some(c) => list
+                .iter()
+                .copied()
+                .filter(|a| agent_allowed(a, c))
+                .collect(),
+            None => list.to_vec(),
+        }
+    };
+
+    if requested
+        .map(|r| r.iter().any(|a| a == "*"))
+        .unwrap_or(false)
+    {
+        return Ok(filter_allowed(&valid));
+    }
+
+    let chosen: Vec<AgentType>;
+    if let Some(req) = requested.filter(|r| !r.is_empty()) {
+        let invalid: Vec<String> = req
+            .iter()
+            .filter(|a| AgentType::from_str_id(a).is_none())
+            .cloned()
+            .collect();
+        if !invalid.is_empty() {
+            let valid_strs: Vec<String> = valid.iter().map(|a| a.as_str().to_string()).collect();
+            let mut message = format!("Invalid agents: {}", invalid.join(", "));
+            message.push_str(&format!(
+                "\n╰▶ fix: Valid agents: {}",
+                valid_strs.join(", ")
+            ));
+            return Err(Diagnostic::new("SKILLS_INVALID_AGENTS", message));
+        }
+        if let Some(c) = &cfg {
+            let disallowed: Vec<String> = req
+                .iter()
+                .filter(|a| {
+                    AgentType::from_str_id(a)
+                        .map(|t| !agent_allowed(&t, c))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if !disallowed.is_empty() {
+                return Err(Diagnostic::new(
+                    "SKILLS_AGENT_NOT_ALLOWED",
+                    format!("Not allowed by config.agents: {}", disallowed.join(", ")),
+                ));
+            }
+        }
+        chosen = req
+            .iter()
+            .filter_map(|a| AgentType::from_str_id(a))
+            .collect();
+    } else if let Some(c) = &cfg {
+        if !c.default.is_empty() {
+            let defaults: Vec<AgentType> = c
+                .default
+                .iter()
+                .filter_map(|a| AgentType::from_str_id(a))
+                .collect();
+            chosen = filter_allowed(&defaults);
+        } else {
+            chosen = resolve_detected(cwd, &filter_allowed);
+        }
+    } else {
+        chosen = resolve_detected(cwd, &filter_allowed);
+    }
+
+    let universal = filter_allowed(&get_universal_agents());
+    let mut out: Vec<AgentType> = Vec::new();
+    for agent in chosen.into_iter().chain(universal) {
+        if !out.contains(&agent) {
+            out.push(agent);
+        }
+    }
+    Ok(out)
 }
-pub fn parse_install_options(_args: &[String]) -> Result<InstallFromLockOptions> {
-    todo!("port: commands::install::parse_install_options")
+
+fn resolve_detected(
+    cwd: &Path,
+    filter_allowed: &dyn Fn(&[AgentType]) -> Vec<AgentType>,
+) -> Vec<AgentType> {
+    let last_selected = crate::lock::global::get_last_selected_agents()
+        .ok()
+        .flatten()
+        .map(|list| {
+            list.iter()
+                .filter_map(|a| AgentType::from_str_id(a))
+                .collect::<Vec<AgentType>>()
+        })
+        .filter(|v| !v.is_empty());
+    let candidates = match last_selected {
+        Some(v) => v,
+        None => detect_installed_agents(Some(cwd)).unwrap_or_default(),
+    };
+    filter_allowed(&candidates)
 }
-pub fn run_install_from_lock(_args: &[String]) -> Result<i32> {
-    todo!("port: commands::install::run_install_from_lock")
+
+pub fn parse_install_options(args: &[String]) -> Result<InstallFromLockOptions> {
+    let specs = vec![
+        spec("agent", "list", Some("a"), Some("an agent name"), false),
+        bool_spec("dry-run", None),
+        bool_spec("frozen-lockfile", None),
+        bool_spec("no-frozen-lockfile", None),
+        bool_spec("force", None),
+        bool_spec("no-config", None),
+    ];
+    let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
+    let values = &parsed.values;
+    let mut frozen_lockfile = false;
+    if value_bool(values, "frozen-lockfile") {
+        frozen_lockfile = true;
+    }
+    if value_bool(values, "no-frozen-lockfile") {
+        frozen_lockfile = false;
+    }
+    Ok(InstallFromLockOptions {
+        agent: value_list(values, "agent"),
+        dry_run: value_bool(values, "dry-run"),
+        frozen_lockfile,
+        force: value_bool(values, "force"),
+        no_config: value_bool(values, "no-config"),
+    })
+}
+
+fn frozen_from_args(args: &[String]) -> bool {
+    let mut last: Option<bool> = None;
+    for arg in args {
+        if arg == "--frozen-lockfile" {
+            last = Some(true);
+        } else if arg == "--no-frozen-lockfile" {
+            last = Some(false);
+        }
+    }
+    last.unwrap_or_else(crate::utils::ci::is_ci)
+}
+
+#[derive(Debug, Clone)]
+struct SourceGroup {
+    key: String,
+    source: String,
+    locked_ref: Option<Option<String>>,
+    copy: bool,
+    download: bool,
+    skills: Vec<String>,
+    install_names: HashMap<String, Vec<String>>,
+}
+
+fn link_installed_skills(
+    skill_names: &[String],
+    lock_skills: &HashMap<String, LocalSkillLockEntry>,
+    target_agents: &[AgentType],
+    cwd: &Path,
+) -> bool {
+    let mut any_failed = false;
+    for name in skill_names {
+        let canonical = get_canonical_path(
+            name,
+            &InstallOptions {
+                cwd: Some(cwd.to_path_buf()),
+                ..Default::default()
+            },
+        );
+        let mode = if lock_skills
+            .get(name.as_str())
+            .and_then(|e| e.install_mode.as_deref())
+            == Some("copy")
+        {
+            InstallMode::Copy
+        } else {
+            InstallMode::Symlink
+        };
+        for agent in target_agents {
+            let install_path = get_install_path(
+                name,
+                *agent,
+                &InstallOptions {
+                    cwd: Some(cwd.to_path_buf()),
+                    ..Default::default()
+                },
+            );
+            if install_path.exists() {
+                continue;
+            }
+            let skill = Skill {
+                name: name.clone(),
+                description: String::new(),
+                path: canonical.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            let result = install_skill_for_agent(
+                &skill,
+                *agent,
+                &InstallOptions {
+                    cwd: Some(cwd.to_path_buf()),
+                    mode: Some(mode),
+                    create_missing_agent_root: true,
+                    ..Default::default()
+                },
+            );
+            if let Err(e) = result {
+                clack_log_error(&format!(
+                    "Failed to link {} to {}: {}",
+                    PC.cyan(name),
+                    display_name(*agent),
+                    e.message
+                ));
+                any_failed = true;
+            }
+        }
+    }
+    any_failed
+}
+
+pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
+    let options = parse_install_options(args)?;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+    let frozen = frozen_from_args(args);
+    let dry_run = options.dry_run;
+    let force = options.force;
+
+    let config: Option<SkillsConfig> = if options.no_config {
+        None
+    } else {
+        let loaded = crate::diagnostics::with_warnings(|| {
+            load_config_layers(&InternalLoadConfigOptions {
+                cwd: Some(cwd.clone()),
+                ..Default::default()
+            })
+        });
+        loaded.ok().map(|l| l.config)
+    };
+
+    let lock = read_local_lock(Some(&cwd), !frozen && !dry_run)?;
+    let mut skill_entries: Vec<(String, LocalSkillLockEntry)> = lock
+        .skills
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    skill_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if skill_entries.is_empty() {
+        if frozen {
+            clack_log_error(
+                "Cannot install with --frozen-lockfile because skills-lock.json is absent or has no skills",
+            );
+            return Ok(1);
+        }
+        clack_log_warn("No project skills found in skills-lock.json");
+        clack_log_info(&format!(
+            "Add project-level skills with {} (without {})",
+            PC.cyan("skills add <package>"),
+            PC.cyan("-g")
+        ));
+        return Ok(0);
+    }
+
+    let target_agents =
+        match resolve_restore_agents(options.agent.as_deref(), &cwd, config.as_ref()) {
+            Ok(agents) => agents,
+            Err(error) => {
+                clack_log_error(&format_error(&error));
+                return Ok(1);
+            }
+        };
+    let linked_agents: Vec<AgentType> = target_agents
+        .iter()
+        .copied()
+        .filter(|a| !is_universal_agent(*a))
+        .collect();
+
+    let mut node_module_skills: Vec<String> = Vec::new();
+    let mut already_installed: Vec<String> = Vec::new();
+    let mut modified_skills: Vec<String> = Vec::new();
+    let mut failed_skills: Vec<String> = Vec::new();
+    let mut groups: Vec<SourceGroup> = Vec::new();
+
+    for (skill_name, entry) in &skill_entries {
+        if entry.source_type == "node_modules" {
+            node_module_skills.push(skill_name.clone());
+            continue;
+        }
+        if !force {
+            let state = get_locked_skill_state(skill_name, entry, Some(&cwd))?;
+            if state == "tracked" {
+                already_installed.push(skill_name.clone());
+                continue;
+            }
+            if state == "modified" {
+                modified_skills.push(skill_name.clone());
+            }
+        }
+
+        let download = entry.source_type == "download";
+        let copy = entry.install_mode.as_deref() == Some("copy");
+        let pinned = !download && entry.commit.is_some();
+        let install_source: Option<String> = if download {
+            entry.source_url.clone().filter(|s| !s.is_empty())
+        } else {
+            crate::commands::update::source::build_local_update_source(
+                &crate::commands::update::source::LocalUpdateSourceEntry {
+                    source: entry.source.clone(),
+                    source_url: entry.source_url.clone(),
+                    source_type: if entry.source_type.is_empty() {
+                        None
+                    } else {
+                        Some(entry.source_type.clone())
+                    },
+                    r#ref: entry.commit.clone().or_else(|| entry.r#ref.clone()),
+                    skill_path: entry.skill_path.clone(),
+                    skill_name: entry.skill_name.clone(),
+                },
+            )
+        };
+
+        let Some(install_source) = install_source.filter(|s| !s.is_empty()) else {
+            let diag = Diagnostic::new(
+                "SKILLS_LOCK_MISSING_SOURCE_URL",
+                format!(
+                    "Cannot restore {}: skills-lock.json is missing sourceUrl for this generic Git source",
+                    PC.cyan(skill_name)
+                ),
+            );
+            clack_log_error(&format_error(&diag));
+            failed_skills.push(skill_name.clone());
+            continue;
+        };
+
+        let group_key = format!(
+            "{}:{}:{}\n{}",
+            if copy { "copy" } else { "symlink" },
+            if download { "download" } else { "source" },
+            install_source,
+            if pinned {
+                entry.r#ref.clone().unwrap_or_default()
+            } else {
+                String::new()
+            }
+        );
+        let group_index = match groups.iter().position(|g| g.key == group_key) {
+            Some(i) => i,
+            None => {
+                groups.push(SourceGroup {
+                    key: group_key,
+                    source: install_source,
+                    locked_ref: if pinned {
+                        Some(entry.r#ref.clone())
+                    } else {
+                        None
+                    },
+                    copy,
+                    download,
+                    skills: Vec::new(),
+                    install_names: HashMap::new(),
+                });
+                groups.len() - 1
+            }
+        };
+        groups[group_index].skills.push(skill_name.clone());
+        let source_name = entry
+            .skill_name
+            .clone()
+            .unwrap_or_else(|| skill_name.clone())
+            .to_lowercase();
+        groups[group_index]
+            .install_names
+            .entry(source_name)
+            .or_default()
+            .push(skill_name.clone());
+    }
+
+    let mut exit_code = 0;
+    if !already_installed.is_empty() {
+        clack_log_info(&format!(
+            "{} already installed {}",
+            format_skill_count(already_installed.len()),
+            PC.dim("(use --force to reinstall)")
+        ));
+    }
+    if !modified_skills.is_empty() {
+        let verb = if modified_skills.len() == 1 {
+            "does"
+        } else {
+            "do"
+        };
+        let action = if dry_run {
+            "would restore"
+        } else {
+            "restoring"
+        };
+        clack_log_warn(&format!(
+            "{} {} not match skills-lock.json; {} the locked version",
+            format_skill_names(&modified_skills),
+            verb,
+            action
+        ));
+    }
+    let remote_count = skill_entries.len() - node_module_skills.len() - already_installed.len();
+    if remote_count > 0 {
+        clack_log_info(&format!(
+            "{} {} from skills-lock.json into {}",
+            if dry_run {
+                "Would restore"
+            } else {
+                "Restoring"
+            },
+            format_skill_count(remote_count),
+            PC.dim(".agents/skills/")
+        ));
+    }
+    if !linked_agents.is_empty() && (remote_count > 0 || !already_installed.is_empty()) {
+        let agent_names = linked_agents
+            .iter()
+            .map(|a| display_name(*a))
+            .collect::<Vec<_>>()
+            .join(", ");
+        clack_log_info(&format!(
+            "{} to {}",
+            if dry_run { "Would link" } else { "Linking" },
+            agent_names
+        ));
+    }
+
+    if dry_run {
+        for group in &groups {
+            clack_log_message(&format!(
+                "{} {}",
+                format_skill_names(&group.skills),
+                PC.dim(&format!(
+                    "from {}{}",
+                    group.source,
+                    if group.copy { " (copy)" } else { "" }
+                ))
+            ));
+        }
+        groups.clear();
+    } else if link_installed_skills(&already_installed, &lock.skills, &linked_agents, &cwd) {
+        exit_code = 1;
+    }
+
+    // Build pipeline requests.
+    let mut requests: Vec<SourceRequest> = Vec::new();
+    for group in &groups {
+        let parsed: ParsedSource = if group.download {
+            ParsedSource {
+                kind: SourceKind::Download,
+                url: group.source.clone(),
+                ..Default::default()
+            }
+        } else {
+            parse_source(
+                &group.source,
+                &ParseSourceOptions {
+                    github_host: None,
+                    cwd: Some(cwd.to_string_lossy().into_owned()),
+                },
+            )?
+        };
+        let skills: Vec<String> = group
+            .skills
+            .iter()
+            .map(|name| {
+                lock.skills
+                    .get(name.as_str())
+                    .and_then(|e| e.skill_name.clone())
+                    .unwrap_or_else(|| name.clone())
+            })
+            .collect();
+        requests.push(SourceRequest {
+            parsed,
+            skills,
+            full_depth: group.download,
+            include_internal: false,
+            include_duplicate_names: false,
+            max_index_bytes: None,
+        });
+    }
+
+    let fetched = fetch_sources(&requests);
+    let mut restored_count = 0usize;
+
+    for (index, group) in groups.iter().enumerate() {
+        let Some(fetched_source) = fetched.get(index) else {
+            clack_log_error(&format!(
+                "Failed to restore {} from {}: source could not be fetched",
+                format_skill_names(&group.skills),
+                PC.cyan(&group.source)
+            ));
+            failed_skills.extend(group.skills.iter().cloned());
+            continue;
+        };
+        let mut install_target = fetched_source.clone();
+        if let Some(locked_ref) = &group.locked_ref {
+            install_target.parsed.r#ref = locked_ref.clone();
+        }
+        let source_names = &requests[index].skills;
+        let mode = if group.copy {
+            InstallMode::Copy
+        } else {
+            InstallMode::Symlink
+        };
+        let placement = project_placement(&target_agents, mode);
+        let roots: std::collections::HashSet<AgentType> =
+            placement.targets.iter().map(|t| t.agent).collect();
+        set_create_missing_roots(roots);
+        // Selection: renamed skills install under their lock names; under
+        // --frozen-lockfile, refuse changed content before writing it.
+        let has_renamed = group.skills.iter().any(|name| {
+            lock.skills
+                .get(name.as_str())
+                .map(|e| e.skill_name.is_some())
+                .unwrap_or(false)
+        });
+        let install_names_map = &group.install_names;
+        let wellknown_names: std::collections::HashSet<String> = install_target
+            .resolved
+            .as_ref()
+            .map(|r| r.well_known_skills.keys().cloned().collect())
+            .unwrap_or_default();
+        let frozen_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+        let frozen_error_ref = &frozen_error;
+        let lock_ref = &lock;
+        let select = move |found_skills: &[Skill]| -> Vec<Skill> {
+            let mut selected: Vec<Skill> = Vec::new();
+            for skill in found_skills {
+                let names = install_names_map
+                    .get(&skill.name.to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| vec![skill.name.clone()]);
+                for name in &names {
+                    if name.to_lowercase() == skill.name.to_lowercase() {
+                        selected.push(skill.clone());
+                    } else {
+                        selected.push(rename_skill(skill, name));
+                    }
+                }
+            }
+            if frozen {
+                let mut changes: Vec<String> = Vec::new();
+                for skill in &selected {
+                    if wellknown_names
+                        .contains(&crate::skills::discovery::get_skill_display_name(skill))
+                    {
+                        continue;
+                    }
+                    let hash = source_skill_hash(skill, None);
+                    let compare = LocalSkillLockEntry {
+                        computed_hash: hash,
+                        ..Default::default()
+                    };
+                    if let Some(reason) = lock_change_reason(lock_ref, &skill.name, &compare) {
+                        changes.push(reason);
+                    }
+                }
+                if !changes.is_empty() {
+                    *frozen_error_ref.borrow_mut() = Some(frozen_lockfile_error(&changes).message);
+                    return Vec::new();
+                }
+            }
+            selected
+        };
+        let select_ref: &dyn Fn(&[Skill]) -> Vec<Skill> = if has_renamed || frozen {
+            &select
+        } else {
+            &|found: &[Skill]| found.to_vec()
+        };
+        let outcome =
+            install_fetched_select(&install_target, source_names, &placement, Some(&select_ref));
+        clear_placement_side_channels();
+        if let Some(message) = frozen_error.borrow_mut().take() {
+            clack_log_error(&format!(
+                "Failed to restore {} from {}: {}",
+                format_skill_names(&group.skills),
+                PC.cyan(&group.source),
+                message
+            ));
+            failed_skills.extend(group.skills.iter().cloned());
+            release_source(&install_target);
+            continue;
+        }
+        let outcome = match outcome {
+            Ok(o) => o,
+            Err(e) => {
+                clack_log_error(&format!(
+                    "Failed to restore {} from {}: {}",
+                    format_skill_names(&group.skills),
+                    PC.cyan(&group.source),
+                    e.message
+                ));
+                failed_skills.extend(group.skills.iter().cloned());
+                release_source(&install_target);
+                continue;
+            }
+        };
+        if let Some(error) = &outcome.error {
+            clack_log_error(&format!(
+                "Failed to restore {} from {}: {}",
+                format_skill_names(&group.skills),
+                PC.cyan(&group.source),
+                error
+            ));
+            failed_skills.extend(group.skills.iter().cloned());
+            release_source(&install_target);
+            continue;
+        }
+        if !frozen && !outcome.installed.is_empty() {
+            let install_mode = if group.copy { Some("copy") } else { None };
+            if let Err(e) = record_project_lock_ex(
+                &install_target,
+                &outcome.installed,
+                None,
+                Some(&cwd),
+                install_mode,
+                None,
+            ) {
+                clack_log_error(&format!(
+                    "Failed to restore {} from {}: {}",
+                    format_skill_names(&group.skills),
+                    PC.cyan(&group.source),
+                    e.message
+                ));
+                failed_skills.extend(group.skills.iter().cloned());
+                release_source(&install_target);
+                continue;
+            }
+        }
+        release_source(&install_target);
+
+        let installed_names: Vec<String> = outcome
+            .installed
+            .iter()
+            .map(|i| i.skill.name.clone())
+            .collect();
+        restored_count += installed_names.len();
+        clack_log_success(&format!(
+            "Restored {}",
+            format_skill_names(&installed_names)
+        ));
+        let installed_lower: std::collections::HashSet<String> =
+            installed_names.iter().map(|n| n.to_lowercase()).collect();
+        let not_found: Vec<String> = group
+            .skills
+            .iter()
+            .filter(|name| !installed_lower.contains(&name.to_lowercase()))
+            .cloned()
+            .collect();
+        if !not_found.is_empty() {
+            clack_log_error(&format!(
+                "{} not found in {}",
+                format_skill_names(&not_found),
+                PC.cyan(&group.source)
+            ));
+            failed_skills.extend(not_found);
+        }
+        for failure in &outcome.failed {
+            clack_log_error(failure);
+        }
+        if !outcome.failed.is_empty() {
+            exit_code = 1;
+        }
+    }
+
+    if !frozen && !dry_run && !already_installed.is_empty() {
+        let needs_pin = already_installed.iter().any(|name| {
+            lock.skills
+                .get(name.as_str())
+                .map(|e| {
+                    matches!(
+                        e.source_type.as_str(),
+                        "github" | "git" | "gitlab" | "gitea"
+                    ) && e.skill_path.is_some()
+                        && !e.computed_hash.is_empty()
+                        && e.commit.is_none()
+                })
+                .unwrap_or(false)
+        });
+        if needs_pin {
+            let before: HashMap<String, Option<String>> = already_installed
+                .iter()
+                .map(|n| {
+                    (
+                        n.clone(),
+                        lock.skills.get(n.as_str()).and_then(|e| e.commit.clone()),
+                    )
+                })
+                .collect();
+            match crate::commands::update::update::pin_project_skill_commits(
+                &already_installed,
+                &cwd,
+            ) {
+                Ok(()) => {
+                    let after = read_local_lock(Some(&cwd), false).ok();
+                    let pinned_count = match &after {
+                        Some(after_lock) => already_installed
+                            .iter()
+                            .filter(|name| {
+                                before.get(*name).cloned().flatten().is_none()
+                                    && after_lock
+                                        .skills
+                                        .get(name.as_str())
+                                        .and_then(|e| e.commit.clone())
+                                        .is_some()
+                            })
+                            .count(),
+                        None => 0,
+                    };
+                    if pinned_count > 0 {
+                        clack_log_info(&format!(
+                            "Recorded the installed commit for {} in skills-lock.json",
+                            format_skill_count(pinned_count)
+                        ));
+                    }
+                }
+                Err(error) => {
+                    clack_log_warn(&format!(
+                        "Could not record installed commits: {}",
+                        format_error(&error)
+                    ));
+                }
+            }
+        }
+    }
+
+    if !node_module_skills.is_empty() {
+        clack_log_info(&format!(
+            "{} from node_modules",
+            format_skill_count(node_module_skills.len())
+        ));
+        let sync_options = crate::commands::sync::SyncOptions {
+            agent: Some(
+                target_agents
+                    .iter()
+                    .map(|a| a.as_str().to_string())
+                    .collect(),
+            ),
+            yes: true,
+            dry_run,
+            frozen_lockfile: frozen,
+            cleanup: true,
+            remote: true,
+            ..Default::default()
+        };
+        match crate::commands::sync::run_sync(args, &sync_options) {
+            Ok(code) => {
+                if code != 0 {
+                    exit_code = 1;
+                }
+            }
+            Err(error) => {
+                clack_log_error(&format!(
+                    "Failed to sync node_modules skills: {}",
+                    format_error(&error)
+                ));
+                failed_skills.extend(node_module_skills.iter().cloned());
+            }
+        }
+    }
+
+    if !failed_skills.is_empty() {
+        let prefix = if restored_count > 0 {
+            format!(
+                "Restored {} skill{}; failed",
+                restored_count,
+                if restored_count == 1 { "" } else { "s" }
+            )
+        } else {
+            "Failed".to_string()
+        };
+        clack_log_error(&format!(
+            "{} to restore {} skill{} from skills-lock.json: {}",
+            prefix,
+            failed_skills.len(),
+            if failed_skills.len() == 1 { "" } else { "s" },
+            format_skill_names(&failed_skills)
+        ));
+        return Ok(1);
+    }
+
+    Ok(exit_code)
 }

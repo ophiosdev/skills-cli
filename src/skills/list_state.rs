@@ -1,4 +1,6 @@
+//! Port of `src/skills/list-state` (adapted `Vec<SkillListState>` shape).
 use crate::agents::installer::InstalledSkill;
+use crate::skills::sanitize::sanitize_name;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -35,11 +37,29 @@ pub struct SkillListState {
     pub name: String,
     pub locked: bool,
 }
+
 pub fn get_skill_list_state(
-    _installed: &[InstalledSkill],
-    _locked: &HashMap<String, ListLockEntry>,
+    installed: &[InstalledSkill],
+    locked: &HashMap<String, ListLockEntry>,
     _cwd: &Path,
     _filter_by_agent: bool,
 ) -> Vec<SkillListState> {
-    todo!("port: skills::list_state::get_skill_list_state")
+    // upstream keeps only entries whose `source`/`sourceType` are strings; the Rust
+    // entry type already guarantees strings.
+    let mut by_sanitized: HashMap<String, ListLockEntry> = HashMap::new();
+    for (name, entry) in locked {
+        by_sanitized.insert(sanitize_name(name), entry.clone());
+    }
+    let get_lock_entry = |name: &str| -> Option<&ListLockEntry> {
+        locked
+            .get(name)
+            .or_else(|| by_sanitized.get(&sanitize_name(name)))
+    };
+    installed
+        .iter()
+        .map(|skill| SkillListState {
+            name: skill.name.clone(),
+            locked: get_lock_entry(&skill.name).is_some(),
+        })
+        .collect()
 }
