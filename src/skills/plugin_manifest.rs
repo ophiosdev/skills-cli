@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Lexically normalize a `/`-joined path, keeping leading `..` when relative.
+#[cfg(not(windows))]
 fn normalize_joined(path: &str) -> String {
     let absolute = path.starts_with('/');
     let mut out: Vec<&str> = Vec::new();
@@ -43,23 +44,26 @@ fn lexical_join(base: &Path, parts: &[&str]) -> PathBuf {
         }
         s.push_str(part);
     }
+    // Verbatim Windows paths do not treat `/` as a separator.
+    #[cfg(windows)]
+    let s = s.replace('/', "\\");
     if s.is_empty() {
         PathBuf::from(".")
     } else {
-        PathBuf::from(normalize_joined(&s))
+        #[cfg(windows)]
+        {
+            resolve_path(Path::new(&s))
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from(normalize_joined(&s))
+        }
     }
 }
 
 /// Upstream `path.resolve` (lexical absolutization).
 fn resolve_path(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if s.starts_with('/') {
-        PathBuf::from(normalize_joined(&s))
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let joined = format!("{}/{}", cwd.to_string_lossy(), s);
-        PathBuf::from(normalize_joined(&joined))
-    }
+    crate::lock::local::normalize_path(path)
 }
 
 /// Whether `target` is contained in `base` (both resolved lexically).
