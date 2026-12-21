@@ -134,6 +134,25 @@ Lanes:
   flagged-audit live cases. Add as separate opt-in cases only when
   they can be made non-flaky (stub servers preferred over live network).
 
+## Working mode: one change at a time
+
+Work like a human would — one change at a time, finished and verified
+before touching the next:
+
+- Bump step 1 produces only a shallow inventory + filter decisions
+  (file lists, PR titles, release notes). Do not deep-analyze or start
+  implementing more than one item there.
+- Then take ONE surviving change: read its linked PR docs and diff,
+  implement it in Rust, add/update tests, verify (targeted cargo
+  tests + the alignment case covering that change).
+- Only when that change is done and verified, move to the next item.
+- Never batch-analyze or batch-implement a whole release in one pass.
+  After picking an item, the first visible output is a code/test diff
+  within minutes — not a long silent analysis with no changes.
+- If one change turns out too large, split it into sub-steps, finish
+  and verify each sub-step, and say so explicitly. If blocked or
+  unsure, stop and ask (step 3 guardrail) instead of wandering.
+
 ## Bump procedure
 
 When upstream releases `X.Y.Z`:
@@ -183,17 +202,17 @@ When upstream releases `X.Y.Z`:
      `src/config/schema.rs` / loader key handling + tests. A schema
      delta with no Rust counterpart is a finding, not paperwork.
    - The `schema-sync` alignment test must pass before merge.
-3. Run alignment. Triage DIFFs:
+3. Run alignment. Triage DIFFs, one change at a time (see
+   "Working mode" above):
    - Interpret every TypeScript diff together with the release
      description and the linked PR documentation (step 1), then
-     decide the Rust implementation from all three. If semantics are
-     ambiguous — or whether a diff is a fix-vs-normalize call is
-     unclear — STOP and ask the human. Never guess, never normalize
-     an unexplained diff away.
-   - The step-1 filter already dropped pure performance/internal
-     refactors; if alignment surfaces one anyway, treat it as
-     behavioral only when it alters observable limits, timeouts, or
-     errors — otherwise ignore deliberately.
+     decide the Rust implementation from all three. If semantics are ambiguous — or whether
+     a diff is a fix-vs-normalize call is unclear — STOP and ask the
+     human. Never guess, never normalize an unexplained diff away.
+   - Pure TypeScript performance/internal refactors with no
+     CLI-observable behavior change (output, files, exit codes) →
+     ignore deliberately. If a perf change alters observable limits,
+     timeouts, or errors, treat it as behavioral and port it.
    - New/changed flags/commands → implement in Rust (vendored source
      for `X.Y.Z` is the spec; PATH binary may be newer — ignore drift
      beyond pin).
