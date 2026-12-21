@@ -4,34 +4,38 @@ use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-/// Uniform isolation for every case: fresh empty temp cwd + temp HOME,
+/// Uniform isolation for every case: fresh empty temp cwd + temp HOME/USERPROFILE,
 /// `ASTRBOT_ROOT` removed unless `astrbot_root` is Some, all under
-/// `ENV_LOCK` with HOME/ASTRBOT_ROOT restored afterwards. No case falls
+/// `ENV_LOCK` with HOME/USERPROFILE/ASTRBOT_ROOT restored afterwards. No case falls
 /// through to a real home directory.
 fn isolated<T>(astrbot_root: Option<&str>, run: impl FnOnce(&Path, &Path) -> T) -> T {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved_home = std::env::var_os("HOME");
-    let saved_root = std::env::var_os("ASTRBOT_ROOT");
+    let saved = ["HOME", "USERPROFILE", "ASTRBOT_ROOT"].map(|key| (key, std::env::var_os(key)));
 
     let cwd = tempfile::tempdir().expect("temp cwd");
     let home = tempfile::tempdir().expect("temp home");
-    std::env::set_var("HOME", home.path());
+    for key in ["HOME", "USERPROFILE"] {
+        std::env::set_var(key, home.path());
+    }
     match astrbot_root {
         Some(root) => std::env::set_var("ASTRBOT_ROOT", root),
         None => std::env::remove_var("ASTRBOT_ROOT"),
     }
 
-    let result = run(cwd.path(), home.path());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(cwd.path(), home.path())
+    }));
 
-    match saved_home {
-        Some(value) => std::env::set_var("HOME", value),
-        None => std::env::remove_var("HOME"),
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
     }
-    match saved_root {
-        Some(value) => std::env::set_var("ASTRBOT_ROOT", value),
-        None => std::env::remove_var("ASTRBOT_ROOT"),
+    match result {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
-    result
 }
 
 #[test]
@@ -68,6 +72,19 @@ fn ignores_whitespace_only_astrbot_root() {
 #[test]
 fn detects_astrbot_from_home_marker() {
     isolated(None, |cwd, home| {
+        std::fs::create_dir_all(home.join(".astrbot")).unwrap();
+        assert!(is_astrbot_installed(Some(cwd)));
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn prefers_userprofile_over_home_on_windows() {
+    isolated(None, |cwd, home| {
+        let other_home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", other_home.path());
+        std::fs::create_dir_all(other_home.path().join(".astrbot")).unwrap();
+        assert!(!is_astrbot_installed(Some(cwd)));
         std::fs::create_dir_all(home.join(".astrbot")).unwrap();
         assert!(is_astrbot_installed(Some(cwd)));
     });

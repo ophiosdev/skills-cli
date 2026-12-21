@@ -123,6 +123,7 @@ impl Server {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let handler = handler.clone();
                     let sink = thread_requests.clone();
                     std::thread::spawn(move || {

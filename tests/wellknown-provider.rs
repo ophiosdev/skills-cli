@@ -294,6 +294,7 @@ impl Server {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let handler = handler.clone();
                     let recorded_sink = thread_requests.clone();
                     let conn_shutdown = thread_shutdown.clone();

@@ -247,6 +247,7 @@ impl Server {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let routes = thread_routes.clone();
                     let recorded = thread_recorded.clone();
                     std::thread::spawn(move || {

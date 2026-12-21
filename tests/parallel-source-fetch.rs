@@ -81,6 +81,7 @@ impl DelayServer {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let routes = thread_routes.clone();
                     let intervals = thread_intervals.clone();
                     let in_flight = thread_in_flight.clone();
