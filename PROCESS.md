@@ -11,11 +11,12 @@ flowchart TD
     A["Upstream releases X.Y.Z"] --> B{"Detection<br/>manual check or<br/>nightly workflow<br/>(documented, not automated)"}
     B --> C["Open bump PR"]
     C --> D["Refresh vendored snapshot<br/>+ bump SKILLS_TS_VERSION pin<br/>in .mise.toml"]
-    D --> S["Sync schema/config.json<br/>top-level mirror +<br/>key check vs Rust schema"]
+    D --> FLT["Filter inventory: drop TS-perf,<br/>TS-security, repo-settings<br/>changes"]
+    FLT --> S["Sync schema/config.json<br/>top-level mirror +<br/>key check vs Rust schema"]
     S --> E["Check out pinned tag in snapshot<br/>clone + build Rust release"]
     E --> F["Run alignment harness<br/>offline lane, 22 cases<br/>twin dirs: exits, output,<br/>trees, lockfiles"]
     F --> G{"Any unexplained<br/>diffs?"}
-    G -->|"yes"| H["Triage diffs:<br/>implement Rust changes<br/>port new upstream tests<br/>allowlist deliberate divergences"]
+    G -->|"yes"| H["Triage diffs + read linked PRs:<br/>implement Rust changes<br/>port new upstream tests<br/>allowlist deliberate divergences"]
     H --> F
     G -->|"no"| I{"Merge gates green?<br/>alignment + full cargo suite"}
     I -->|"no"| H
@@ -156,6 +157,22 @@ When upstream releases `X.Y.Z`:
      for `vX.Y.Z` (GitHub release page, or MCP/API release lookup —
      public repo, no auth needed). Deep file reading uses the same
      clone (`git diff`/`git show` per file) — no tarballs anywhere.
+   - Filter the inventory BEFORE deep reading. Drop, without PR
+     deep-dive:
+     - pure TypeScript performance/internal refactors with no
+       CLI-observable behavior change;
+     - TypeScript-specific security changes (dependency/toolchain
+       hardening, CI security config) — unless they change observable
+       CLI behavior or security-audit semantics, which do transfer;
+     - GitHub repository settings (workflows, templates, CODEOWNERS,
+       automations, release tooling) — never ported.
+   - For every surviving item, read its linked PR documentation
+     (release notes link PRs as `#NNNN`): fetch the PR description
+     and linked context via GitHub MCP PR lookup or the public API
+     (`GET /repos/<SKILLS_TS_REPO>/issues/<n>` / `/pulls/<n>`), and
+     combine it with the code diff. PR intent + code semantics decide
+     the Rust implementation in step 3 — release notes alone are
+     highlights, not specification.
 2. Sync schema (mandatory, same PR): diff the new snapshot's
    `schema/config.json` against top-level `schema/config.json`.
    - Refresh the top-level copy byte-identically (no adjustments —
@@ -168,14 +185,15 @@ When upstream releases `X.Y.Z`:
    - The `schema-sync` alignment test must pass before merge.
 3. Run alignment. Triage DIFFs:
    - Interpret every TypeScript diff together with the release
-     description for `vX.Y.Z` (step 1), then decide the Rust
-     implementation from both. If semantics are ambiguous — or whether
-     a diff is a fix-vs-normalize call is unclear — STOP and ask the
-     human. Never guess, never normalize an unexplained diff away.
-   - Pure TypeScript performance/internal refactors with no
-     CLI-observable behavior change (output, files, exit codes) →
-     ignore deliberately. If a perf change alters observable limits,
-     timeouts, or errors, treat it as behavioral and port it.
+     description and the linked PR documentation (step 1), then
+     decide the Rust implementation from all three. If semantics are
+     ambiguous — or whether a diff is a fix-vs-normalize call is
+     unclear — STOP and ask the human. Never guess, never normalize
+     an unexplained diff away.
+   - The step-1 filter already dropped pure performance/internal
+     refactors; if alignment surfaces one anyway, treat it as
+     behavioral only when it alters observable limits, timeouts, or
+     errors — otherwise ignore deliberately.
    - New/changed flags/commands → implement in Rust (vendored source
      for `X.Y.Z` is the spec; PATH binary may be newer — ignore drift
      beyond pin).
