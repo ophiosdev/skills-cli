@@ -1,9 +1,6 @@
 # AGENTS.md
 
-Rust port of the `skills` CLI (upstream v1.10.1; reference snapshot
-fetched by pin — see `PROCESS.md`).
-Pure Rust, CLI only — no library API surface. See `PROCESS.md` for
-alignment process and port contracts.
+Rust port of the `skills` CLI. Pure Rust, CLI only — no library API surface. See `PROCESS.md` for alignment process and port contracts.
 
 ## Git rules (hard rule)
 

@@ -35,7 +35,7 @@ before any case runs.
 ## Pinning
 
 - Target TS version: `SKILLS_TS_VERSION` in repo-root `.mise.toml`
-  (`[env]` section). Currently `1.10.1`.
+  (`[env]` section).
 - Runtime pins live beside it: `node` (upstream `engines`), `pnpm`
   (upstream `packageManager`). Rust via mise as usual.
 - The alignment reads the pin from `.mise.toml` (env var override
