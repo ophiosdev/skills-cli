@@ -41,6 +41,8 @@ fn setup() -> Fixture {
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
+    // Keep fixture checkouts independent of Git's native line-ending defaults.
+    write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
     write_upstream(&repo, "alpha", "# alpha v1");
     write_upstream(&repo, "gamma", "# gamma");
     git(&repo, &["init", "-q"]);
@@ -66,7 +68,7 @@ fn cli(f: &Fixture, args: &[&str]) -> CliResult {
 }
 
 fn read_text(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+    std::fs::read_to_string(path).unwrap()
 }
 
 fn read_lock(f: &Fixture) -> serde_json::Value {

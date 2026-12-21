@@ -2,6 +2,18 @@ mod common;
 use common::*;
 use skills::utils::test_utils as stub;
 use std::{collections::HashMap, path::Path};
+
+#[test]
+fn strips_logo_without_changing_surviving_line_endings() {
+    for ending in ["\n", "\r\n"] {
+        let text = format!("alpha{ending}{ending}beta{ending}");
+        let output = format!("{ending}██{ending}{ending}{text}");
+        assert_eq!(strip_logo(&output), text);
+        assert_eq!(strip_logo(&format!("██{ending}alpha")), "alpha");
+    }
+    assert_eq!(strip_logo("██\r\nalpha\r\nbeta\n"), "alpha\r\nbeta\n");
+}
+
 #[test]
 fn redirects_grok_and_sarvam_homes() {
     let env = create_test_home_environment(Path::new("/tmp/isolated-skills-home"));

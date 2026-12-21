@@ -85,6 +85,8 @@ fn make_fixture(skill_path: &str) -> Fixture {
     };
     write_file(&repo.join(skill_path), SKILL_MD);
     write_file(&repo.join(&supporting_path), GUIDE);
+    // Keep Git checkouts byte-identical to the HTTP fixture contents.
+    write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
     git(&repo, &["init", "-q"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "fixture"]);

@@ -176,13 +176,12 @@ pub fn strip_ansi(s: &str) -> String {
 }
 
 pub fn strip_logo(s: &str) -> String {
-    s.lines()
+    s.split_inclusive('\n')
         .filter(|line| {
             !line.contains('\u{2588}') && !line.contains('\u{2554}') && !line.contains('\u{255a}')
         })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_start_matches('\n')
+        .collect::<String>()
+        .trim_start_matches(['\r', '\n'])
         .to_string()
 }
 

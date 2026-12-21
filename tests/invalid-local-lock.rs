@@ -27,6 +27,9 @@ fn setup() -> (
         "alpha description",
     );
     write_file(&lock, CONFLICTED_LOCK);
+    // Unix cwd resolves temporary-directory symlinks before reporting lock paths.
+    #[cfg(unix)]
+    let lock = fs::canonicalize(lock).unwrap();
     (root, source, project, lock)
 }
 
