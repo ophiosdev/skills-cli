@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\nv1\n";
+
 fn commit(repo: &Path, message: &str) {
     for args in [vec!["add", "."], vec!["commit", "-q", "-m", message]] {
         assert!(Command::new("git")
@@ -26,16 +28,15 @@ fn fixture() -> (
     let project = root.path().join("project");
     let repo = root.path().join("repo");
     fs::create_dir_all(repo.join("skills/alpha")).unwrap();
+    // Make the initial checkout LF even when Git defaults to CRLF.
+    write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
     assert!(Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
         .status()
         .unwrap()
         .success());
-    write_file(
-        &repo.join("skills/alpha/SKILL.md"),
-        "---\nname: alpha\ndescription: alpha\n---\nv1\n",
-    );
+    write_file(&repo.join("skills/alpha/SKILL.md"), SKILL_MD);
     commit(&repo, "v1");
     fs::create_dir_all(project.join(".claude")).unwrap();
     let source = format!("file://{}", repo.display());
@@ -105,15 +106,16 @@ fn reports_installed_files_that_differ_from_lock() {
 fn ignores_line_ending_changes() {
     let (_root, project, _, _) = fixture();
     let path = project.join(".claude/skills/alpha/SKILL.md");
-    let content = fs::read_to_string(&path).unwrap();
-    let changed = if content.contains("\r\n") {
-        content.replace("\r\n", "\n")
-    } else {
-        content.replace('\n', "\r\n")
-    };
-    write_file(&path, &changed);
-    assert_eq!(
-        run_cli(&["check"], Some(&project), None, None, None).exit_code,
-        0
-    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), SKILL_MD);
+    for content in [
+        "---\r\nname: alpha\r\ndescription: alpha\r\n---\r\nv1\r\n",
+        SKILL_MD,
+    ] {
+        write_file(&path, content);
+        assert_eq!(
+            run_cli(&["check"], Some(&project), None, None, None).exit_code,
+            0
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
 }

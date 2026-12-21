@@ -10,9 +10,9 @@ fn file_url(path: &Path) -> String {
     format!("file://{}", path.display())
 }
 
-// A clone where Git uses core.autocrlf (Windows) checks text files out as CRLF.
+// Fixture attributes keep cloned text files as LF on every platform.
 fn read_text(path: &Path) -> String {
-    fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+    fs::read_to_string(path).unwrap()
 }
 
 const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\n# alpha\n";
@@ -38,6 +38,8 @@ impl Fx {
         let repo = root_path.join("repo");
         write_file(&repo.join(REAL_DIR).join("SKILL.md"), SKILL_MD);
         write_file(&repo.join(REAL_DIR).join("references/a.md"), "a\n");
+        // Fixture Markdown uses LF on every platform.
+        write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
         fs::create_dir_all(repo.join(ALIAS_DIR)).unwrap();
         #[cfg(unix)]
         {

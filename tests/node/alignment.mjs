@@ -137,20 +137,17 @@ function runBin(side, args, cwd, env, stdin) {
 
 // ---------- normalization (deliberate divergences only) ----------
 
+function stripEmptyYamlDocument(text) {
+  const trailing = text.match(/(\r\n|\n)(?:\r\n|\n)*\{\}(?:\r\n|\n)?$/);
+  return trailing ? text.slice(0, trailing.index + trailing[1].length) : text;
+}
+
 function normalizeText(s, ctx) {
   let out = s;
   out = out.split(ctx.proj).join("$PROJ");
   out = out.split(ctx.root).join("$ROOT");
   out = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
   out = out.replaceAll("npx skills", "skills");
-  // Spinner animation frames are timing-dependent (even TS vs TS runs
-  // differ in frame count); drop whole spinner-frame lines.
-  out = out.replace(/\r/g, "\n");
-  out = out.split("\n").filter((l) => !/^[◒◐◓◑]/.test(l.trimStart())).join("\n");
-  // Deliberate divergence: Rust help omits the --no-telemetry line.
-  out = out.split("\n").filter((l) => !l.includes("--no-telemetry")).join("\n");
-  // Deliberate divergence: Rust sync hint line in lock-only case.
-  out = out.replace(/.*restored with `skills install`, not sync.*\n?/g, "");
   // Deliberate divergence: Rust sync spinner wording.
   out = out.replaceAll("No skills found in node_modules", "No skills found");
   // Deliberate divergence: --metadata help drops the telemetry mention.
@@ -167,8 +164,17 @@ function normalizeText(s, ctx) {
   // Blank lines carry no semantics here (spinner-frame removal leaves
   // stray blanks/guide lines on the TS side only): drop blanks both
   // sides, then collapse consecutive duplicates.
-  const lines = out.split("\n").filter((l) => l.trim() !== "");
-  return lines.filter((l, i) => i === 0 || l !== lines[i - 1]).join("\n");
+  // Spinner animation frames are timing-dependent (even TS vs TS runs
+  // differ in frame count); drop whole spinner-frame lines.
+  // Deliberate divergence: Rust help omits the --no-telemetry line.
+  // Deliberate divergence: Rust sync hint line in lock-only case.
+  // Keep every surviving line's original delimiter.
+  const lines = (out.match(/[^\r\n]*(?:\r\n|[\r\n]|$)/g) ?? [])
+    .filter((l) => !/^[◒◐◓◑]/.test(l.trimStart()))
+    .filter((l) => !l.includes("--no-telemetry"))
+    .filter((l) => !l.includes("restored with `skills install`, not sync"))
+    .filter((l) => l.trim() !== "");
+  return lines.filter((l, i) => i === 0 || l !== lines[i - 1]).join("");
 }
 
 function sortDeep(v) {
@@ -343,7 +349,7 @@ function snapshot(proj, ctx) {
           // template note, and TS template's trailing empty "{}" doc.
           let text = content.toString("utf8");
           text = text.replace("global-only keys (scope, telemetry, audit)", "global-only keys (scope, audit)");
-          text = text.replace(/\n*\{\}\n?$/, "\n");
+          text = stripEmptyYamlDocument(text);
           content = Buffer.from(text);
         }
         out.set(r, `sha256:${createHash("sha256").update(content).digest("hex")}`);
@@ -479,6 +485,20 @@ const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "skills-alignment-"));
 console.log(`alignment: reference ${TS_VERSION} (${REF.entry})`);
 console.log(`alignment: rust binary ${RUST_BIN}`);
 console.log(`alignment: workdir ${workRoot}`);
+
+test("output-line-endings", () => {
+  const ctx = { proj: "__project__", root: "__root__" };
+  for (const ending of ["\n", "\r\n"]) {
+    const output = `alpha${ending}◒ pending${ending}beta${ending}`;
+    assert.equal(normalizeText(output, ctx), `alpha${ending}beta${ending}`);
+    const template = `scope: project${ending}`;
+    assert.equal(stripEmptyYamlDocument(`${template}${ending}{}${ending}`), template);
+    assert.equal(stripEmptyYamlDocument(template), template);
+  }
+  assert.equal(normalizeText("alpha\nbeta", ctx), "alpha\nbeta");
+  assert.equal(normalizeText("◒ pending\ralpha\r\nbeta\n", ctx), "alpha\r\nbeta\n");
+  assert.equal(normalizeText("alpha\r\nrestored with `skills install`, not sync\r\nbeta\n", ctx), "alpha\r\nbeta\n");
+});
 
 test("schema-sync", () => {
   // Top-level schema/config.json is a tracked byte-identical mirror of the

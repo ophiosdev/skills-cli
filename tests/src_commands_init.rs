@@ -9,7 +9,7 @@ fn init_creates_skill_with_expected_output_and_template() {
     let result = run_cli_output(&["init", "my-test-skill"], Some(dir.path()));
     let output = strip_logo(&result);
     let expected_output = "Initialized skill: my-test-skill\n\nCreated:\n  my-test-skill/SKILL.md\n\nNext steps:\n  1. Edit my-test-skill/SKILL.md to define your skill instructions\n  2. Update the name and description in the frontmatter\n\nPublishing:\n  GitHub:  Push to a repo, then skills add <owner>/<repo>\n  URL:     Host the file, then skills add https://example.com/my-test-skill/SKILL.md\n\nBrowse existing skills for inspiration at https://skills.sh/\n";
-    assert_eq!(output.trim_end(), expected_output.trim_end());
+    assert_eq!(output, format!("{expected_output}\n"));
     let content = std::fs::read_to_string(dir.path().join("my-test-skill/SKILL.md")).unwrap();
     let expected_content = "\
 ---\n\
@@ -124,10 +124,7 @@ fn init_reports_existing_skill() {
         &["init", "existing-skill"],
         Some(dir.path()),
     ));
-    assert_eq!(
-        output.trim(),
-        "Skill already exists at existing-skill/SKILL.md"
-    );
+    assert_eq!(output, "Skill already exists at existing-skill/SKILL.md\n");
     // Second init must not clobber first file.
     let content = std::fs::read_to_string(dir.path().join("existing-skill/SKILL.md")).unwrap();
     assert_eq!(

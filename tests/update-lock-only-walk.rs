@@ -6,6 +6,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\n# alpha\n";
+
 fn file_url(path: &Path) -> String {
     format!("file://{}", path.display())
 }
@@ -60,14 +62,13 @@ impl Fx {
         let root_path = root.path().to_path_buf();
         let repo = root_path.join("repo");
         let project = root_path.join("project");
-        write_file(
-            &repo.join("skills/alpha/SKILL.md"),
-            "---\nname: alpha\ndescription: alpha\n---\n# alpha\n",
-        );
+        write_file(&repo.join("skills/alpha/SKILL.md"), SKILL_MD);
         write_file(
             &repo.join("broken/SKILL.md"),
             "---\nname: broken\ndescription: Broken: this YAML is invalid\n---\n# broken\n",
         );
+        // Prune compares exact bytes, so keep the original checkout LF.
+        write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
         let fx = Self {
             repo_url: file_url(&repo),
             _root: root,
@@ -446,14 +447,13 @@ fn keeps_a_change_to_line_endings_even_though_the_lock_hash_normalizes_them() {
     let fx = Fx::new();
     assert_eq!(fx.add().exit_code, 0);
     let installed = fx.project.join(".claude/skills/alpha/SKILL.md");
-    let content = fs::read_to_string(&installed)
-        .unwrap()
-        .replace('\n', "\r\n");
-    write_file(&installed, &content);
+    assert_eq!(fs::read_to_string(&installed).unwrap(), SKILL_MD);
+    let content = "---\r\nname: alpha\r\ndescription: alpha\r\n---\r\n# alpha\r\n";
+    write_file(&installed, content);
     fx.remove_upstream_skills();
     let result = fx.prune();
     assert!(result.stderr.contains("cannot prune"), "{}", result.stderr);
-    assert!(fs::read_to_string(&installed).unwrap().contains("\r\n"));
+    assert_eq!(fs::read_to_string(&installed).unwrap(), content);
     assert!(fx.lock_skills().get("alpha").is_some());
 }
 

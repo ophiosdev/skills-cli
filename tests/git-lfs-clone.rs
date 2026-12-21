@@ -130,7 +130,7 @@ fn clones_successfully_when_configured_lfs_filter_executable_is_unavailable() {
         Some(&source),
         &home,
     );
-    std::fs::write(source.join(".gitattributes"), "*.bin filter=lfs\n")
+    std::fs::write(source.join(".gitattributes"), "*.bin filter=lfs -text\n")
         .expect("write .gitattributes");
     std::fs::write(source.join("asset.bin"), "not-an-lfs-pointer\n").expect("write asset.bin");
     run_git(&["add", "."], Some(&source), &home);
@@ -160,13 +160,7 @@ fn clones_successfully_when_configured_lfs_filter_executable_is_unavailable() {
 
     let actual_contents =
         std::fs::read_to_string(clone_dir.join("asset.bin")).expect("read cloned asset.bin");
-    assert_eq!(
-        actual_contents.replace("\r\n", "\n"),
-        expected_contents.replace("\r\n", "\n")
-    );
-    assert_eq!(
-        actual_contents.replace("\r\n", "\n"),
-        "not-an-lfs-pointer\n"
-    );
+    assert_eq!(expected_contents, "not-an-lfs-pointer\n");
+    assert_eq!(actual_contents, expected_contents);
     cleanup_temp_dir(&clone_dir).expect("cleanup clone dir");
 }
