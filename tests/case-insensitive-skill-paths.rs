@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+use std::path::MAIN_SEPARATOR;
 fn write_skill(root: &std::path::Path, container: &str, name: &str) {
     let d = root.join(container).join(name);
     fs::create_dir_all(&d).unwrap();
@@ -44,7 +45,7 @@ fn discovers_capitalized_and_lowercase_container_paths() {
         }
         let got = discover_skills(d.path(), None, &Default::default()).unwrap();
         let s = got.iter().find(|s| s.name == n).unwrap();
-        assert!(s.path.ends_with(&format!("{c}/{n}")));
+        assert!(s.path.ends_with(&format!("{c}{MAIN_SEPARATOR}{n}")));
     }
 }
 #[test]
@@ -62,7 +63,7 @@ fn known_skill_dirs_resolve_on_disk_case() {
     )
     .unwrap();
     assert_eq!(got[0].name, "capitalised-container");
-    assert!(got[0].path.ends_with("Skills/capitalised-container"));
+    assert!(got[0].path.ends_with(&format!("Skills{MAIN_SEPARATOR}capitalised-container")));
 }
 #[test]
 fn rejects_capitalized_container_symlink_escape_unless_windows() {
