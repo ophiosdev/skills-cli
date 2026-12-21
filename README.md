@@ -28,12 +28,28 @@ Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [75 more](doc
 
 Download a prebuilt binary from this repository's GitHub Releases page:
 
-| Platform        | Artifact                     |
-| --------------- | ---------------------------- |
-| Linux x86_64    | `skills-linux-x86_64`        |
-| Linux aarch64   | `skills-linux-aarch64`       |
-| macOS aarch64   | `skills-macos-aarch64`       |
-| Windows aarch64 | `skills-windows-aarch64.exe` |
+## Install
+
+Download a prebuilt archive from this repository's [GitHub Releases](https://github.com/ophiosdev/skills-cli/releases/latest) page:
+
+| Platform                      | Artifact                                   |
+| ----------------------------- | ------------------------------------------ |
+| Linux x86_64                  | `skills-x86_64-unknown-linux-musl.tar.gz`  |
+| Linux aarch64                 | `skills-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple Silicon (aarch64) | `skills-aarch64-apple-darwin.tar.gz`       |
+| macOS Intel (x86_64)          | `skills-x86_64-apple-darwin.tar.gz`        |
+| Windows x86_64                | `skills-x86_64-pc-windows-msvc.zip`        |
+| Windows aarch64               | `skills-aarch64-pc-windows-msvc.zip`       |
+
+Example install on Linux x86_64 (replace the target triple for macOS or Linux aarch64):
+
+```bash
+tmpdir=$(mktemp -d)
+curl -fsSL https://github.com/ophiosdev/skills-cli/releases/latest/download/skills-x86_64-unknown-linux-musl.tar.gz \
+  | tar -xz -C "$tmpdir"
+install -m 755 "$tmpdir"/*/skills ~/.local/bin/skills
+rm -rf "$tmpdir"
+```
 
 Or build from source (requires [mise](https://mise.jdx.dev) and a C toolchain):
 
