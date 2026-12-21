@@ -71,6 +71,7 @@ fn spawn_capture_server(
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                     let mut buf = [0u8; 8192];
                     let n = stream.read(&mut buf).unwrap_or(0);

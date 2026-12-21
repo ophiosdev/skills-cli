@@ -85,6 +85,7 @@ fn start_api_404() -> Api404 {
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                stream.set_nonblocking(false).expect("blocking stream");
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut buf: Vec<u8> = Vec::new();
                 let mut chunk = [0u8; 4096];

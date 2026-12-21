@@ -205,6 +205,7 @@ fn spawn_archive_server(body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     stream
                         .set_read_timeout(Some(Duration::from_millis(500)))
                         .ok();

@@ -110,6 +110,7 @@ impl Server {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let recorded = thread_recorded.clone();
                     let in_flight = thread_in_flight.clone();
                     let peak = thread_peak.clone();

@@ -83,6 +83,8 @@ impl Server {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // Accepted sockets inherit nonblocking mode on macOS.
+                    stream.set_nonblocking(false).expect("blocking stream");
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut buf: Vec<u8> = Vec::new();
                     let mut chunk = [0u8; 4096];
@@ -176,6 +178,35 @@ impl Drop for Server {
             let _ = handle.join();
         }
     }
+}
+
+#[test]
+fn server_waits_for_complete_request_headers() {
+    let server = Server::queue(
+        vec![Resp::json(200, serde_json::json!({ "ok": true }))],
+        Resp::not_found(),
+    );
+    let mut stream =
+        std::net::TcpStream::connect(server.base.strip_prefix("http://").unwrap()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(server.recorded().is_empty());
+    stream.write_all(b"GET /delayed HTTP/1.1\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(server.recorded().is_empty());
+    stream
+        .write_all(b"Host: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let recorded = server.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].path, "/delayed");
 }
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
