@@ -153,6 +153,29 @@ before touching the next:
   and verify each sub-step, and say so explicitly. If blocked or
   unsure, stop and ask (step 3 guardrail) instead of wandering.
 
+### Progress reporting (mandatory)
+
+Silence is a defect. Report at every phase transition, in the open:
+
+- **Phase start:** name the phase (inventory/filter, schema sync,
+  alignment run, triage item N, docs sync, verification/gates).
+- **After inventory + filter (step 1):** table of ALL identified
+  changes with verdicts, e.g.:
+
+  | # | Change (PR / files) | Verdict | Reason |
+  |---|---|---|---|
+  | 1 | `#3126 universal .agents/skills` | keep | observable: agent dirs |
+  | 2 | `perf: faster hash` | drop | no observable behavior change |
+
+- **Before analyzing an item:** name it (PR number/title/files).
+- **Before implementing:** state the plan (Rust files touched, tests
+  to port/add, alignment case expected to turn green).
+- **After implementing:** report verification results for that item
+  (targeted tests + alignment case), then name the next item.
+- **Long steps:** if anything runs more than ~2 minutes without
+  output (downloads, builds, test suites), send an interim status
+  (what is running, what it waits on) instead of going silent.
+
 ## Bump procedure
 
 When upstream releases `X.Y.Z`:
