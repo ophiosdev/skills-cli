@@ -173,13 +173,13 @@ mise exec -- node --test tests/node/alignment.mjs   # Rust vs vendored TS compar
 
 ## Contributing
 
-Feature requests and pull requests are genuinely welcome — bring them, please.
+Feature requests and pull requests are genuinely welcome — bring them, please 💖.
 Every proposal gets a substantive review: if something is declined, you get a
 concrete reason, the trade-offs considered, and a viable path forward. No
 drive-by dismissals, no brush-offs.
 
 Good contributions of any size, from typo fixes to new agent definitions to
-new features, are merged on their merits.
+new features, are merged on their merits ✨.
 
 ## License
 
