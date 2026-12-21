@@ -45,7 +45,6 @@ fn version_is_semver() {
     );
 }
 
-
 #[test]
 fn no_arguments_shows_banner_examples() {
     let result = run_cli(&[], None, None, None, None);
