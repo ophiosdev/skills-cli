@@ -3,18 +3,18 @@
 //
 // Runs identical command scripts against both binaries in twin temp
 // dirs and diffs exit codes, normalized stdout/stderr, file trees, and
-// lockfiles (semantically). The TS reference is the vendored snapshot
-// (pinned by SKILLS_TS_REPO + SKILLS_TS_SHA in repo-root .mise.toml),
-// copied to a tmp cache keyed by content hash and run from source
-// (`node src/cli.ts`) — never built in-tree. The published npm tarball
-// for the same version string is NOT equivalent (snapshot is ahead).
+// lockfiles (semantically). The reference is a persistent local clone
+// (SKILLS_SNAPSHOT_DIR) checked out at the pinned commit
+// (SKILLS_TS_REPO + SKILLS_TS_VERSION in repo-root .mise.toml) and run from
+// source (`node src/cli.ts`). The published npm tarball for the same
+// version string is NOT equivalent (snapshot is ahead) — never use it.
 //
 // Usage:
 //   mise exec -- cargo build --release
 //   mise exec -- node --test tests/node/alignment.mjs [--keep]
 //   filter: mise exec -- node --test --test-name-pattern=<substr> tests/node/alignment.mjs
-// Env: SKILLS_BIN (rust binary), SKILLS_TS_VERSION (override pin),
-//      ALIGNMENT_CACHE (reference cache dir).
+// Env: SKILLS_BIN (rust binary), SKILLS_SNAPSHOT_DIR (required: local clone
+//      of SKILLS_TS_REPO, checked out at tag v<SKILLS_TS_VERSION>).
 // See PROCESS.md for rationale and allowlist policy.
 
 import assert from "node:assert/strict";
@@ -54,52 +54,48 @@ function readPinVar(name) {
   return m[1];
 }
 
-const TS_SHA = readPinVar("SKILLS_TS_SHA");
-const TS_REPO = readPinVar("SKILLS_TS_REPO");
-
-// Reference = pinned snapshot fetched by commit tarball into a tmp cache,
-// run from source. The published npm tarball for the same version string
-// is NOT equivalent (snapshot is ahead of the release) — never use it.
+// Reference = persistent local clone at SKILLS_SNAPSHOT_DIR, checked out
+// by the operator at the pinned release tag (see PROCESS.md bump step 1)
+// and run from source. No tarballs, no SHA pin: the clone persists across
+// bumps (fetch + checkout tag). The published npm tarball for the same
+// version string is NOT equivalent (snapshot is ahead of the release)
+// — never use it as reference.
 function ensureReference() {
-  const cache = process.env.ALIGNMENT_CACHE || path.join(os.tmpdir(), `skills-ts-vendor-${TS_SHA.slice(0, 12)}`);
-  const entry = path.join(cache, "package", "src", "cli.ts");
-  const marker = path.join(cache, ".alignment-ready");
-  if (fs.existsSync(entry) && fs.existsSync(marker)) {
-    return { entry, dir: path.join(cache, "package") };
-  }
-  fs.rmSync(cache, { recursive: true, force: true });
-  fs.mkdirSync(cache, { recursive: true });
-  const tgz = path.join(cache, `skills-${TS_SHA}.tar.gz`);
-  const url = `https://github.com/${TS_REPO}/archive/${TS_SHA}.tar.gz`;
-  const res = spawnSync("curl", ["-sL", "-o", tgz, url], { encoding: "utf8", timeout: 300_000 });
-  if (res.status !== 0) throw new Error(`reference download failed: ${res.stderr}`);
-  fs.mkdirSync(path.join(cache, "package"), { recursive: true });
-  const untar = spawnSync(
-    "tar",
-    ["xzf", tgz, "-C", path.join(cache, "package"), "--strip-components=1"],
-    { encoding: "utf8" },
-  );
-  if (untar.status !== 0) throw new Error(`reference extract failed: ${untar.stderr}`);
-  const pkg = JSON.parse(fs.readFileSync(path.join(cache, "package", "package.json"), "utf8"));
-  if (pkg.version !== TS_VERSION) {
+  const dir = process.env.SKILLS_SNAPSHOT_DIR;
+  if (!dir) {
     throw new Error(
-      `pin mismatch: SKILLS_TS_VERSION=${TS_VERSION} but pinned snapshot is ${pkg.version}; ` +
-      `update both pins together (see PROCESS.md)`,
+      `SKILLS_SNAPSHOT_DIR is not set; clone https://github.com/${TS_REPO} somewhere local, ` +
+      `check out tag v${TS_VERSION}, and point SKILLS_SNAPSHOT_DIR at it (see PROCESS.md, "Pinning")`,
     );
   }
-  // Full install (devDeps included): source-run imports picocolors etc.
-  // pnpm resolved via mise in the repo tree; bare shims cannot resolve
-  // versions in the tmp cache. npm hangs behind some proxies; pnpm not.
-  const which = spawnSync("mise", ["which", "pnpm"], { cwd: repoRoot, encoding: "utf8" });
-  const pnpmBin = which.status === 0 && which.stdout.trim() ? which.stdout.trim() : "pnpm";
-  const inst = spawnSync(pnpmBin, ["install", "--ignore-scripts"], {
-    cwd: path.join(cache, "package"),
-    encoding: "utf8",
-    timeout: 600_000,
-  });
-  if (inst.status !== 0) throw new Error(`reference dep install failed: ${inst.stdout}\n${inst.stderr}`);
-  fs.writeFileSync(marker, TS_SHA);
-  return { entry, dir: path.join(cache, "package") };
+  const entry = path.join(dir, "src", "cli.ts");
+  if (!fs.existsSync(entry)) {
+    throw new Error(
+      `reference cli.ts not found under SKILLS_SNAPSHOT_DIR=${dir}; ` +
+      `clone https://github.com/${TS_REPO} there first (see PROCESS.md)`,
+    );
+  }
+  const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+  if (pkg.version !== TS_VERSION) {
+    throw new Error(
+      `pin mismatch: SKILLS_TS_VERSION=${TS_VERSION} but snapshot clone is ${pkg.version}; ` +
+      `check out tag v${TS_VERSION} in the clone (see PROCESS.md)`,
+    );
+  }
+  if (!fs.existsSync(path.join(dir, "node_modules"))) {
+    // Full install (devDeps included): source-run imports picocolors etc.
+    // pnpm resolved via mise in the repo tree; bare shims cannot resolve
+    // versions outside it. npm hangs behind some proxies; pnpm not.
+    const which = spawnSync("mise", ["which", "pnpm"], { cwd: repoRoot, encoding: "utf8" });
+    const pnpmBin = which.status === 0 && which.stdout.trim() ? which.stdout.trim() : "pnpm";
+    const inst = spawnSync(pnpmBin, ["install", "--ignore-scripts"], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 600_000,
+    });
+    if (inst.status !== 0) throw new Error(`reference dep install failed: ${inst.stdout}\n${inst.stderr}`);
+  }
+  return { entry, dir };
 }
 
 const REF = ensureReference();

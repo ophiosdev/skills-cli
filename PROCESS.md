@@ -12,7 +12,7 @@ flowchart TD
     B --> C["Open bump PR"]
     C --> D["Refresh vendored snapshot<br/>+ bump SKILLS_TS_VERSION pin<br/>in .mise.toml"]
     D --> S["Sync schema/config.json<br/>top-level mirror +<br/>key check vs Rust schema"]
-    S --> E["Build reference from vendored<br/>snapshot into hash-keyed cache<br/>+ build Rust release"]
+    S --> E["Check out pinned tag in snapshot<br/>clone + build Rust release"]
     E --> F["Run alignment harness<br/>offline lane, 22 cases<br/>twin dirs: exits, output,<br/>trees, lockfiles"]
     F --> G{"Any unexplained<br/>diffs?"}
     G -->|"yes"| H["Triage diffs:<br/>implement Rust changes<br/>port new upstream tests<br/>allowlist deliberate divergences"]
@@ -41,11 +41,14 @@ before any case runs.
   `SKILLS_TS_VERSION` wins) and **fails loudly** if the vendored snapshot's
   `package.json` version differs from the pin.
 - Reference snapshot is **not checked in** (its local directory is
-  gitignored). The harness fetches it by pinned commit tarball
-  (`SKILLS_TS_REPO` + `SKILLS_TS_SHA` in `.mise.toml`) into a tmp
-  cache on first run — CI does the same via the harness itself.
-  For manual reading, download that tarball to a directory of your
-  choice (e.g. under `/tmp`); nothing in git depends on it.
+  gitignored). Keep a persistent local clone of `<SKILLS_TS_REPO>`
+  and point the harness at it with `SKILLS_SNAPSHOT_DIR` (per-machine
+  env, never committed): you check out the pinned release tag
+  (`v<SKILLS_TS_VERSION>`) there; the harness installs deps once and
+  asserts the clone's `package.json` version matches the pin. No
+  tarballs anywhere —
+  bumps are `fetch` + `checkout` in that same clone. CI clones into
+  runner temp the same way (`.github/workflows/alignment.yml`).
 - Config schema mirror: top-level `schema/config.json` is a tracked,
   byte-identical copy of the vendored snapshot's
   `schema/config.json` (the `skills.config.yaml` JSON Schema). The Rust
@@ -81,13 +84,12 @@ test-mapping table live in a local-only porting ledger (not in git).
 
 Location: `tests/node/alignment.mjs` (Node stdlib only, no repo deps).
 
-Reference: the pinned snapshot fetched by commit tarball
-(`SKILLS_TS_REPO` + `SKILLS_TS_SHA`) into a tmp cache keyed by commit
-(`$ALIGNMENT_CACHE` or `os.tmpdir()/skills-ts-vendor-<sha12>`), deps
-installed once with the pinned pnpm, run from source via
-`node src/cli.ts` (Node type stripping). The published npm tarball
-for the same version string is **not** equivalent — the snapshot is
-ahead of the release — and must not be used as reference. The harness
+Reference: the pinned snapshot checked out at its release tag in the
+local clone at `$SKILLS_SNAPSHOT_DIR`, deps installed once with the
+pinned pnpm, run from source via `node src/cli.ts` (Node type
+stripping). The published npm tarball for the same version string is
+**not** equivalent — the snapshot is ahead of the release — and must
+not be used as reference. The harness
 fails if the snapshot `package.json` version differs from the
 `.mise.toml` pin.
 
@@ -136,25 +138,24 @@ Lanes:
 When upstream releases `X.Y.Z`:
 
 1. PR (working tree only — never commit, see `AGENTS.md` git rules):
-   - Resolve the new release via GitHub MCP on `<SKILLS_TS_REPO>`:
-     latest-release / release-by-tag lookup → tag + release notes;
-     tag lookup → new commit SHA; commit list since the previous
-     release → change inventory vs the penultimate release
-     (per-commit patches only when triage needs detail).
-   - Bump `SKILLS_TS_VERSION` and `SKILLS_TS_SHA` in `.mise.toml`
-     (harness fails loudly on version mismatch; it fetches the new
-     snapshot by SHA itself — no manual tarball handling).
-   - Fallback without MCP: same lookups via the public GitHub API
-     (no auth needed; add `Authorization: Bearer $GITHUB_TOKEN` only
-     if rate-limited):
-     `GET /repos/<SKILLS_TS_REPO>/releases/latest` (or
-     `/releases/tags/vX.Y.Z`) → tag + release notes;
-     `GET /repos/<SKILLS_TS_REPO>/git/ref/tags/vX.Y.Z` → commit SHA
-     (follow `object.sha` via `/git/tags/<sha>` if annotated);
-     `GET /repos/<SKILLS_TS_REPO>/compare/<old-sha>...<new-sha>`
-     → commits + changed files vs the penultimate release.
-     For deep file reading, download old/new tarballs to `/tmp` and
-     `diff -rq --exclude=node_modules --exclude=.git --exclude=dist`.
+   - Clone or update the reference repo locally (gitignored, local
+     reading/diffing only — the harness fetches by pin itself):
+     `git clone https://github.com/vercel-labs/skills <snapshot-dir>`
+     or, if it already exists, `git -C <snapshot-dir> fetch --tags origin`
+     (ensure `origin` is `vercel-labs/skills`; add it as upstream
+     remote if the local clone tracks a fork).
+   - Check out the new target release there:
+     `git -C <snapshot-dir> checkout vX.Y.Z`.
+     Bump `SKILLS_TS_VERSION` in `.mise.toml` to `X.Y.Z`
+     (+ `SKILLS_TS_REPO` if the snapshot source repo changes);
+     harness fails loudly on version mismatch.
+   - Diff against the last target release in the clone:
+     `git -C <snapshot-dir> diff <prev-tag>..vX.Y.Z --stat`, then
+     per-file diffs for the files that matter.
+   - Understand the changes together with the release description
+     for `vX.Y.Z` (GitHub release page, or MCP/API release lookup —
+     public repo, no auth needed). Deep file reading uses the same
+     clone (`git diff`/`git show` per file) — no tarballs anywhere.
 2. Sync schema (mandatory, same PR): diff the new snapshot's
    `schema/config.json` against top-level `schema/config.json`.
    - Refresh the top-level copy byte-identically (no adjustments —
@@ -171,6 +172,10 @@ When upstream releases `X.Y.Z`:
      implementation from both. If semantics are ambiguous — or whether
      a diff is a fix-vs-normalize call is unclear — STOP and ask the
      human. Never guess, never normalize an unexplained diff away.
+   - Pure TypeScript performance/internal refactors with no
+     CLI-observable behavior change (output, files, exit codes) →
+     ignore deliberately. If a perf change alters observable limits,
+     timeouts, or errors, treat it as behavioral and port it.
    - New/changed flags/commands → implement in Rust (vendored source
      for `X.Y.Z` is the spec; PATH binary may be newer — ignore drift
      beyond pin).
@@ -201,7 +206,7 @@ When upstream releases `X.Y.Z`:
 ## Troubleshooting
 
 - `reference dep install failed`: network/npm registry; clear cache dir
-  (`$ALIGNMENT_CACHE` or `/tmp/skills-ts-vendor-*`) and re-run.
+  (delete `node_modules` inside `$SKILLS_SNAPSHOT_DIR`) and re-run.
 - DIFF kept dirs: paths printed per case; inspect twin trees directly.
 - Version mismatch failure: pin vs snapshot drift — see bump procedure.
 - Slow first run: Node/pnpm via mise + reference deps download once
