@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/archive.test
 //!
 //! Fixture builder mirrors `tests/fixtures/zip` (stored entries by
 //! default; extras only in the central directory, as in upstream). The one DEFLATE

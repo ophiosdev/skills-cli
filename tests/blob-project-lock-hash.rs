@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-project-lock-hash.test
 mod common;
 use common::*;
 use skills::commands::add::pipeline::{

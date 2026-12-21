@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-eve.test
 //!
 //! upstream calls `runAdd` in-process with mocked `@clack/prompts`,
 //! `detectInstalledAgents` and global `fetch`. The Rust port drives the

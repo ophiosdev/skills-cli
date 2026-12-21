@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/utils/gitignore.test - step 1: tests only, lib is todo!() stubs.
 mod common;
 use common::*;
 use skills::utils::gitignore::{

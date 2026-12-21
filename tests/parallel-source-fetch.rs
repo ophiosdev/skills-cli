@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/parallel-source-fetch.test
 //!
 //! upstream mocks `cloneRepo` (20ms delay + in-flight counter), the well-known
 //! provider's `fetchAllSkills`, and `@clack/prompts`, then drives

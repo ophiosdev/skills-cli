@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/skill-md-casing.test - step 1: tests only, lib is todo!() stubs.
 use skills::agents::installer::{
     install_skill_for_agent, list_installed_skills, set_installed_skill_name, InstallOptions,
     ListInstalledOptions,

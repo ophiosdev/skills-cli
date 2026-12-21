@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-install-exclusions.test
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, InstallOptions,
 };

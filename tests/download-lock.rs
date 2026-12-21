@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/download-lock.test
 //!
 //! upstream stubs global `fetch`, `cloneRepo`, audit and agent
 //! detection, and runs `runAdd`/`runUpdate`/`runInstallFromLock` in-process.

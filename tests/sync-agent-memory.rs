@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/sync-agent-memory.test
 //!
 //! Deviations from the upstream mock-based test:
 //! - upstream seeds history with `saveSelectedAgents(['claude-code'])` and mocks

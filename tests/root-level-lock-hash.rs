@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/root-level-lock-hash.test
 mod common;
 use common::*;
 use std::fs;

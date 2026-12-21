@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/api/search.test
 //!
 //! upstream exercises the `searchSkills(query, options)` API (library-only, no Rust equivalent):
 //! frozen result objects, a `limit` option sliced

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/search-multiselect-visual-rows.test
 //!
 //! The pure width/row helpers port 1:1. Group-heading and collapse
 //! cases adapt to the Rust stub shapes (`SearchItem { value, label,

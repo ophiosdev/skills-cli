@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/concurrency.test - step 1: tests only, lib is todo!() stubs.
 use skills::utils::concurrency::{fetch_concurrency, map_concurrent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;

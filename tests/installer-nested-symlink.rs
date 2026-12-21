@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/installer-nested-symlink.test
 use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::commands::use_::{materialize_use_skill, UseSkill};
 use skills::types::{AgentType, InstallMode, Skill};

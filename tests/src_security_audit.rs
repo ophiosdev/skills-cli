@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/security/audit.test
 mod common;
 use serde_json::json;
 use skills::security::audit::{

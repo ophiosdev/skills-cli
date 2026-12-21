@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/resolve-skills-to-remove.test - step 1: tests only, lib is todo!() stubs.
 use skills::commands::remove::resolve_skills_to_remove;
 use std::collections::HashMap;
 

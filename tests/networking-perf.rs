@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/networking-perf.test
 //!
 //! upstream stubs global `fetch` (well-known probe, blob tree/raw) and uses a real
 //! local git repo for `getRemoteHeadCommit` / `fetchSources`. Rust mapping:

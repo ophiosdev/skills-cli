@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/skill-matching.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::{
     discover_skills, filter_skills, parse_skill_md, DiscoverSkillsOptions, ParseSkillMdOptions,
 };

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-snapshot-consistency.test
 //!
 //! upstream mocks `fetch` by URL prefix (GitHub trees, raw SKILL.md, skills.sh
 //! download by slug), `cloneRepo` (fixture dirs), prompts, audit and

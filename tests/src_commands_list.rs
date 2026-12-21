@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/list.test.
 //! Adapted to central stub: ListOptions.global is Option<bool>.
 use skills::commands::list::{parse_list_options, ListOptions};
 use skills::skills::hash::compute_skill_folder_hash;

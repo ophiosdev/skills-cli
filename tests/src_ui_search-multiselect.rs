@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/ui/search-multiselect.test
 //!
 //! upstream `SearchItem` carries an optional `group`, `SearchEntry` is the
 //! discriminated union `item | group`, and the prompt is driven by

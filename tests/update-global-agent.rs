@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/update-global-agent.test
 mod common;
 use common::*;
 use std::collections::HashMap;

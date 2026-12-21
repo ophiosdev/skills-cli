@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/utils/test-utils.test - step 1: tests only, lib is todo!() stubs.
 mod common;
 use common::*;
 use skills::utils::test_utils as stub;

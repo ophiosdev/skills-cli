@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/xdg-config-paths.test
 use skills::agents::definitions::{
     get_agent, is_universal_agent, reads_canonical_globally, AGENT_PROJECT_SKILL_DIRS,
 };

@@ -127,8 +127,12 @@ impl PtyChild {
             assert!(pid >= 0, "fork failed");
             if pid == 0 {
                 // Child: async-signal-safe libc calls only, then exec.
-                libc::setsid();
-                libc::ioctl(0, libc::TIOCSCTTY, 0);
+                // The ioctl request type differs by platform.
+                #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
+                let request = libc::TIOCSCTTY as _;
+                if libc::setsid() == -1 || libc::ioctl(slave, request, 0) == -1 {
+                    libc::_exit(127);
+                }
                 libc::dup2(slave, 0);
                 libc::dup2(slave, 1);
                 libc::dup2(slave, 2);

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/skills-sh-paths.test
 //!
 //! `discoverSkills` cases use real temp trees (as in upstream) via the Rust
 //! `discover_skills` library function. `tryBlobInstall` cases use a

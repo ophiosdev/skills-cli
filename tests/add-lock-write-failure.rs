@@ -1,19 +1,10 @@
-//! Ported from referenences/vendor/skills/tests/add-lock-write-failure.test
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
-fn chmod(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-#[cfg(not(unix))]
-fn chmod(_path: &Path, _mode: u32) {}
-
 fn write_read_only_lock(path: &Path, version: u64) {
     write_file(path, &format!(r#"{{"version":{version},"skills":{{}}}}"#));
-    chmod(path, 0o444);
+    set_file_readonly(path, true);
 }
 
 struct Fixture {
@@ -26,7 +17,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         for path in &self.read_only_locks {
-            chmod(path, 0o644);
+            set_file_readonly(path, false);
         }
     }
 }
@@ -48,10 +39,25 @@ fn setup() -> Fixture {
 }
 
 #[test]
+fn installs_from_a_relative_local_source() {
+    let f = setup();
+    let result = run_cli(
+        &["add", "./src", "-a", "universal", "-y", "--copy"],
+        Some(&f.project),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(f.project.join(".agents/skills/alpha/SKILL.md").exists());
+}
+
+#[test]
 fn reports_a_project_lock_it_could_not_update_and_exits_1() {
     let mut f = setup();
     let lock_path = f.project.join("skills-lock.json");
     write_read_only_lock(&lock_path, 1);
+    let original_lock = std::fs::read_to_string(&lock_path).unwrap();
     f.read_only_locks.push(lock_path.clone());
 
     let result = run_cli(
@@ -62,7 +68,10 @@ fn reports_a_project_lock_it_could_not_update_and_exits_1() {
         None,
     );
 
-    assert!(f.project.join(".agents/skills/alpha/SKILL.md").exists());
+    assert!(
+        f.project.join(".agents/skills/alpha/SKILL.md").exists(),
+        "{result:?}"
+    );
     assert!(
         result.stdout.contains("could not record it in"),
         "stdout={}",
@@ -73,6 +82,7 @@ fn reports_a_project_lock_it_could_not_update_and_exits_1() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
+    assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), original_lock);
 }
 
 #[test]
@@ -82,6 +92,7 @@ fn reports_a_global_lock_it_could_not_update_and_exits_1() {
     std::fs::create_dir_all(&lock_dir).unwrap();
     let lock_path = lock_dir.join(".skill-lock.json");
     write_read_only_lock(&lock_path, 3);
+    let original_lock = std::fs::read_to_string(&lock_path).unwrap();
     f.read_only_locks.push(lock_path.clone());
 
     let result = run_cli(
@@ -92,7 +103,10 @@ fn reports_a_global_lock_it_could_not_update_and_exits_1() {
         None,
     );
 
-    assert!(f.home.join(".agents/skills/alpha/SKILL.md").exists());
+    assert!(
+        f.home.join(".agents/skills/alpha/SKILL.md").exists(),
+        "{result:?}"
+    );
     assert!(
         result.stdout.contains("could not record it in"),
         "stdout={}",
@@ -103,4 +117,5 @@ fn reports_a_global_lock_it_could_not_update_and_exits_1() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
+    assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), original_lock);
 }

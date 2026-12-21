@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-root-skill.test
 //!
 //! upstream mocks `fetch` in call order: repo tree JSON, then raw SKILL.md text(s),
 //! then the skills.sh download JSON. Here one localhost server routes by

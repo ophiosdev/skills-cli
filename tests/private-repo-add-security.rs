@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/private-repo-add-security.test
 mod common;
 use common::*;
 use skills::commands::add::pipeline::is_github_com_source;

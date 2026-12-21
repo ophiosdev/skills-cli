@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/sources/github-host.test
 //!
 //! upstream stubs `GH_HOST` per case (`vi.stubEnv`) and restores with
 //! `vi.unstubAllEnvs()` in `afterEach`. Rust tests share one process

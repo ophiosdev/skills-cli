@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/agents/detect.test
 mod common;
 use common::{ambient_agent_env_keys, AMBIENT_AGENT_ENV_VARS};
 use skills::agents::detect::{detect_agent, get_agent_type, is_running_in_agent};

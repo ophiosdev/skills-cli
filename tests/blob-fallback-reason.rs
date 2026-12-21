@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-fallback-reason.test
 //!
 //! upstream mocks `fetch` (queued responses) and `execFile` (`gh` always errors),
 //! then asserts `tryBlobInstall` calls `onFallback` exactly once with

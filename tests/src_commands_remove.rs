@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/remove.test
 //!
 //! Faithful CLI port: one test per upstream `it(...)` (59 cases), asserting the
 //! same stdout/stderr substrings, exact exit codes, on-disk and symlink

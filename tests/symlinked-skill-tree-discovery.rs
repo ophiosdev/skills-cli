@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/symlinked-skill-tree-discovery.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use std::fs;
 #[cfg(unix)]

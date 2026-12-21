@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/posit-assistant-agent.test
 use skills::agents::definitions::{get_agent, is_posit_assistant_installed};
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};

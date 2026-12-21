@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/minimax-code-agent.test
 use skills::agents::definitions::{get_agent, is_minimax_code_installed};
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};

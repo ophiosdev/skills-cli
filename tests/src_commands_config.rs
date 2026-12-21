@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/config.test.
 //! Note: tests/common run_cli strips ANSI from stdout, so `--json` lossless
 //! assertions compare against the harness-stripped values (see report).
 mod common;

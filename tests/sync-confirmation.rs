@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/sync-confirmation.test
 //!
 //! Deviation: the upstream tests mock `confirm` and mutate files inside the mock
 //! while the prompt is open. `run_cli_with_input` pre-buffers all input, so

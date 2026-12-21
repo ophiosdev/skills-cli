@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/direct-download-add.test
 //!
 //! upstream stubs global `fetch`, `@clack/prompts`, tracking `track`,
 //! `searchMultiselect` and `process.exit`. Tracking `track` no longer
@@ -973,15 +972,6 @@ fn installs_an_archive_via_a_url_separate_from_its_discovery_url() {
 
 // --- upstream: well-known skill whose lock cannot be written -------------------------
 
-#[cfg(unix)]
-fn chmod(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
-#[cfg(not(unix))]
-fn chmod(_path: &Path, _mode: u32) {}
-
 fn locked_skill_server(server: &Server) {
     let archive = tar_gz(&[(
         "SKILL.md",
@@ -1009,7 +999,7 @@ fn locked_skill_server(server: &Server) {
 fn write_read_only_lock(path: &Path, version: u64) -> serde_json::Value {
     let value = serde_json::json!({ "version": version, "skills": {} });
     write_file(path, &value.to_string());
-    chmod(path, 0o444);
+    set_file_readonly(path, true);
     value
 }
 
@@ -1023,7 +1013,7 @@ fn exits_1_when_the_project_lock_cannot_be_written() {
     let result = add(&fx, "https://registry.example.com/skills/locked-skill", &[]);
     assert_eq!(result.exit_code, 1, "{}", out(&result));
     assert!(fx.installed_path("locked-skill/SKILL.md").exists());
-    chmod(&lock_path, 0o644);
+    set_file_readonly(&lock_path, false);
     let lock: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
     assert_eq!(lock, expected);
@@ -1056,7 +1046,7 @@ fn exits_1_when_the_global_lock_cannot_be_written() {
         &env,
     );
     assert_eq!(result.exit_code, 1, "{}", out(&result));
-    chmod(&lock_path, 0o644);
+    set_file_readonly(&lock_path, false);
     let lock: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
     assert_eq!(lock, expected);

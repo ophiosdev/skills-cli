@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-provider.test
 //!
 //! upstream stubs global `fetch` and a global AbortSignal timeout. Rust has no
 //! fetch or signal seam (`src/sources/wellknown.rs` is a stub set), so HTTP

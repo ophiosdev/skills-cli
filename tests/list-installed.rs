@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/list-installed.test
 mod common;
 use common::create_test_home_environment;
 use skills::agents::installer::{list_installed_skills, InstalledSkill, ListInstalledOptions};

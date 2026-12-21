@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/eve-agent.test
 use skills::agents::definitions::{
     detect_installed_agents, get_eve_subagent_skills_dir, get_eve_subagents,
 };

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/source-parser.test
 use skills::sources::parser::{get_owner_repo, parse_add_source, parse_source, ParseSourceOptions};
 use skills::types::{ParsedSource, SourceKind};
 
@@ -642,6 +641,26 @@ fn local_paths_git_fallbacks_and_traversal() {
     ] {
         assert_err_contains(parse(input), "gitea: must be", input);
     }
+}
+
+#[test]
+fn default_cwd_resolves_relative_local_paths() {
+    let cwd = std::env::current_dir().unwrap();
+    for (input, expected) in [
+        (".", cwd.clone()),
+        ("./skills", cwd.join("skills")),
+        ("./nested/../skills", cwd.join("skills")),
+    ] {
+        for parsed in [parse(input).unwrap(), parse_add_source(input).unwrap()] {
+            assert_eq!(parsed.kind, SourceKind::Local, "{input}");
+            assert_eq!(std::path::Path::new(&parsed.url), expected, "{input}");
+            assert_eq!(parsed.local_path.as_deref(), Some(parsed.url.as_str()));
+        }
+    }
+    let absolute = cwd.join("skills");
+    let parsed = parse_add_source(absolute.to_str().unwrap()).unwrap();
+    assert_eq!(parsed.kind, SourceKind::Local);
+    assert_eq!(std::path::Path::new(&parsed.url), absolute);
 }
 
 #[test]

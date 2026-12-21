@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/clone-symlinks.test
 //!
 //! 16 expanded cases: 7 symlink-clone/install cases (unix), 6
 //! `findCloneRoot` cases, 3 `isAllowedLinkTarget` cases. The fixture is

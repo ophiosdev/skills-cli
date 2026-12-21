@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/sarvam-code-agent.test
 use skills::agents::definitions::{get_agent, is_universal_agent};
 use skills::types::AgentType;
 use std::ffi::OsString;

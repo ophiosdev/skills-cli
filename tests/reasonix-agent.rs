@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/reasonix-agent.test
 use skills::agents::definitions::{detect_installed_agents, get_agent};
 use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::types::{AgentType, InstallMode, Skill};
