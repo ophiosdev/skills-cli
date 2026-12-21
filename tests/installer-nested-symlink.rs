@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/installer-nested-symlink.test.ts
+//! Ported from referenences/vendor/skills/tests/installer-nested-symlink.test
 use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::commands::use_::{materialize_use_skill, UseSkill};
 use skills::types::{AgentType, InstallMode, Skill};
@@ -206,7 +206,7 @@ fn symlink_mode_does_not_materialize_files_behind_nested_links_in_the_canonical_
 fn skills_use_does_not_materialize_files_behind_nested_links() {
     let (_root, skill_dir, _project) = fixture();
 
-    // TS input {kind:'disk', name, directoryName, path}; the Rust UseSkill has
+    // upstream input {kind:'disk', name, directoryName, path}; the Rust UseSkill has
     // no kind/path fields, so the disk path maps to support_dir plus the
     // SKILL.md contents in skill_md.
     let use_skill = UseSkill {

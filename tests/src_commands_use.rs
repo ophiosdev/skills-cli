@@ -1,16 +1,16 @@
-//! Ported from referenences/vendor/skills/src/commands/use.test.ts
+//! Ported from referenences/vendor/skills/src/commands/use.test
 //!
-//! Seam notes (stub shapes in /work/src differ from TS):
-//! - TS `UseSkill` is a blob/well-known/disk union with `files`/`executables`;
+//! Seam notes (stub shapes in /work/src differ from upstream):
+//! - upstream `UseSkill` is a blob/well-known/disk union with `files`/`executables`;
 //!   the Rust stub has only {name, skill_md, support_dir, has_supporting_files}.
 //!   Materialize tests therefore stage real files in a temp dir and pass it as
 //!   `support_dir` (the disk-shaped mapping already used by
 //!   tests/installer-nested-symlink.rs), asserting the same on-disk results.
-//! - TS injects a fake `AgentSpawn`; the Rust stub `launch_agent_interactively`
+//! - upstream injects a fake `AgentSpawn`; the Rust stub `launch_agent_interactively`
 //!   takes no spawn parameter, so spawn cases use a fake agent executable
 //!   (`claude`/`codex`/`cursor` shell script on PATH, in-process under an env
 //!   lock, plus one CLI case via run_cli PATH override) that records $1.
-//! - TS CLI fetch-mock cases run through run_cli against a recording
+//! - upstream CLI fetch-mock cases run through run_cli against a recording
 //!   TcpListener well-known/archive server instead of global fetch.
 use skills::commands::use_::{
     build_use_prompt, launch_agent_interactively, materialize_use_skill, parse_use_options,
@@ -115,7 +115,7 @@ fn write_fake_agent(bin: &Path, name: &str, exit_code: i32) {
 fn fake_agent_env(bin: &Path, log: &Path) -> HashMap<String, String> {
     env_of(&[
         ("PATH", &format!("{}:{}", bin.display(), old_path())),
-        ("FAKE_AGENT_LOG", &log.to_string_lossy().into_owned()),
+        ("FAKE_AGENT_LOG", &log.to_string_lossy()),
     ])
 }
 
@@ -963,6 +963,7 @@ fn cli_uses_full_depth_to_discover_nested_skills_skipped_by_normal_discovery() {
 
 #[test]
 fn cli_uses_local_dotted_git_repository_without_dot_slash() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let test_dir = tempfile::tempdir().unwrap();
     let repo_dir = test_dir.path().join("example.com");
     write_skill(

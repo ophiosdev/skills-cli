@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/source-parser.test.ts
+//! Ported from referenences/vendor/skills/tests/source-parser.test
 use skills::sources::parser::{get_owner_repo, parse_add_source, parse_source, ParseSourceOptions};
 use skills::types::{ParsedSource, SourceKind};
 
@@ -757,9 +757,11 @@ fn get_owner_repo_case_table() {
         "https://git.example.com/owner/repo#readme",
         "https://git.example.com/owner/repo.git?ref=main",
     ] {
-        let mut parsed = ParsedSource::default();
-        parsed.kind = SourceKind::Git;
-        parsed.url = url.into();
+        let parsed = ParsedSource {
+            kind: SourceKind::Git,
+            url: url.into(),
+            ..Default::default()
+        };
         assert_eq!(
             get_owner_repo(&parsed).as_deref(),
             Some("owner/repo"),

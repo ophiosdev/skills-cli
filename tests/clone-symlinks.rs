@@ -1,8 +1,8 @@
-//! Ported from referenences/vendor/skills/tests/clone-symlinks.test.ts
+//! Ported from referenences/vendor/skills/tests/clone-symlinks.test
 //!
 //! 16 expanded cases: 7 symlink-clone/install cases (unix), 6
 //! `findCloneRoot` cases, 3 `isAllowedLinkTarget` cases. The fixture is
-//! the full TS symlink repo (`docs`/`package.json`/`git-config` links,
+//! the full upstream symlink repo (`docs`/`package.json`/`git-config` links,
 //! outside-host secret, `up` root link, `mirror` SKILL.md link) committed
 //! into a real local git repo; installs go through the CLI (`run_cli`).
 use skills::agents::installer::copy_directory;
@@ -44,7 +44,7 @@ fn git_ok(repo: &Path, args: &[&str]) {
     );
 }
 
-/// The TS `beforeEach` fixture: root/{repo,project,outside} with the full
+/// The upstream `beforeEach` fixture: root/{repo,project,outside} with the full
 /// symlink web committed into `repo`.
 #[cfg(unix)]
 fn build_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
@@ -266,7 +266,7 @@ fn hashes_a_cloned_skill_like_the_copy_the_installer_writes() {
 }
 
 // ---------------------------------------------------------------------
-// findCloneRoot: real mark/unmark semantics (TS marks in-memory only;
+// findCloneRoot: real mark/unmark semantics (upstream marks in-memory only;
 // a forged `.git/skills-clone` file on disk must be ignored).
 // ---------------------------------------------------------------------
 

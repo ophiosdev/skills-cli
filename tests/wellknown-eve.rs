@@ -1,24 +1,24 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-eve.test.ts
+//! Ported from referenences/vendor/skills/tests/wellknown-eve.test
 //!
-//! TS calls `runAdd` in-process with mocked `@clack/prompts`,
+//! upstream calls `runAdd` in-process with mocked `@clack/prompts`,
 //! `detectInstalledAgents` and global `fetch`. The Rust port drives the
 //! real CLI (`run_cli` / `run_cli_with_input` from tests/common) against a
 //! local legacy-index `TcpListener` server serving
 //! `/.well-known/skills/index.json` (agent-skills index 404s, exactly like
-//! the TS mock's `endsWith('/.well-known/skills/index.json')` routing),
+//! the upstream mock's `endsWith('/.well-known/skills/index.json')` routing),
 //! with an isolated HOME via `env_of(HOME)` and the `--agent=eve
 //! --subagent=<name> --copy -y` flag forms. Interactive cases are driven
 //! with real keystrokes the way `tests/src_commands_add_add-global-scope.rs`
 //! does it (search query + space toggles + backspaces for multiselects).
 //!
-//! Seam adaptations vs TS mocks:
-//! - TS `prompts.multiselect` mock assertions become rendered-stdout
+//! Seam adaptations vs upstream mocks:
+//! - upstream `prompts.multiselect` mock assertions become rendered-stdout
 //!   assertions (`Where should Eve skills be installed?` prompt text,
 //!   `Eve does not support global skill installation` message).
-//! - TS installer mock failures (`blocked` subagent, all-targets-fail)
+//! - upstream installer mock failures (`blocked` subagent, all-targets-fail)
 //!   are injected with the filesystem instead: `agent/subagents/<name>`
 //!   is a regular file, so creating `<name>/skills/...` fails for real.
-//! - TS `readLocalLock` becomes parsing `skills-lock.json` as JSON.
+//! - upstream `readLocalLock` becomes parsing `skills-lock.json` as JSON.
 //! - The terminal-command label test uses a raw (non-ANSI-stripping)
 //!   Command run, because `run_cli` strips escapes from stdout and would
 //!   hide the very injection being asserted against.
@@ -37,7 +37,7 @@ const CONTENT: &str =
     "---\nname: remote-eve\ndescription: Remote Eve fixture\n---\n# Remote fixture\n";
 const NOTE: &str = "Reference fixture\n";
 
-// ---------- legacy well-known server (TS fetch mock) ----------
+// ---------- legacy well-known server (upstream fetch mock) ----------
 
 struct Server {
     base: String,
@@ -148,7 +148,7 @@ impl Fixture {
         let project = root.path().join("project");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&project).unwrap();
-        // TS beforeEach: mkdir agent/subagents/research
+        // upstream beforeEach: mkdir agent/subagents/research
         std::fs::create_dir_all(project.join("agent/subagents/research")).unwrap();
         Self {
             _root: root,
@@ -160,7 +160,6 @@ impl Fixture {
         env_of(&[
             ("HOME", self.home.to_str().unwrap()),
             ("USERPROFILE", self.home.to_str().unwrap()),
-            ("DISABLE_TELEMETRY", "1"),
         ])
     }
 }
@@ -270,7 +269,7 @@ fn supports_the_root_alias() {
             !location(&f.project, Some("research")).exists(),
             "alias={alias}"
         );
-        // TS: lock subagents is undefined for the root alias (absent/empty here).
+        // upstream: lock subagents is undefined for the root alias (absent/empty here).
         assert!(lock_subagents(&f.project).is_empty(), "alias={alias}");
         let entry = lock_entry(&f.project);
         assert!(
@@ -352,8 +351,8 @@ fn offers_the_existing_subagent_selection_in_interactive_mode() {
     // Root off, research on, submit with Enter, then confirm with `y`.
     let mut input = toggle("Root agent");
     input.push_str(&toggle("research"));
-    input.push_str("\r");
-    input.push_str("y");
+    input.push('\r');
+    input.push('y');
     let result = run_cli_with_input(
         &["add", &server.base, "--agent=eve", "--copy"],
         &input,
@@ -509,7 +508,7 @@ fn rejects_global_eve_subagents_without_writing_targets_or_a_lock() {
 #[test]
 fn records_only_eve_targets_that_installed_successfully() {
     let f = Fixture::new();
-    // TS mocks the installer to fail for subagent `blocked`; here
+    // upstream mocks the installer to fail for subagent `blocked`; here
     // agent/subagents/blocked is a regular file so installs under it fail.
     write_file(
         &f.project.join("agent/subagents/blocked"),
@@ -542,7 +541,7 @@ fn does_not_reject_ordinary_global_batch_targets() {
         std::fs::create_dir_all(f.project.join(".claude")).unwrap();
         let server = Server::start();
         let mut args: Vec<&str> = vec!["add", &server.base, "--global", "--copy", "-y"];
-        let mut flag = String::new();
+        let flag: String;
         if let Some(a) = agent_arg {
             flag = format!("--agent={a}");
             args.insert(2, &flag);
@@ -564,7 +563,7 @@ fn does_not_reject_ordinary_global_batch_targets() {
             "agent={agent_arg:?}"
         );
         if agent_arg.is_some() {
-            // TS: installSpy called and never with agent `eve`. The `*`
+            // upstream: installSpy called and never with agent `eve`. The `*`
             // batch installs into the canonical global dir under HOME.
             let installed = f.home.join(".agents/skills/remote-eve/SKILL.md");
             assert_eq!(std::fs::read_to_string(installed).unwrap(), CONTENT);

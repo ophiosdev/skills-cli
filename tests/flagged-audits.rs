@@ -1,6 +1,5 @@
-//! Ported from referenences/vendor/skills/tests/flagged-audits.test.ts
+//! Ported from referenences/vendor/skills/tests/flagged-audits.test
 mod common;
-use common::*;
 use serde_json::json;
 use skills::security::audit::{find_flagged_audits, FlaggedSkillAudit};
 use skills::sources::parser::{parse_source, ParseSourceOptions};
@@ -11,11 +10,11 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// TS mocks `fetch` and `lookupGitHubRepo`. Rust seam: a local capture server
+// upstream mocks `fetch` and `lookupGitHubRepo`. Rust seam: a local capture server
 // behind `SKILLS_AUDIT_URL` (/tele/audit compact + /skills/audit/ detail) and
 // `SKILLS_GITHUB_API_URL` (/repos/<owner>/<repo> visibility), with env mutation
 // serialised on ENV_LOCK and restored on drop.
-// TS seam gap: the `console.warn` count/text assertion in
+// upstream seam gap: the `console.warn` count/text assertion in
 // `warns_only_when_github_cannot_confirm...` has no in-process capture seam
 // (diagnostics::warn prints to stderr); that case asserts the observable
 // wire/return effects (no audit fetch, empty result, lookup slugs) instead.
@@ -23,7 +22,6 @@ use std::time::{Duration, Instant};
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 static ENV_KEYS: &[&str] = &[
     "SKILLS_AUDIT_URL",
-    "SKILLS_TELEMETRY_URL",
     "SKILLS_GITHUB_API_URL",
     "DISABLE_TELEMETRY",
     "DO_NOT_TRACK",
@@ -270,7 +268,7 @@ fn warns_about_skills_the_audits_flag_with_findings_and_links() {
     })
     .to_string();
     let detail = HashMap::from([("alpha".to_string(), ("200 OK".to_string(), detail_body))]);
-    let (base, requests) = spawn_capture_server(
+    let (base, _requests) = spawn_capture_server(
         HashMap::from([("acme/skills".to_string(), Vis::Public)]),
         compact,
         detail,
@@ -372,7 +370,7 @@ fn asks_once_per_repository() {
 
     assert_eq!(flagged.len(), 0);
     drop(saved);
-    // TS: lookupGitHubRepo called exactly twice (once per repo, sorted here
+    // upstream: lookupGitHubRepo called exactly twice (once per repo, sorted here
     // because the two repo groups may be fetched concurrently).
     assert_eq!(
         github_slugs(&requests),
@@ -474,14 +472,14 @@ fn warns_only_when_github_cannot_confirm_a_repository_is_public() {
             "acme/unknown".to_string()
         ]
     );
-    // TS additionally asserts console.warn was called exactly once with
+    // upstream additionally asserts console.warn was called exactly once with
     // 'Skipped security assessments for acme/unknown'. No in-process stderr
     // capture seam exists in Rust (see header gap); the three lookups above
     // (null-private only for acme/unknown) are the observable equivalent.
 }
 
 #[test]
-fn skips_sources_without_audits_and_runs_with_telemetry_disabled() {
+fn skips_sources_without_audits_and_runs_with_tracking_opt_out_env() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let saved = SavedEnv::capture();
     let (base, requests) = spawn_capture_server(

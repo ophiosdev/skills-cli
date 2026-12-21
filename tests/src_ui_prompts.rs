@@ -1,18 +1,18 @@
-//! Ported from referenences/vendor/skills/src/ui/prompts.test.ts
+//! Ported from referenences/vendor/skills/src/ui/prompts.test
 //!
-//! TS drives clack `select`/`multiselect`/`confirm` with a fake
+//! upstream drives clack `select`/`multiselect`/`confirm` with a fake
 //! PassThrough stream and asserts the Ctrl+N/Ctrl+P/arrow keybinding
 //! normalization performed by `configurePromptKeybindings`. The Rust
 //! stub has no input/cleanup seam (`configure_prompt_keybindings()`
 //! takes no stream and returns `()`), and clack prompts have no Rust
-//! counterpart, so those two TS cases have no expressible Rust analogue
+//! counterpart, so those two upstream cases have no expressible Rust analogue
 //! and are dropped. What the stub does expose is the pure rendering
-//! surface, asserted here against the TS literals:
+//! surface, asserted here against the upstream literals:
 //! `confirmation_lines`, `security_note`, `agent_detected_note`,
 //! `error_outro` (and their siblings `confirmation_note` /
 //! `diagnostic_detail`, which share the same stub shape).
 //!
-//! TS rendering facts asserted (color-independent substrings, because
+//! upstream rendering facts asserted (color-independent substrings, because
 //! the clack/pc styling around them is TTY/env dependent):
 //! - `confirmationLines(title, lines)` prints the title then each line
 //!   (`log.info(title)` + `log.message(line)`), or, in quiet mode,
@@ -27,7 +27,6 @@
 //! - `diagnosticDetail(message)` / `confirmationNote(message, title, required)`
 //!   surface the message (and title) verbatim.
 mod common;
-use common::*;
 use skills::ui::prompts::{
     agent_detected_note, confirmation_lines, confirmation_note, diagnostic_detail, error_outro,
     security_note,
@@ -35,8 +34,8 @@ use skills::ui::prompts::{
 
 #[test]
 fn confirmation_lines_returns_title_then_each_line_verbatim() {
-    // TS non-quiet: log.info(title), then log.message for each line.
-    // TS quiet: console.error([title, ...lines].join('\n')).
+    // upstream non-quiet: log.info(title), then log.message for each line.
+    // upstream quiet: console.error([title, ...lines].join('\n')).
     let lines = vec!["target-one".to_string(), "target-two".to_string()];
     assert_eq!(
         confirmation_lines("Installation Summary", &lines),
@@ -95,7 +94,7 @@ fn error_outro_surfaces_the_message_verbatim() {
         "rendered={rendered:?}"
     );
     // The message is the whole payload: no decoration beyond it is
-    // required for the TS `prompts.outro(message)` observable.
+    // required for the upstream `prompts.outro(message)` observable.
     assert!(
         rendered.ends_with("Installation failed"),
         "rendered={rendered:?}"

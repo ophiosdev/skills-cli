@@ -1,7 +1,7 @@
-//! Ported from referenences/vendor/skills/tests/antigravity-global-install.test.ts
+//! Ported from referenences/vendor/skills/tests/antigravity-global-install.test
 //!
-//! Deviations from TS mock mechanics (not outcomes):
-//! - The TS interactive cases mock `detectInstalledAgents`, the
+//! Deviations from upstream mock mechanics (not outcomes):
+//! - The upstream interactive cases mock `detectInstalledAgents`, the
 //!   `@clack/prompts` scope/mode/confirm selects, the search-multiselect
 //!   (returning locked agents plus antigravity whenever it is offered),
 //!   and the Well-Known provider. The CLI port drives the real prompts
@@ -9,16 +9,16 @@
 //!   for Global, Enter for Project, search query + space + backspaces
 //!   to toggle `antigravity` in the agent prompt, Enter for the
 //!   `Installation method` prompt (first option Symlink, the value the
-//!   TS select mock returns), and `y` for `Proceed with installation?`.
+//!   upstream select mock returns), and `y` for `Proceed with installation?`.
 //!   Detected agents are produced with real marker paths: `~/.claude`
 //!   and `~/.codex` in home, and for Eve a project `agent/` dir plus a
-//!   `package.json` depending on `eve` (the TS mock declinable Eve
+//!   `package.json` depending on `eve` (the upstream mock declinable Eve
 //!   confirm is answered with `n`).
 //! - The mocked Well-Known source is replaced by a local HTTP server
 //!   (`TcpListener`) serving the index at
 //!   `/.well-known/agent-skills/index.json` and the skill at
 //!   `/.well-known/agent-skills/probe-skill/SKILL.md`.
-//! - TS asserts on mock call order (`scopeAskedFirst`) and on the
+//! - upstream asserts on mock call order (`scopeAskedFirst`) and on the
 //!   search-multiselect `items` (`offered`); the CLI port asserts the
 //!   rendered stdout: `Installation scope` appears before
 //!   `Which agents do you want to install to?`, and the offered label
@@ -183,8 +183,8 @@ fn keeps_universal_agent_in_canonical_directory() {
 }
 
 // ---------------------------------------------------------------------------
-// Interactive add without a scope flag (TS `describe` block).
-// TS mocks: prompts.select -> host.scope for 'Installation scope'
+// Interactive add without a scope flag (upstream `describe` block).
+// upstream mocks: prompts.select -> host.scope for 'Installation scope'
 // (true = Global, false = Project) and 'symlink' otherwise;
 // prompts.confirm -> true only for 'Proceed with installation?'
 // (so the Eve confirm is declined); searchMultiselect returns the
@@ -224,17 +224,16 @@ impl InteractiveFixture {
                 "XDG_STATE_HOME",
                 self.home.join(".local/state").to_str().unwrap(),
             ),
-            ("DISABLE_TELEMETRY", "1"),
         ])
     }
 
-    /// TS `detected: ['claude-code', 'codex']` via real home markers.
+    /// upstream `detected: ['claude-code', 'codex']` via real home markers.
     fn mark_claude_and_codex(&self) {
         fs::create_dir_all(self.home.join(".claude")).unwrap();
         fs::create_dir_all(self.home.join(".codex")).unwrap();
     }
 
-    /// TS `detected: ['eve', 'claude-code']`: claude in home, Eve from a
+    /// upstream `detected: ['eve', 'claude-code']`: claude in home, Eve from a
     /// project `agent/` dir and a `package.json` depending on `eve`.
     fn mark_eve_and_claude(&self) {
         fs::create_dir_all(self.home.join(".claude")).unwrap();
@@ -265,10 +264,10 @@ const SCOPE_GLOBAL: &str = "\u{e}\r";
 /// 'Installation scope' select: Enter picks the first option, Project.
 const SCOPE_PROJECT: &str = "\r";
 /// Enter submits the agent prompt, Enter picks the first 'Installation
-/// method' option (Symlink, the TS select mock's return), `y` confirms.
+/// method' option (Symlink, the upstream select mock's return), `y` confirms.
 const SUBMIT_MODE_CONFIRM: &str = "\r\ry";
 
-/// TS `scopeAskedFirst`: the scope prompt is invoked before the agent prompt.
+/// upstream `scopeAskedFirst`: the scope prompt is invoked before the agent prompt.
 fn assert_scope_prompt_before_agent_prompt(result: &CliResult) {
     assert!(
         result.stdout.contains("Installation scope"),
@@ -291,7 +290,7 @@ fn assert_scope_prompt_before_agent_prompt(result: &CliResult) {
 
 #[test]
 fn interactive_global_add_lets_detected_claude_and_codex_pick_antigravity() {
-    // TS it.each(['claude-code', 'codex']): offered contains 'antigravity'.
+    // upstream it.each(['claude-code', 'codex']): offered contains 'antigravity'.
     let f = InteractiveFixture::new();
     f.mark_claude_and_codex();
 
@@ -330,7 +329,7 @@ fn interactive_global_add_lets_detected_claude_and_codex_pick_antigravity() {
     );
     assert!(f.global_canonical_skill_md().exists());
     assert!(f.gemini_skill().join("SKILL.md").exists());
-    // TS select mock returns 'symlink': the gemini entry links to canonical.
+    // upstream select mock returns 'symlink': the gemini entry links to canonical.
     assert!(fs::symlink_metadata(f.gemini_skill())
         .unwrap()
         .file_type()
@@ -347,7 +346,7 @@ fn interactive_global_add_lets_detected_claude_and_codex_pick_antigravity() {
 
 #[test]
 fn interactive_global_add_declines_detected_eve_and_picks_antigravity() {
-    // TS it.each(['eve', 'claude-code']): the mocked confirm declines the
+    // upstream it.each(['eve', 'claude-code']): the mocked confirm declines the
     // detected Eve (only 'Proceed with installation?' confirms), which
     // falls back to the agent prompt; offered contains 'antigravity'.
     let f = InteractiveFixture::new();
@@ -474,7 +473,7 @@ impl Drop for WkServer {
 
 #[test]
 fn interactive_global_add_from_well_known_source_picks_antigravity() {
-    // TS: wellKnownProvider.discoverSkills spy returns probe-skill with
+    // upstream: wellKnownProvider.discoverSkills spy returns probe-skill with
     // content `---\nname: probe-skill\ndescription: Probe\n---\nBody\n`
     // from https://skills.example.com; detected ['claude-code', 'codex'],
     // scope Global. The TcpListener server serves the same index + skill.
@@ -521,10 +520,10 @@ fn interactive_global_add_from_well_known_source_picks_antigravity() {
 
 #[test]
 fn interactive_project_add_keeps_project_agent_prompt_without_antigravity() {
-    // TS: detected ['claude-code', 'codex'], scope Project (false):
+    // upstream: detected ['claude-code', 'codex'], scope Project (false):
     // offered does NOT contain 'antigravity'; the skill lands in the
     // project's .agents/skills and ~/.gemini is absent. No scope/agent
-    // flags: `add <source>` only, exactly as TS calls runAdd([source], {}).
+    // flags: `add <source>` only, exactly as upstream calls runAdd([source], {}).
     let f = InteractiveFixture::new();
     f.mark_claude_and_codex();
 

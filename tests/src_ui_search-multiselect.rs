@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/src/ui/search-multiselect.test.ts
+//! Ported from referenences/vendor/skills/src/ui/search-multiselect.test
 //!
-//! TS `SearchItem` carries an optional `group`, `SearchEntry` is the
+//! upstream `SearchItem` carries an optional `group`, `SearchEntry` is the
 //! discriminated union `item | group`, and the prompt is driven by
 //! emitting keypress events on `process.stdin` while spying on
 //! `process.stdout.write`. The Rust stub narrows this to
@@ -8,20 +8,20 @@
 //! `SearchEntry { item, left, right }` with no group, collapsed set,
 //! cursor, or keypress seam. Adaptations used throughout this file:
 //!
-//! - `detail` carries the TS group name (`Some("Engineering")` etc.,
+//! - `detail` carries the upstream group name (`Some("Engineering")` etc.,
 //!   `None` for the ungrouped item), and `build_search_entries` is
 //!   asserted 1:1 over items with `left == label`, `right == detail`.
 //!   Group-heading entries and collapsed groups therefore have no
-//!   representation; the TS group cases are asserted at the data level
+//!   representation; the upstream group cases are asserted at the data level
 //!   (filter/toggle over the group's member subset, via their shared
-//!   `detail`), which preserves every selection outcome TS asserts.
+//!   `detail`), which preserves every selection outcome upstream asserts.
 //! - `toggle_search_entry(entries, index)` has no selected-set return;
 //!   the only mutable per-entry state is the entry itself, so it is
 //!   asserted as an involution on exactly the toggled index (changed
 //!   on first toggle, restored on the second, others untouched, item
 //!   identity preserved). Group-heading bulk toggles are asserted
 //!   through `toggle_all_items` / `get_select_all_state`, whose
-//!   `HashSet` semantics match TS exactly (note the Rust argument
+//!   `HashSet` semantics match upstream exactly (note the Rust argument
 //!   order: items first, selected second).
 //! - Arrow/Ctrl keypress behaviour (collapse/expand, reveal-on-search,
 //!   boundary clamping) has no Rust seam. The data-level analogues are
@@ -29,7 +29,6 @@
 //!   reveals matches anywhere in the list, clearing the query (empty
 //!   string) restores every item, and filtering never mutates its input.
 mod common;
-use common::*;
 use skills::ui::search_multiselect::{
     build_search_entries, filter_search_items, get_select_all_state, toggle_all_items,
     toggle_search_entry, SearchEntry, SearchItem,
@@ -65,7 +64,7 @@ fn entry_values(entries: &[SearchEntry]) -> Vec<&str> {
 
 #[test]
 fn groups_items_and_keeps_ungrouped_items_as_plain_rows() {
-    // TS: groupNames == ['Engineering', 'Team Mobile'], loose-skill is a
+    // upstream: groupNames == ['Engineering', 'Team Mobile'], loose-skill is a
     // plain item row. Rust: group travels in `detail` (right column),
     // ungrouped rows have right == None, and every item is a row.
     let entries = build_search_entries(&items());
@@ -114,7 +113,7 @@ fn filters_within_groups_and_drops_groups_without_matches() {
 
 #[test]
 fn selects_only_visible_matches_on_filtered_group_heading() {
-    // TS: toggling the filtered Team Mobile heading selects exactly
+    // upstream: toggling the filtered Team Mobile heading selects exactly
     // ['kmp-test-seams']. Rust has no heading entry: toggling the sole
     // visible entry marks exactly that entry and nothing else.
     let filtered = filter_search_items(&items(), "kmp-test");
@@ -157,17 +156,30 @@ fn deselects_group_only_when_every_shown_item_is_selected() {
 
 #[test]
 fn collapses_and_expands_with_arrows_without_active_query() {
-    // No collapse state or arrow seam in the Rust stub: entries are
-    // always fully expanded, the query is the only hide/show input,
-    // and clearing it restores every row (the TS backspace-to-empty
-    // half of this case).
+    // upstream: no query -> hint shown, Left collapses Engineering
+    // (ask-matt hidden), Right re-expands it; typing `k` hides the
+    // hint and reveals matches inside collapsed groups (while a query
+    // is active buildSearchEntries gets no collapsed set); Backspace
+    // to empty restores the hint and the full list.
+    // Rust stub: no collapse state or arrow seam, entries are always
+    // fully expanded and the query is the only hide/show input, so
+    // assert the data-level equivalents: filter "k" reveals ask-matt
+    // (contains 'k') plus both Team Mobile skills and loose-skill
+    // ('k' in "skill"), excludes tdd, and "" restores every row.
     let entries = build_search_entries(&items());
     assert_eq!(entries.len(), 5);
     assert!(entry_values(&entries).contains(&"ask-matt"));
 
     let filtered = filter_search_items(&items(), "k");
-    assert!(values(&filtered).contains(&"kmp-module-setup"));
-    assert!(!values(&filtered).contains(&"ask-matt"));
+    assert_eq!(
+        values(&filtered),
+        [
+            "ask-matt",
+            "kmp-module-setup",
+            "kmp-test-seams",
+            "loose-skill"
+        ]
+    );
 
     let restored = filter_search_items(&items(), "");
     assert_eq!(values(&restored), values(&items()));
@@ -175,7 +187,7 @@ fn collapses_and_expands_with_arrows_without_active_query() {
 
 #[test]
 fn reveals_matches_inside_collapsed_group_while_searching() {
-    // TS: with Engineering collapsed, typing `tdd` reveals tdd;
+    // upstream: with Engineering collapsed, typing `tdd` reveals tdd;
     // clearing the query re-collapses it while other groups stay
     // visible. Rust: no collapsed set exists, so the search itself is
     // asserted - the match is found anywhere in the list, and an
@@ -192,9 +204,13 @@ fn reveals_matches_inside_collapsed_group_while_searching() {
 
 #[test]
 fn left_and_right_are_no_ops_while_filtering() {
-    // TS: while a query is active, Left/Right do not even redraw.
+    // upstream: while a query (`k`) is active, Left/Right do not even
+    // redraw; Backspace clearing the query shows all groups expanded
+    // again (kmp-module-setup and tdd visible).
     // Rust data-level analogue: filtering is pure and idempotent and
-    // never mutates the source items.
+    // never mutates the source items; "k" matches ask-matt, both Team
+    // Mobile skills, and loose-skill ('k' in "skill"), and "" (the
+    // cleared query) restores the full list.
     let source = items();
     let before = source.clone();
     let first = filter_search_items(&source, "k");
@@ -203,8 +219,15 @@ fn left_and_right_are_no_ops_while_filtering() {
     assert_eq!(source, before);
     assert_eq!(
         values(&first),
-        ["ask-matt", "kmp-module-setup", "kmp-test-seams"]
+        [
+            "ask-matt",
+            "kmp-module-setup",
+            "kmp-test-seams",
+            "loose-skill"
+        ]
     );
+    let restored = filter_search_items(&source, "");
+    assert_eq!(values(&restored), values(&source));
 }
 
 #[test]
@@ -238,7 +261,7 @@ fn works_with_select_all_filtered_group_selection_and_empty_results() {
 fn supports_ctrl_p_ctrl_n_and_clamps_list_boundaries() {
     // No cursor/keypress seam: boundary entries are the first and last
     // rows. Toggling them marks exactly those rows and leaves the
-    // middle row untouched (the clamp half of the TS case).
+    // middle row untouched (the clamp half of the upstream case).
     let plain: Vec<SearchItem> = ["one", "two", "three"]
         .into_iter()
         .map(|v| SearchItem {

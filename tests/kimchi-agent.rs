@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/kimchi-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/kimchi-agent.test
 use skills::agents::definitions::{get_agent, is_kimchi_installed};
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};

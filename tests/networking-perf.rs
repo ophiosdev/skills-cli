@@ -1,26 +1,26 @@
-//! Ported from referenences/vendor/skills/tests/networking-perf.test.ts
+//! Ported from referenences/vendor/skills/tests/networking-perf.test
 //!
-//! TS stubs global `fetch` (well-known probe, blob tree/raw) and uses a real
+//! upstream stubs global `fetch` (well-known probe, blob tree/raw) and uses a real
 //! local git repo for `getRemoteHeadCommit` / `fetchSources`. Rust mapping:
 //! - Well-known parallel probe: in-process `WELL_KNOWN_PROVIDER.fetch_index`
 //!   against a localhost delay `TcpListener` server that records peak
 //!   in-flight requests. GAP: the Rust stub returns
 //!   `Vec<NormalizedWellKnownEntry>` with no `resolvedWellKnownPath` field,
-//!   so TS's `index.resolvedWellKnownPath === ".well-known/agent-skills"`
+//!   so upstream's `index.resolvedWellKnownPath === ".well-known/agent-skills"`
 //!   maps to the winning entry (`root-skill`) plus its `source_url`
 //!   containing `/.well-known/agent-skills/`.
 //! - `getRemoteHeadCommit`: real local git repo (`git ls-remote` semantics).
-//!   GAP/mapping: TS `null` maps to `Err` for the missing-ref, `ext::` and
+//!   GAP/mapping: upstream `null` maps to `Err` for the missing-ref, `ext::` and
 //!   `--upload-pack=` cases (the existing stub-test convention in this repo:
 //!   rejected/unresolvable remotes are `Err`, `Ok(Some(sha))` when resolved).
 //! - `fetchSources` shared clone: in-process `fetch_sources` /
-//!   `release_source` over a real local git repo, exactly as TS.
+//!   `release_source` over a real local git repo, exactly as upstream.
 //! - Private-repo blob case: in-process `try_blob_install` behind
 //!   `SKILLS_GITHUB_API_URL` / `SKILLS_DOWNLOAD_URL` / `SKILLS_RAW_URL`
-//!   localhost seams. GAP: TS passes a `getToken` callback; the Rust stub
+//!   localhost seams. GAP: upstream passes a `getToken` callback; the Rust stub
 //!   signature has no token parameter, so the token comes from the
 //!   `GITHUB_TOKEN` env var (repo-wide convention, see
-//!   tests/blob-fetch-tree-auth.rs). TS `null` maps to `Ok(None)` here.
+//!   tests/blob-fetch-tree-auth.rs). upstream `null` maps to `Ok(None)` here.
 //!   Env mutation is serialised on `ENV_LOCK` and restored on drop.
 use skills::commands::add::pipeline::{fetch_sources, release_source, SourceRequest};
 use skills::sources::blob::{reset_repo_tree_auth_state, try_blob_install, TryBlobInstallOptions};
@@ -215,7 +215,7 @@ impl Drop for Server {
     }
 }
 
-// --- TS: probes all well-known index candidates in parallel -------------------
+// --- upstream: probes all well-known index candidates in parallel -------------------
 
 #[test]
 fn probes_all_well_known_index_candidates_in_parallel_preserving_priority() {
@@ -242,9 +242,9 @@ fn probes_all_well_known_index_candidates_in_parallel_preserving_priority() {
         .fetch_index(&format!("{}/docs", server.base))
         .expect("fetch_index over localhost probe server");
 
-    // TS: maxInFlight === 4 (all four candidates probed concurrently).
+    // upstream: maxInFlight === 4 (all four candidates probed concurrently).
     assert_eq!(server.peak(), 4, "recorded: {:?}", server.paths());
-    // TS: resolvedWellKnownPath === ".well-known/agent-skills" (root beats
+    // upstream: resolvedWellKnownPath === ".well-known/agent-skills" (root beats
     // scoped ".well-known/skills" per WELL_KNOWN_PATHS order). The Rust stub
     // has no resolved-path field; the winning entry + its source_url carry
     // the same fact (see header gap).
@@ -283,7 +283,7 @@ fn file_url(path: &Path) -> String {
     format!("file://{}", path.display())
 }
 
-// --- TS: resolves HEAD, branches, lightweight + annotated tags ----------------
+// --- upstream: resolves HEAD, branches, lightweight + annotated tags ----------------
 
 #[test]
 fn resolves_head_branches_and_tags_via_get_remote_head_commit() {
@@ -325,7 +325,7 @@ fn resolves_head_branches_and_tags_via_get_remote_head_commit() {
         get_remote_head_commit(&repo_url, Some("v1.0.0-ann")).expect("annotated tag"),
         Some(sha1.clone())
     );
-    // TS null -> Err (see header mapping).
+    // upstream null -> Err (see header mapping).
     assert!(get_remote_head_commit(&repo_url, Some("nonexistent-ref")).is_err());
     assert!(get_remote_head_commit("ext::sh -c echo", None).is_err());
     assert!(get_remote_head_commit("--upload-pack=evil", None).is_err());
@@ -338,7 +338,7 @@ fn common_write(path: &Path, content: &str) {
     std::fs::write(path, content).unwrap();
 }
 
-// --- TS: shares one clone across fetchSources requests -------------------------
+// --- upstream: shares one clone across fetchSources requests -------------------------
 
 #[test]
 fn shares_one_clone_across_fetch_sources_requests_and_refcounts_cleanup() {
@@ -405,7 +405,7 @@ fn shares_one_clone_across_fetch_sources_requests_and_refcounts_cleanup() {
     assert!(!shared_dir.exists(), "shared tempDir leaked");
 }
 
-// --- TS: never contacts skills.sh when an authenticated tree resolves ----------
+// --- upstream: never contacts skills.sh when an authenticated tree resolves ----------
 
 #[test]
 fn never_contacts_skills_sh_when_an_authenticated_tree_resolves_a_private_repo() {
@@ -427,15 +427,13 @@ fn never_contacts_skills_sh_when_an_authenticated_tree_resolves_a_private_repo()
             return (200, body.to_string().into_bytes());
         }
         if req.path.starts_with("/heygen-com/secret-repo/") {
-            // Raw-content fetch for the authenticated tree: TS answers 404.
+            // Raw-content fetch for the authenticated tree: upstream answers 404.
             return (404, b"Not Found".to_vec());
         }
         (404, b"not found".to_vec())
     });
 
     let _guard = env_guard(&[
-        ("DISABLE_TELEMETRY", Some("1")),
-        ("DO_NOT_TRACK", None),
         ("GITHUB_TOKEN", Some("ghp_test_token")),
         ("GH_TOKEN", None),
         ("SKILLS_GITHUB_API_URL", Some(server.base.as_str())),
@@ -448,6 +446,7 @@ fn never_contacts_skills_sh_when_an_authenticated_tree_resolves_a_private_repo()
     let options = TryBlobInstallOptions {
         subpath: None,
         skill_filter: Some("secret-skill".to_string()),
+        ..Default::default()
     };
     let result = try_blob_install("heygen-com/secret-repo", &options);
     assert!(matches!(result, Ok(None)), "result: {result:?}");

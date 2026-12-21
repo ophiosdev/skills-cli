@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/src/commands/add/add-prompt.test.ts
+//! Ported from referenences/vendor/skills/src/commands/add/add-prompt.test
 //!
-//! TS cases: 14 (6 `promptForAgents`, 2 project-prompt `it.each`,
+//! upstream cases: 14 (6 `promptForAgents`, 2 project-prompt `it.each`,
 //! Antigravity-in-global, remembered-Antigravity, detected preselection,
 //! history-over-detected, global-unsupported preselection, and
 //! `chooseTargetAgents` passing detection into the prompt).
 //!
-//! Deviations from TS mock mechanics (not outcomes):
-//! - TS mocks `searchMultiselect` (returning exact selections and
+//! Deviations from upstream mock mechanics (not outcomes):
+//! - upstream mocks `searchMultiselect` (returning exact selections and
 //!   capturing its arguments), `getLastSelectedAgents` /
 //!   `saveSelectedAgents`, and `detectInstalledAgents`. Those seams have
 //!   no Rust equivalent in the stubs (`prompt_for_agents`,
@@ -21,10 +21,10 @@
 //!   `tests/sync-agent-memory.rs`). Detected agents are produced with
 //!   real marker paths (`~/.claude`, `~/.codex`, `~/.aider-desk`,
 //!   `~/.gemini/antigravity`, `promptscript.yaml`, an `eve` project).
-//! - TS asserts exact `initialSelected` / prompt-argument objects. The
+//! - upstream asserts exact `initialSelected` / prompt-argument objects. The
 //!   CLI equivalents assert (a) prompt text rendered in stdout, (b) the
 //!   agents a bare Enter submits (install targets on disk), and (c) the
-//!   saved `lastSelectedAgents`. Where TS's truncated fixture choice
+//!   saved `lastSelectedAgents`. Where upstream's truncated fixture choice
 //!   list excluded codex, the CLI offers every agent, so defaults gain
 //!   codex; where searchMultiselect returns locked universal agents
 //!   along with the selection, saved history is asserted with
@@ -71,7 +71,6 @@ impl Fixture {
                 "XDG_STATE_HOME",
                 self.home.join(".local/state").to_str().unwrap(),
             ),
-            ("DISABLE_TELEMETRY", "1"),
         ])
     }
 
@@ -79,7 +78,7 @@ impl Fixture {
         self.home.join(".local/state/skills/.skill-lock.json")
     }
 
-    /// TS `getLastSelectedAgents` mock value, seeded as the lock field the
+    /// upstream `getLastSelectedAgents` mock value, seeded as the lock field the
     /// real `saveSelectedAgents` writes.
     fn seed_history(&self, agents: &[&str]) {
         write_file(
@@ -145,7 +144,7 @@ fn toggle(query: &str) -> String {
 }
 
 /// Toggle off each of the default preselections except opencode
-/// (TS P5 mock returns exactly ['opencode']).
+/// (upstream P5 mock returns exactly ['opencode']).
 fn pick_opencode_only() -> String {
     let mut input = String::new();
     input.push_str(&toggle("claude-code"));
@@ -167,7 +166,7 @@ const SUBMIT_AND_CONFIRM: &str = "\ry";
 
 #[test]
 fn prompt_for_agents_uses_default_agents_when_no_history_exists() {
-    // TS: history undefined, choices [opencode, cursor, claude-code, grok]
+    // upstream: history undefined, choices [opencode, cursor, claude-code, grok]
     // -> initialSelected [claude-code, opencode, grok] (codex not offered).
     // CLI offers every agent, so the default set also includes codex: a
     // bare Enter submits exactly the DEFAULT_SELECTED_AGENTS set.
@@ -213,7 +212,7 @@ fn prompt_for_agents_uses_default_agents_when_no_history_exists() {
 
 #[test]
 fn prompt_for_agents_uses_last_selected_agents_when_history_exists() {
-    // TS: history ['cursor'] -> initialSelected ['cursor'].
+    // upstream: history ['cursor'] -> initialSelected ['cursor'].
     let f = Fixture::new();
     f.seed_history(&["cursor"]);
 
@@ -246,7 +245,7 @@ fn prompt_for_agents_uses_last_selected_agents_when_history_exists() {
 
 #[test]
 fn prompt_for_agents_filters_out_invalid_agents_from_history() {
-    // TS: history ['cursor', 'invalid-agent'] -> initialSelected ['cursor'].
+    // upstream: history ['cursor', 'invalid-agent'] -> initialSelected ['cursor'].
     let f = Fixture::new();
     f.seed_history(&["cursor", "invalid-agent"]);
 
@@ -275,7 +274,7 @@ fn prompt_for_agents_filters_out_invalid_agents_from_history() {
 
 #[test]
 fn prompt_for_agents_uses_default_agents_if_all_history_agents_are_invalid() {
-    // TS: history ['invalid-agent'] -> falls back to filtered defaults.
+    // upstream: history ['invalid-agent'] -> falls back to filtered defaults.
     let f = Fixture::new();
     f.seed_history(&["invalid-agent"]);
 
@@ -311,7 +310,7 @@ fn prompt_for_agents_uses_default_agents_if_all_history_agents_are_invalid() {
 
 #[test]
 fn prompt_for_agents_saves_selected_agents_if_not_cancelled() {
-    // TS: multiselect -> ['opencode']; saveSelectedAgents(['opencode']).
+    // upstream: multiselect -> ['opencode']; saveSelectedAgents(['opencode']).
     let f = Fixture::new();
 
     let mut input = pick_opencode_only();
@@ -330,14 +329,19 @@ fn prompt_for_agents_saves_selected_agents_if_not_cancelled() {
         result.stdout, result.stderr
     );
     assert_eq!(f.saved_agents(), vec!["opencode".to_string()]);
-    assert!(f.project.join(".opencode/skills").join(SKILL).exists());
+    assert!(f
+        .project
+        .join(".agents/skills")
+        .join(SKILL)
+        .join("SKILL.md")
+        .exists()); // opencode is universal: canonical .agents/skills (upstream asserts saved agents only)
     assert!(gone(&f.project.join(".claude/skills").join(SKILL)));
     assert!(f.project_canonical_skill().join("SKILL.md").exists());
 }
 
 #[test]
 fn prompt_for_agents_does_not_save_agents_if_cancelled() {
-    // TS: multiselect -> cancelSymbol; saveSelectedAgents not called.
+    // upstream: multiselect -> cancelSymbol; saveSelectedAgents not called.
     // CLI: Ctrl+C cancels the multiselect (`exitInstallationCancelled`):
     // non-TTY stdin exits 1 with SKILLS_PROMPT_REQUIRES_TTY, and the
     // seeded history is left untouched.
@@ -368,11 +372,11 @@ fn prompt_for_agents_does_not_save_agents_if_cancelled() {
 
 // ---------------------------------------------------------------------------
 // selectAgentsInteractive — project prompt unchanged ({}, {global:false})
-// TS asserts the exact prompt argument object: message, non-universal
+// upstream asserts the exact prompt argument object: message, non-universal
 // (minus eve) items with skillsDir hints, initialSelected [], locked
 // Universal section with hiddenCount. CLI fixtures mark claude-code+codex
 // detected so chooseTargetAgents reaches the interactive prompt; the
-// detected fallback preselects claude-code (deviation from TS's direct
+// detected fallback preselects claude-code (deviation from upstream's direct
 // call with no installedAgents). Eve exclusion is probed by searching
 // "eve" (renders "No matches found").
 // ---------------------------------------------------------------------------
@@ -499,7 +503,7 @@ fn select_agents_interactive_keeps_the_project_prompt_unchanged_with_global_fals
 
 #[test]
 fn select_agents_interactive_offers_antigravity_as_a_selectable_agent_in_global_mode() {
-    // TS: items contain antigravity/antigravity-cli with globalSkillsDir
+    // upstream: items contain antigravity/antigravity-cli with globalSkillsDir
     // hints; locked items do not contain them; locked contains codex.
     // CLI: searching "antigravity" and toggling it on installs into its
     // global dir (~/.gemini/config/skills), proving it is selectable in
@@ -553,7 +557,7 @@ fn select_agents_interactive_offers_antigravity_as_a_selectable_agent_in_global_
 
 #[test]
 fn select_agents_interactive_prechecks_a_remembered_antigravity_selection_in_global_mode_only() {
-    // TS history ['antigravity', 'codex', 'claude-code']:
+    // upstream history ['antigravity', 'codex', 'claude-code']:
     // global -> initialSelected ['antigravity', 'claude-code'];
     // project -> initialSelected ['claude-code'].
     let global = Fixture::new();
@@ -624,7 +628,7 @@ fn select_agents_interactive_prechecks_a_remembered_antigravity_selection_in_glo
 
 #[test]
 fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior_history_exists() {
-    // TS global: installed [claude-code, aider-desk, codex, antigravity]
+    // upstream global: installed [claude-code, aider-desk, codex, antigravity]
     // -> initialSelected [claude-code, aider-desk, antigravity].
     let global = Fixture::new();
     global.mark_home(".claude");
@@ -655,7 +659,7 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
         assert!(saved.contains(&agent.to_string()), "saved={saved:?}");
     }
 
-    // TS project: installed [claude-code, codex, antigravity]
+    // upstream project: installed [claude-code, codex, antigravity]
     // -> initialSelected [claude-code] (codex/antigravity covered).
     let project = Fixture::new();
     project.mark_home(".claude");
@@ -696,7 +700,7 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
 #[test]
 fn select_agents_interactive_keeps_prior_history_over_detected_agents_even_when_history_has_only_universal_agents(
 ) {
-    // TS: history ['cursor'], installed ['claude-code'], global
+    // upstream: history ['cursor'], installed ['claude-code'], global
     // -> initialSelected [] (cursor is covered by the canonical dir, so
     // the filtered history is empty and the detected fallback is not used).
     let f = Fixture::new();
@@ -734,7 +738,7 @@ fn select_agents_interactive_keeps_prior_history_over_detected_agents_even_when_
 
 #[test]
 fn select_agents_interactive_does_not_preselect_global_unsupported_agents_in_global_mode() {
-    // TS: installed [claude-code, promptscript, eve], global
+    // upstream: installed [claude-code, promptscript, eve], global
     // -> initialSelected ['claude-code'] (promptscript/eve have no
     // global skills dir and are not offered).
     let f = Fixture::new();
@@ -783,7 +787,7 @@ fn select_agents_interactive_does_not_preselect_global_unsupported_agents_in_glo
 
 #[test]
 fn choose_target_agents_passes_detected_agents_to_the_interactive_prompt() {
-    // TS: detectInstalledAgents -> ['claude-code', 'codex', 'promptscript'],
+    // upstream: detectInstalledAgents -> ['claude-code', 'codex', 'promptscript'],
     // chooseTargetAgents({global:true}) -> prompt initialSelected
     // ['claude-code'] (codex locked/covered, promptscript unsupported).
     let f = Fixture::new();

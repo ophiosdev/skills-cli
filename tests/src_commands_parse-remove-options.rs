@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/parse-remove-options.test.ts.
+//! Ported from referenences/vendor/skills/src/commands/parse-remove-options.test.
 use skills::commands::remove::{parse_remove_options, RemoveOptions};
 
 fn parse(args: &[&str]) -> Result<(Vec<String>, RemoveOptions), skills::diagnostics::Diagnostic> {

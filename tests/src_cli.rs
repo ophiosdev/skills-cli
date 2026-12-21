@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/cli.test.ts.
+//! Ported from referenences/vendor/skills/src/cli.test.
 mod common;
 use common::*;
 
@@ -62,10 +62,10 @@ fn no_arguments_shows_banner_examples() {
     let output = strip_logo(&result.stdout);
     for text in [
         "The open agent skills ecosystem",
-        "npx skills add",
-        "npx skills use",
-        "npx skills update",
-        "npx skills init",
+        "skills add",
+        "skills use",
+        "skills update",
+        "skills init",
         "skills.sh",
     ] {
         assert!(output.contains(text), "missing {text}");

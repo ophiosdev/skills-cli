@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/list-installed.test.ts
+//! Ported from referenences/vendor/skills/tests/list-installed.test
 mod common;
 use common::create_test_home_environment;
 use skills::agents::installer::{list_installed_skills, InstalledSkill, ListInstalledOptions};
@@ -10,10 +10,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-/// TS stubs the test-home environment for the whole suite and mocks
+/// upstream stubs the test-home environment for the whole suite and mocks
 /// `detectInstalledAgents` per test. The Rust `ListInstalledOptions` has no
 /// detection injection, so tests stub HOME in-process (serialised) and, where
-/// TS mocked a detection result, create the agent's real marker directory.
+/// upstream mocked a detection result, create the agent's real marker directory.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct EnvGuard {
@@ -181,7 +181,7 @@ fn should_handle_global_scope_option() {
 #[test]
 fn attributes_global_canonical_skills_to_universal_agents_with_native_global_dirs() {
     let fx = fixture();
-    // TS mocks detectInstalledAgents -> ['opencode']; create the real marker.
+    // upstream mocks detectInstalledAgents -> ['opencode']; create the real marker.
     fs::create_dir_all(fx.home.join(".config/opencode")).expect("mkdir opencode marker");
     let skill_dir = fx
         .home
@@ -270,7 +270,7 @@ fn respects_agent_filters_for_undetected_agent_directories_global() {
 #[test]
 fn should_only_attribute_skills_to_installed_agents() {
     let fx = fixture();
-    // TS mocks detectInstalledAgents -> ['amp']; create the real marker.
+    // upstream mocks detectInstalledAgents -> ['amp']; create the real marker.
     fs::create_dir_all(fx.home.join(".config/amp")).expect("mkdir amp marker");
     create_skill_dir(&fx.project, "test-skill", "test-skill", "Test skill");
 
@@ -451,7 +451,7 @@ fn indexes_copied_agent_directories_once_and_ignores_non_skill_entries_without_w
 #[test]
 fn should_find_skills_in_agent_specific_directories() {
     let fx = fixture();
-    // TS mocks detectInstalledAgents -> ['cursor']; create the real marker.
+    // upstream mocks detectInstalledAgents -> ['cursor']; create the real marker.
     fs::create_dir_all(fx.home.join(".cursor")).expect("mkdir cursor marker");
     let cursor_skill = fx.project.join(".agents/skills/cursor-skill");
     fs::create_dir_all(&cursor_skill).expect("mkdir cursor skill");

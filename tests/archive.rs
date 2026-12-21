@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/tests/archive.test.ts
+//! Ported from referenences/vendor/skills/tests/archive.test
 //!
-//! Fixture builder mirrors `tests/fixtures/zip.ts` (stored entries by
-//! default; extras only in the central directory, as in TS). The one DEFLATE
+//! Fixture builder mirrors `tests/fixtures/zip` (stored entries by
+//! default; extras only in the central directory, as in upstream). The one DEFLATE
 //! fixture embeds raw-deflate bytes produced once with
 //! `python3 -c` zlib (`compressobj(wbits=-15)`) for `# compressed skill`;
 //! see `DEFLATED_COMPRESSED_SKILL`.
 //!
-//! Gap: TS `readZipArchive` returns `{ files, executables }`, but the Rust
+//! Gap: upstream `readZipArchive` returns `{ files, executables }`, but the Rust
 //! stub `read_zip_archive(bytes, limits) -> Vec<ZipEntry>` exposes only
 //! `path` + `contents` — no executable set. The executable-mode test asserts
 //! the full fixture's paths/contents and cannot assert the executables set
@@ -72,7 +72,7 @@ fn put64(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-/// Mirror of `createZip` in tests/fixtures/zip.ts.
+/// Mirror of `createZip` in tests/fixtures/zip.
 fn create_zip(entries: &[Entry<'_>]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
@@ -82,7 +82,7 @@ fn create_zip(entries: &[Entry<'_>]) -> Vec<u8> {
         let comp_len = e.compressed.len() as u32;
         let uncomp_len = e.data.len() as u32;
 
-        // Central-only extras (TS fixture never puts extras in the local header).
+        // Central-only extras (upstream fixture never puts extras in the local header).
         let mut central_extra: Vec<u8> = Vec::new();
         if e.zip64_entry {
             put16(&mut central_extra, 0x0001);
@@ -163,7 +163,7 @@ fn create_zip(entries: &[Entry<'_>]) -> Vec<u8> {
     out
 }
 
-/// Mirror of `convertToZip64` from tests/archive.test.ts.
+/// Mirror of `convertToZip64` from tests/archive.test.
 fn convert_to_zip64(archive: &[u8]) -> Vec<u8> {
     let end_offset = archive.len() - 22;
     let entries = u16::from_le_bytes(
@@ -247,7 +247,7 @@ fn returns_stored_files() {
 
 #[test]
 fn reports_entries_with_an_executable_unix_mode() {
-    // TS asserts executables == ['scripts/run.sh', 'scripts/owner.sh'].
+    // upstream asserts executables == ['scripts/run.sh', 'scripts/owner.sh'].
     // GAP: Rust ZipEntry has no executable flag/set, so that assertion is
     // impossible against the stub; assert the complete fixture instead.
     let mut run = stored(b"scripts/run.sh", b"#!/bin/sh");
@@ -394,7 +394,7 @@ fn rejects_entries_whose_contents_do_not_match_their_checksum() {
 
 #[test]
 fn decodes_legacy_cp437_file_names() {
-    // café/SKILL.md with é as CP437 byte 0x82, UTF-8 flag clear (as in TS).
+    // café/SKILL.md with é as CP437 byte 0x82, UTF-8 flag clear (as in upstream).
     let name: &[u8] = &[
         0x63, 0x61, 0x66, 0x82, 0x2f, 0x53, 0x4b, 0x49, 0x4c, 0x4c, 0x2e, 0x6d, 0x64,
     ];

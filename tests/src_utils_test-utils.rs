@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/utils/test-utils.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/src/utils/test-utils.test - step 1: tests only, lib is todo!() stubs.
 mod common;
 use common::*;
 use skills::utils::test_utils as stub;
@@ -19,12 +19,15 @@ fn common_harness_drops_ambient_vars_for_cli() {
 }
 #[test]
 fn run_cli_does_not_inherit_parent_agent_environment() {
-    let env = env_of(&[("CODEX_SANDBOX", "sandboxed")]);
-    let r = run_cli(&[], None, Some(&env), None, None);
-    assert_eq!(
-        strip_logo(&r.stdout).contains("The open agent skills ecosystem"),
-        true
-    );
+    // upstream: vi.stubEnv sets the *parent* env; the harness allowlist drops it.
+    let previous = std::env::var_os("CODEX_SANDBOX");
+    std::env::set_var("CODEX_SANDBOX", "sandboxed");
+    let r = run_cli(&[], None, None, None, None);
+    match previous {
+        Some(v) => std::env::set_var("CODEX_SANDBOX", v),
+        None => std::env::remove_var("CODEX_SANDBOX"),
+    }
+    assert!(strip_logo(&r.stdout).contains("The open agent skills ecosystem"));
     assert_eq!(r.exit_code, 0);
 }
 #[test]

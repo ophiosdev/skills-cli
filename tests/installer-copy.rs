@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/installer-copy.test.ts
+//! Ported from referenences/vendor/skills/tests/installer-copy.test
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, install_well_known_skill_for_agent,
     should_skip_project_agent_dir, InstallOptions,

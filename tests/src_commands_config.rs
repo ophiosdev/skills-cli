@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/config.test.ts.
+//! Ported from referenences/vendor/skills/src/commands/config.test.
 //! Note: tests/common run_cli strips ANSI from stdout, so `--json` lossless
 //! assertions compare against the harness-stripped values (see report).
 mod common;
@@ -299,7 +299,7 @@ fn config_output_strips_terminal_escapes_but_json_is_lossless() {
             out.stdout
         );
     }
-    // TS expects raw ESC bytes preserved in --json. tests/common::run_cli
+    // upstream expects raw ESC bytes preserved in --json. tests/common::run_cli
     // strips ANSI (incl. OSC52) from stdout before returning, so the parsed
     // value necessarily equals the stripped patterns here.
     for args in [

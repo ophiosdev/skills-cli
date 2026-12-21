@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/sanitize-terminal.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/sanitize-terminal.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::sanitize::{sanitize_metadata, strip_terminal_escapes};
 use skills::ui::format::kebab_to_title;
 #[test]

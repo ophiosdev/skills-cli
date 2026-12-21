@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/astrbot-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/astrbot-agent.test
 use skills::agents::definitions::{is_astrbot_installed, is_astrbot_project_installed};
 use std::path::Path;
 use std::sync::Mutex;

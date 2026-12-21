@@ -1,7 +1,7 @@
-//! Ported from referenences/vendor/skills/tests/sync-agent-memory.test.ts
+//! Ported from referenences/vendor/skills/tests/sync-agent-memory.test
 //!
-//! Deviations from the TS mock-based test:
-//! - TS seeds history with `saveSelectedAgents(['claude-code'])` and mocks
+//! Deviations from the upstream mock-based test:
+//! - upstream seeds history with `saveSelectedAgents(['claude-code'])` and mocks
 //!   `searchMultiselect` to return `['windsurf']`, then asserts the mock was
 //!   called with `initialSelected == ['claude-code']` and that
 //!   `getLastSelectedAgents()` equals `['windsurf']`.
@@ -9,13 +9,13 @@
 //!   `$XDG_STATE_HOME/skills/.skill-lock.json` (the file
 //!   `saveSelectedAgents` writes) and passes `XDG_STATE_HOME` via `env_of`.
 //!   No installed agents exist in the isolated home/project, matching the
-//!   TS `detectInstalledAgents -> []` mock.
+//!   upstream `detectInstalledAgents -> []` mock.
 //! - Keystrokes drive the real multiselect: type `claude-code`, space to
 //!   toggle it, backspace x11 to clear the query, type `windsurf`, space to
 //!   toggle it on, enter to submit, then `y` for the sync confirmation.
 //!   Toggling `claude-code` off only deselects it if history preselected
 //!   it, so its absence from the saved agents proves preselection.
-//! - A real submit also saves the locked universal agents, which the TS
+//! - A real submit also saves the locked universal agents, which the upstream
 //!   mock bypassed, so the saved list is asserted with `contains` /
 //!   `not-contains` instead of exact equality with `['windsurf']`.
 
@@ -29,7 +29,7 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
     let project = root.path().join("project");
     let state = root.path().join("state");
 
-    // TS: `await saveSelectedAgents(['claude-code'])`
+    // upstream: `await saveSelectedAgents(['claude-code'])`
     let global_lock = state.join("skills/.skill-lock.json");
     write_file(
         &global_lock,
@@ -49,7 +49,7 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
         "---\nname: lib-skill\ndescription: d\n---\n",
     );
 
-    // TS mock returned ['windsurf']; drive the multiselect to the same
+    // upstream mock returned ['windsurf']; drive the multiselect to the same
     // result: deselect the preselected claude-code, select windsurf,
     // enter to submit, then `y` accepts the sync confirmation.
     let mut input = String::from("claude-code ");

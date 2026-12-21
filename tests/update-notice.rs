@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/tests/update-notice.test.ts
+//! Ported from referenences/vendor/skills/tests/update-notice.test
 //!
-//! TS mocks `readSkillLock` / `readLocalLock` and global `fetch` (GitHub
+//! upstream mocks `readSkillLock` / `readLocalLock` and global `fetch` (GitHub
 //! Trees API). The Rust `src` stub has no lock or fetch injection seam:
 //! `count_outdated_skills` reads the real lock files (global:
 //! `$XDG_STATE_HOME/skills/.skill-lock.json`, project:
@@ -8,16 +8,16 @@
 //! Trees API requests (`api.github.com`, or `https://$GH_HOST/api/v3`).
 //!
 //! Limits of this port, by design:
-//! - The TS exact-count cases ("counts global GitHub skills..." -> 2, with
+//! - The upstream exact-count cases ("counts global GitHub skills..." -> 2, with
 //!   `exclude: ['b']` -> 1; "compares project skills..." -> 1; the
 //!   rate-limit case) need a live Trees fetch, so they are not asserted
 //!   live here. They are covered only at the gate / no-eligible-entry
 //!   level below.
 //! - `should_check_for_updates()` is false under `cargo test`: test
-//!   stdout is piped, so stdin/stdout are not TTYs (TS stubs `isTTY`).
+//!   stdout is piped, so stdin/stdout are not TTYs (upstream stubs `isTTY`).
 //!   The positive interactive gate case cannot be ported without a TTY.
 //!   `get_update_notice` therefore returns `Ok(None)` here regardless of
-//!   lock contents, matching the TS non-interactive / CI cases.
+//!   lock contents, matching the upstream non-interactive / CI cases.
 //!
 //! The `count_outdated_skills` cases use fixtures whose eligible list is
 //! empty (missing lock, non-GitHub entries, missing `skillPath`, missing
@@ -121,7 +121,7 @@ fn insert_opt(
     }
 }
 
-/// TS `globalEntry`, with selectable source type / skill path.
+/// upstream `globalEntry`, with selectable source type / skill path.
 fn global_entry(
     name: &str,
     hash: &str,
@@ -147,7 +147,7 @@ fn global_entry(
     entry
 }
 
-/// TS project entry, with selectable commit.
+/// upstream project entry, with selectable commit.
 fn project_entry(name: &str, source_type: &str, commit: Option<&str>) -> serde_json::Value {
     let mut entry = serde_json::json!({
         "source": "owner/repo",
@@ -185,7 +185,7 @@ fn write_project_lock(project: &Path, skills: serde_json::Value) -> PathBuf {
     path
 }
 
-// TS "sends no requests outside an interactive terminal or in CI":
+// upstream "sends no requests outside an interactive terminal or in CI":
 // the CI half of the gate.
 #[test]
 fn should_check_is_false_for_each_ci_env_var() {
@@ -200,7 +200,7 @@ fn should_check_is_false_for_each_ci_env_var() {
 }
 
 // With CI cleared the gate still fails under `cargo test`: stdout (and
-// stdin) are pipes, not TTYs. TS forces `isTTY = true` here; without a
+// stdin) are pipes, not TTYs. upstream forces `isTTY = true` here; without a
 // TTY seam in `src` this is the strongest gate assertion available.
 #[test]
 fn should_check_is_false_when_ci_cleared_under_cargo_test() {
@@ -209,8 +209,8 @@ fn should_check_is_false_when_ci_cleared_under_cargo_test() {
     assert!(!should_check_for_updates());
 }
 
-// The `isCI()` half of TS `shouldCheckForUpdates`, ported directly:
-// empty string counts as unset (TS `Boolean(process.env[name])`).
+// The `isCI()` half of upstream `shouldCheckForUpdates`, ported directly:
+// empty string counts as unset (upstream `Boolean(process.env[name])`).
 #[test]
 fn is_ci_treats_empty_env_as_unset_and_nonempty_as_ci() {
     let guard = EnvGuard::new(CI_VARS);
@@ -227,7 +227,7 @@ fn is_ci_treats_empty_env_as_unset_and_nonempty_as_ci() {
     assert!(!is_ci());
 }
 
-// TS non-interactive / CI cases: `getUpdateNotice` prints nothing and
+// upstream non-interactive / CI cases: `getUpdateNotice` prints nothing and
 // sends no requests. Under the cargo-test gate it returns `Ok(None)`
 // even with eligible-looking lock entries present.
 #[test]
@@ -265,9 +265,9 @@ fn count_global_missing_lock_file_is_zero() {
     );
 }
 
-// TS global case fixtures, minus the live Trees fetch: `d` is a non-GitHub
+// upstream global case fixtures, minus the live Trees fetch: `d` is a non-GitHub
 // / non-Tree-SHA entry, and the one eligible-shaped entry is excluded
-// (TS asserts the excluded count drops from 2 to 1 with `exclude`).
+// (upstream asserts the excluded count drops from 2 to 1 with `exclude`).
 // Everything here is filtered before any request, so the count is 0.
 #[test]
 fn count_global_with_no_eligible_entries_is_zero_without_fetch() {
@@ -292,7 +292,7 @@ fn count_global_with_no_eligible_entries_is_zero_without_fetch() {
     );
 }
 
-// TS "prints nothing when ... the check fails": an unreadable global
+// upstream "prints nothing when ... the check fails": an unreadable global
 // lock makes the whole count `None`, not a partial number.
 #[test]
 fn count_global_with_invalid_lock_is_none() {
@@ -318,7 +318,7 @@ fn count_project_missing_lock_file_is_zero() {
     );
 }
 
-// TS project case fixtures, minus the live Trees fetch: project entries
+// upstream project case fixtures, minus the live Trees fetch: project entries
 // need a locked `commit` pin, and the one pinned entry is excluded.
 #[test]
 fn count_project_with_no_eligible_entries_is_zero_without_fetch() {
@@ -341,7 +341,7 @@ fn count_project_with_no_eligible_entries_is_zero_without_fetch() {
     );
 }
 
-// TS "prints nothing when ... the check fails" (project lock): an
+// upstream "prints nothing when ... the check fails" (project lock): an
 // invalid local lock makes the whole count `None`.
 #[test]
 fn count_project_with_invalid_lock_is_none() {

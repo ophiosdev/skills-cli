@@ -1,22 +1,22 @@
-//! Ported from referenences/vendor/skills/tests/parallel-source-fetch.test.ts
+//! Ported from referenences/vendor/skills/tests/parallel-source-fetch.test
 //!
-//! TS mocks `cloneRepo` (20ms delay + in-flight counter), the well-known
+//! upstream mocks `cloneRepo` (20ms delay + in-flight counter), the well-known
 //! provider's `fetchAllSkills`, and `@clack/prompts`, then drives
 //! `runInstallFromLock` in-process. Rust has no clone/provider mock seam, so:
 //! - Overlap case: in-process `fetch_sources` against a `TcpListener` delay
 //!   server. The server records per-request start/end `Instant`s and a peak
 //!   in-flight count; two well-known sources (alpha-skill/beta-skill) are
-//!   fetched in one batch. This replaces the TS clone delay with the HTTP
+//!   fetched in one batch. This replaces the upstream clone delay with the HTTP
 //!   fetch path that `fetch_sources` also parallelises (documented seam
 //!   substitution; the asserted property - peak 2, overlapping intervals,
-//!   every skill resolved - is the TS property).
+//!   every skill resolved - is the upstream property).
 //! - Remaining cases: real CLI `install` from a crafted lock over local git
 //!   fixture repos (`file://`) plus the same delay server serving the
-//!   well-known gamma skill. The TS clone-call-count assertion (alpha cloned
+//!   well-known gamma skill. The upstream clone-call-count assertion (alpha cloned
 //!   exactly once) has no Rust seam and is not asserted; its outcome twin
 //!   (nested skill restored, root skill not installed under its name) is.
 //! - `--frozen-lockfile` is passed explicitly; the harness strips `CI`, so
-//!   the TS `isCI -> false` mock is reproduced by the harness env allowlist.
+//!   the upstream `isCI -> false` mock is reproduced by the harness env allowlist.
 mod common;
 use common::*;
 use skills::commands::add::pipeline::{fetch_sources, release_source, SourceRequest};
@@ -56,7 +56,6 @@ struct DelayServer {
     base: String,
     routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     intervals: Arc<Mutex<Vec<Interval>>>,
-    in_flight: Arc<AtomicUsize>,
     peak: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -149,7 +148,6 @@ impl DelayServer {
             base,
             routes,
             intervals,
-            in_flight,
             peak,
             shutdown,
             handle: Some(handle),
@@ -213,7 +211,7 @@ fn well_known_request(base: &str, prefix: &str, skill: &str) -> SourceRequest {
     }
 }
 
-// --- TS: overlaps clones and still installs every skill ----------------------
+// --- upstream: overlaps clones and still installs every skill ----------------------
 // (adapted to the fetch_sources well-known seam; see header)
 
 #[test]
@@ -254,7 +252,7 @@ fn fetches_sources_in_parallel_with_overlapping_requests() {
         assert_eq!(names, [expected]);
     }
 
-    // TS: peak in-flight clone count is exactly 2 for a 2-source batch; the
+    // upstream: peak in-flight clone count is exactly 2 for a 2-source batch; the
     // port asserts the bound (<= 2) plus interval overlap below, which
     // together pin the same property at this seam.
     assert!(
@@ -341,9 +339,9 @@ impl CliFx {
         format!("file://{}", path.display())
     }
 
-    /// TS beforeEach lock: alpha/beta git (`computedHash: "x"`), gamma
+    /// upstream beforeEach lock: alpha/beta git (`computedHash: "x"`), gamma
     /// well-known with `wellKnownDigest: "stale"`. The gamma `source` keeps
-    /// the TS literal; `sourceUrl` is the localhost server base.
+    /// the upstream literal; `sourceUrl` is the localhost server base.
     fn write_lock(&self, alpha_url: &str) {
         let lock = serde_json::json!({
             "version": 2,
@@ -404,7 +402,7 @@ impl CliFx {
     }
 }
 
-// --- TS: records the well-known digest so `update` can track the skill -------
+// --- upstream: records the well-known digest so `update` can track the skill -------
 
 #[test]
 fn install_records_the_well_known_digest_in_the_lock() {
@@ -437,12 +435,12 @@ fn install_records_the_well_known_digest_in_the_lock() {
     assert!(is_hex64(gamma["computedHash"].as_str().unwrap()), "{gamma}");
 }
 
-// --- TS: restores a named nested skill even when its repository has a root skill
+// --- upstream: restores a named nested skill even when its repository has a root skill
 
 #[test]
 fn restores_a_named_nested_skill_even_when_its_repository_has_a_root_skill() {
     let fx = CliFx::new();
-    // Add the root skill to the alpha repo (TS writes it after the fixture
+    // Add the root skill to the alpha repo (upstream writes it after the fixture
     // clone source already exists) and recommit so the clone carries it.
     write_file(&fx.alpha_repo.join("SKILL.md"), ROOT_SKILL_MD);
     git(&fx.alpha_repo, &["add", "."]);
@@ -459,7 +457,7 @@ fn restores_a_named_nested_skill_even_when_its_repository_has_a_root_skill() {
     );
 }
 
-// --- TS: installs the sources that succeeded when another clone fails --------
+// --- upstream: installs the sources that succeeded when another clone fails --------
 
 #[test]
 fn installs_the_sources_that_succeeded_when_another_clone_fails() {
@@ -475,7 +473,7 @@ fn installs_the_sources_that_succeeded_when_another_clone_fails() {
     assert!(std::fs::symlink_metadata(fx.project.join(".agents/skills/alpha")).is_err());
 }
 
-// --- TS: verifies a well-known skill against the lock under --frozen-lockfile -
+// --- upstream: verifies a well-known skill against the lock under --frozen-lockfile -
 
 #[test]
 fn frozen_lockfile_fails_when_the_well_known_digest_has_changed() {

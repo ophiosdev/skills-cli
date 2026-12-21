@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/config/config.test.ts
+//! Ported from referenences/vendor/skills/src/config/config.test
 mod common;
 use common::*;
 use serde_json::{json, Value};
@@ -10,16 +10,13 @@ use skills::config::loader::{
 };
 use skills::config::paths::{get_global_config_path, get_local_config_path, CONFIG_SCHEMA_URL};
 use skills::config::schema::is_audit_excluded;
-use skills::sources::wellknown::{
-    get_well_known_max_index_bytes, set_well_known_max_index_bytes, DEFAULT_MAX_INDEX_BYTES,
-};
+use skills::sources::wellknown::{get_well_known_max_index_bytes, set_well_known_max_index_bytes};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 struct Fixture {
     _root: tempfile::TempDir,
     cwd: PathBuf,
-    home: PathBuf,
     xdg_config_home: PathBuf,
     env: HashMap<String, String>,
 }
@@ -45,7 +42,6 @@ fn fixture() -> Fixture {
     Fixture {
         _root: root,
         cwd,
-        home,
         xdg_config_home,
         env,
     }
@@ -128,22 +124,18 @@ fn merges_global_local_and_curated_env_with_per_subkey_merging() {
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
     write_file(
         &f.xdg_config_home.join("skills/config.yaml"),
-        "scope: global\ntelemetry: true\nmode: symlink\ngitignore: true\naudit:\n  enabled: true\n  exclude:\n    - global-org/skills\nagents:\n  exclude:\n    - windsurf\n  default:\n    - codex\nexclude:\n  - global-skip\n",
+        "scope: global\nmode: symlink\ngitignore: true\naudit:\n  enabled: true\n  exclude:\n    - global-org/skills\nagents:\n  exclude:\n    - windsurf\n  default:\n    - codex\nexclude:\n  - global-skip\n",
     );
     write_file(
         &f.cwd.join("skills.config.yaml"),
         "mode: copy\ngitignore: always\nexclude:\n  - local-skip\n  - legacy-*\nagents:\n  default:\n    - claude-code\n",
     );
-    let env = env_with(
-        &f,
-        &[("DISABLE_TELEMETRY", "1"), ("INSTALL_INTERNAL_SKILLS", "1")],
-    );
+    let env = env_with(&f, &[("INSTALL_INTERNAL_SKILLS", "1")]);
     let loaded = load_with(&f, &env).unwrap();
     assert_eq!(
         config_json(&loaded),
         json!({
             "scope": "global",
-            "telemetry": false,
             "mode": "copy",
             "gitignore": "always",
             "includeInternal": true,
@@ -194,18 +186,17 @@ fn ignores_global_only_keys_in_local_config_with_warning() {
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
     write_file(
         &f.xdg_config_home.join("skills/config.yaml"),
-        "scope: project\ntelemetry: false\naudit: true\n",
+        "scope: project\naudit: true\n",
     );
     write_file(
         &f.cwd.join("skills.config.yaml"),
-        "scope: global\ntelemetry: true\naudit: false\nmode: copy\n",
+        "scope: global\naudit: false\nmode: copy\n",
     );
     let loaded = load(&f);
     assert_eq!(config_json(&loaded)["scope"], json!("project"));
-    assert_eq!(config_json(&loaded)["telemetry"], json!(false));
     assert_eq!(config_json(&loaded)["audit"], json!(true));
     assert_eq!(config_json(&loaded)["mode"], json!("copy"));
-    assert_eq!(count_code(&loaded, "SKILLS_CONFIG_LOCAL_KEY_IGNORED"), 3);
+    assert_eq!(count_code(&loaded, "SKILLS_CONFIG_LOCAL_KEY_IGNORED"), 2);
 }
 
 #[test]
@@ -511,7 +502,7 @@ fn loads_explicit_project_only_config_and_routes_warnings() {
         &f.cwd.join("skills.config.yaml"),
         "mode: copy\nunknownKey: 123\n",
     );
-    // TS loadConfig({local: true, global: false, env: false}) has no Rust stub
+    // upstream loadConfig({local: true, global: false, env: false}) has no Rust stub
     // equivalent; f.env points HOME at an empty temp home (no global file) and
     // carries no curated env vars, so load_config_layers matches that selection.
     let loaded = load(&f);
@@ -686,6 +677,7 @@ fn applies_well_known_max_index_size_via_load_cli_config_and_resets_on_no_config
     assert_eq!(get_well_known_max_index_bytes(), 8 * 1024 * 1024);
 
     load_cli_config(&["--no-config".to_string()], &opts).unwrap();
-    assert_eq!(get_well_known_max_index_bytes(), DEFAULT_MAX_INDEX_BYTES);
+    // Independently known default (1 MiB), not the prod constant itself.
+    assert_eq!(get_well_known_max_index_bytes(), 1_048_576);
     set_well_known_max_index_bytes(None);
 }

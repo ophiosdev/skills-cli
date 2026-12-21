@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/utils/gitignore.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/src/utils/gitignore.test - step 1: tests only, lib is todo!() stubs.
 mod common;
 use common::*;
 use skills::utils::gitignore::{
@@ -41,7 +41,7 @@ fn returns_malformed_when_start_marker_has_no_end_marker() {
 }
 #[test]
 fn extracts_entries_and_strips_only_managed_section() {
-    let content=format!("node_modules\n\n# skills:start\n/.agents/skills/a\n# comment inside block\n/.claude/skills/a\n# skills:end\n\n.env\n");
+    let content="node_modules\n\n# skills:start\n/.agents/skills/a\n# comment inside block\n/.claude/skills/a\n# skills:end\n\n.env\n".to_string();
     let block =
         find_managed_block(&content.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap();
     assert_eq!(block.start_line, 2);
@@ -235,10 +235,7 @@ fn ignores_entries_inside_managed_block() {
     let dir = tempfile::tempdir().unwrap();
     let content = "node_modules\n\n# skills:start\n/.agents/skills/foo\n# skills:end\n";
     let checker = UserGitignoreChecker::new(dir.path(), Some(dir.path()), Some(content));
-    assert_eq!(
-        checker.is_covered_by_user_rules(".agents/skills/foo", false),
-        false
-    );
+    assert!(!checker.is_covered_by_user_rules(".agents/skills/foo", false));
 }
 #[test]
 fn detects_nested_gitignore_files_inside_target_folders() {

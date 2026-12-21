@@ -1,23 +1,23 @@
-//! Ported from referenences/vendor/skills/tests/download-lock.test.ts
+//! Ported from referenences/vendor/skills/tests/download-lock.test
 //!
-//! TS stubs global `fetch`, `cloneRepo`, audit, telemetry and agent
+//! upstream stubs global `fetch`, `cloneRepo`, audit and agent
 //! detection, and runs `runAdd`/`runUpdate`/`runInstallFromLock` in-process.
 //! Rust equivalent: one mutable localhost `TcpListener` server (routes can
 //! be repointed mid-test, every request path + header recorded) behind the
 //! central env seams `SKILLS_DOWNLOAD_URL` / `SKILLS_GITHUB_API_URL`, and the
 //! real CLI (`run_cli`) with `add -y -a codex`, `update -p/-g`, `check -p`
-//! and `install`. Literal TS URLs are kept as CLI/lock values; the seams
+//! and `install`. Literal upstream URLs are kept as CLI/lock values; the seams
 //! redirect transport to the localhost server by path (the convention used
 //! by tests/blob-*.rs). Archives are built by an in-test manual ustar writer
 //! plus a stored-block gzip wrapper (see `tar_gz`), byte-equivalent in
-//! content to the TS `tar.c({gzip:true})` fixture (`pack/...` entries).
+//! content to the upstream `tar.c({gzip:true})` fixture (`pack/...` entries).
 //!
 //! Seam mappings / gaps:
-//! - TS `cloneRepo` spy ("Must download, not clone"): no Rust seam. Proxy:
+//! - upstream `cloneRepo` spy ("Must download, not clone"): no Rust seam. Proxy:
 //!   no recorded request path contains `/info/refs` (git smart-HTTP probe),
 //!   and the restore succeeds from the download lock entry alone.
-//! - TS `console.warn` capture: CLI combined stdout+stderr.
-//! - Global lock path: TS stubs `XDG_STATE_HOME=<root>/home/state`; the Rust
+//! - upstream `console.warn` capture: CLI combined stdout+stderr.
+//! - Global lock path: upstream stubs `XDG_STATE_HOME=<root>/home/state`; the Rust
 //!   harness derives `<home>/.local/state`, so the lock is asserted at
 //!   `<home>/.local/state/skills/.skill-lock.json`.
 mod common;
@@ -25,7 +25,7 @@ use common::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,8 +89,8 @@ fn gzip_stored(data: &[u8]) -> Vec<u8> {
 }
 
 fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
-    // Manual ustar writer mirroring the TS `packArchive` fixture layout:
-    // callers pass `pack/...` entry names, exactly as TS packs `pack/`.
+    // Manual ustar writer mirroring the upstream `packArchive` fixture layout:
+    // callers pass `pack/...` entry names, exactly as upstream packs `pack/`.
     let mut tar: Vec<u8> = Vec::new();
     for (name, contents) in files {
         let mut header = [0u8; 512];
@@ -130,9 +130,11 @@ struct Recorded {
     headers: Vec<(String, String)>,
 }
 
+type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
+
 struct Server {
     base: String,
-    routes: Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>,
+    routes: Routes,
     recorded: Arc<Mutex<Vec<Recorded>>>,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -163,8 +165,7 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
         listener.set_nonblocking(true).expect("nonblocking");
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let routes: Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
         let recorded: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_routes = routes.clone();
@@ -182,7 +183,7 @@ impl Server {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let mut buf: Vec<u8> = Vec::new();
                         let mut chunk = [0u8; 4096];
-                        let mut content_length: usize = 0;
+                        let mut content_length: usize;
                         loop {
                             match stream.read(&mut chunk) {
                                 Ok(0) | Err(_) => break,
@@ -392,7 +393,7 @@ fn pack_archive(files: &[(&str, &str)]) -> Vec<u8> {
     tar_gz(&owned)
 }
 
-// --- TS: locks a raw SKILL.md URL so update can download it again ----------
+// --- upstream: locks a raw SKILL.md URL so update can download it again ----------
 
 #[test]
 fn locks_a_raw_skill_md_url_so_update_can_download_it_again() {
@@ -459,7 +460,7 @@ fn locks_a_raw_skill_md_url_so_update_can_download_it_again() {
     assert!(is_hex64(hash_v2), "computedHash={hash_v2}");
 }
 
-// --- TS: locks each skill of an archive by its path inside the archive -----
+// --- upstream: locks each skill of an archive by its path inside the archive -----
 
 #[test]
 fn locks_each_skill_of_an_archive_by_its_path_inside_the_archive() {
@@ -487,7 +488,7 @@ fn locks_each_skill_of_an_archive_by_its_path_inside_the_archive() {
     assert!(fx.installed("beta").contains("# beta"));
 }
 
-// --- TS it.each: installs and restores only the requested Gitea download ---
+// --- upstream it.each: installs and restores only the requested Gitea download ---
 
 fn gitea_download_restores_without_clone(url: &str, path: &str, body: Vec<u8>, expected: &str) {
     let fx = Fixture::new();
@@ -542,7 +543,7 @@ fn gitea_raw_download_installs_and_restores_without_clone() {
     );
 }
 
-// --- TS: sends GITEA_TOKEN when downloading from a private Gitea instance --
+// --- upstream: sends GITEA_TOKEN when downloading from a private Gitea instance --
 
 #[test]
 fn sends_gitea_token_when_downloading_from_a_private_gitea_instance() {
@@ -583,7 +584,7 @@ fn sends_gitea_token_when_downloading_from_a_private_gitea_instance() {
     assert!(!out(&added).contains("test-token-123"));
 }
 
-// --- TS: restores a downloaded skill whose folder is gone ------------------
+// --- upstream: restores a downloaded skill whose folder is gone ------------------
 
 #[test]
 fn restores_a_downloaded_skill_whose_folder_is_gone() {
@@ -604,7 +605,7 @@ fn restores_a_downloaded_skill_whose_folder_is_gone() {
     assert_eq!(fx.lock_raw(), locked);
 }
 
-// --- TS: reports a download that no longer serves the locked skill ---------
+// --- upstream: reports a download that no longer serves the locked skill ---------
 
 #[test]
 fn reports_a_download_that_no_longer_serves_the_locked_skill() {
@@ -631,7 +632,7 @@ fn reports_a_download_that_no_longer_serves_the_locked_skill() {
     );
 }
 
-// --- TS: does not lock a URL with a query string (may carry a signature) ---
+// --- upstream: does not lock a URL with a query string (may carry a signature) ---
 
 #[test]
 fn does_not_lock_a_signed_url_and_never_echoes_the_signature() {
@@ -656,7 +657,7 @@ fn does_not_lock_a_signed_url_and_never_echoes_the_signature() {
     assert!(!out(&added).contains("x-amz-signature"), "{}", out(&added));
 }
 
-// --- TS: locks a global download by its folder hash ------------------------
+// --- upstream: locks a global download by its folder hash ------------------------
 
 #[test]
 fn locks_a_global_download_by_its_folder_hash_and_updates_it() {

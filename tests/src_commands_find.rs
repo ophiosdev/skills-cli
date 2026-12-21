@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/src/commands/find.test.ts
+//! Ported from referenences/vendor/skills/src/commands/find.test
 //!
 //! Seam notes:
-//! - TS stubs global `fetch`; Rust has no fetch seam. Library cases point
+//! - upstream stubs global `fetch`; Rust has no fetch seam. Library cases point
 //!   `SKILLS_API_URL` (read by get_search_api_base in /work/src/sources/search.rs)
 //!   at a recording TcpListener server under an env lock, keyed by decoded
-//!   `q` exactly like the TS stubSearch tables. CLI cases pass the same env
+//!   `q` exactly like the upstream stubSearch tables. CLI cases pass the same env
 //!   override through run_cli.
-//! - TS drives fan-out/merging through `searchSkills(query, owner)` returning
+//! - upstream drives fan-out/merging through `searchSkills(query, owner)` returning
 //!   `{skills, exactCount}`; the Rust stub returns Vec<SearchSkill> there, so
 //!   fan-out cases call `search_ranked_skills` from sources::search, which
 //!   carries the RankedSearchResult{skills, exact_count} shape.
@@ -84,7 +84,7 @@ fn skills_body(skills: &[Value]) -> String {
 }
 
 /// Recording /api/search server. `routes` maps decoded `q` -> (status, body).
-/// Unmapped queries return 200 with no skills (TS stubSearch default).
+/// Unmapped queries return 200 with no skills (upstream stubSearch default).
 fn spawn_search_server(
     routes: HashMap<String, (u16, String)>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -187,7 +187,7 @@ fn names(skills: &[skills::sources::search::SearchSkill]) -> Vec<&str> {
 }
 
 fn cli_env(base: &str) -> HashMap<String, String> {
-    env_of(&[("SKILLS_API_URL", base), ("DISABLE_TELEMETRY", "1")])
+    env_of(&[("SKILLS_API_URL", base)])
 }
 
 // ---------- parseFindOptions ----------
@@ -276,7 +276,7 @@ fn api_search_preserves_relevance_order_over_install_counts() {
 
 #[test]
 fn api_search_returns_empty_when_the_request_fails() {
-    // TS searchSkillsAPI catches every failure and resolves to [].
+    // upstream searchSkillsAPI catches every failure and resolves to [].
     let mut routes = HashMap::new();
     routes.insert("boom".to_string(), (500, "server error".to_string()));
     let (base, requests) = spawn_search_server(routes);
@@ -410,7 +410,7 @@ fn ranks_skills_found_by_more_subqueries_first() {
 
 #[test]
 fn failed_partial_subqueries_do_not_fail_the_whole_search() {
-    // TS: partial lists catch to []; one 500 subquery drops out, the rest merge.
+    // upstream: partial lists catch to []; one 500 subquery drops out, the rest merge.
     let mut routes = HashMap::new();
     routes.insert(
         "next bundle analyzer".to_string(),
@@ -589,7 +589,7 @@ fn cli_uses_normalized_and_sanitized_skills_api_url_for_requests_and_links() {
 
 #[test]
 fn cli_without_query_and_non_tty_prints_tip_usage_instead_of_interactive_prompt() {
-    // Adjacent branch to the TS Ctrl+P/Ctrl+N interactive test: with piped
+    // Adjacent branch to the upstream Ctrl+P/Ctrl+N interactive test: with piped
     // stdin the prompt never starts. The TTY keypress navigation itself has
     // no Rust seam in this harness.
     let project = tempfile::tempdir().unwrap();
@@ -607,7 +607,7 @@ fn cli_without_query_and_non_tty_prints_tip_usage_instead_of_interactive_prompt(
     assert!(
         result
             .stdout
-            .contains("Usage: npx skills find <query> [--owner <owner>]"),
+            .contains("Usage: skills find <query> [--owner <owner>]"),
         "stdout={}",
         result.stdout
     );

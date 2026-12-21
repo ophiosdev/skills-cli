@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/rename.test.ts
+//! Ported from referenences/vendor/skills/tests/rename.test
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};

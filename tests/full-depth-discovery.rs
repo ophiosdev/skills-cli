@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/full-depth-discovery.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/full-depth-discovery.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use std::fs;
 fn write_skill(p: &std::path::Path, name: &str, desc: &str) {

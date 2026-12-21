@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/src/commands/add/add.test.ts
+//! Ported from referenences/vendor/skills/src/commands/add/add.test
 //!
-//! Deviations from TS, forced by current Rust stub signatures:
+//! Deviations from upstream, forced by current Rust stub signatures:
 //! - `get_project_lock_source_url` returns `String`, not `Option<String>`:
-//!   TS `undefined` (GitHub shorthand) is asserted as the empty string.
+//!   upstream `undefined` (GitHub shorthand) is asserted as the empty string.
 //! - `match_skill_exclusions` returns a per-skill `bool`, not a set:
 //!   the comma-exclusion table collects excluded names by calling it per skill.
 //! - `should_install_internal_skills` reads a process-global env var, and
-//!   Rust tests run in parallel threads, so the four TS env cases are merged
+//!   Rust tests run in parallel threads, so the four upstream env cases are merged
 //!   into one sequential test (all rows still asserted with literals).
 //! - Regex assertions without a regex crate become line/string checks:
 //!   agent-count lines, `Skipping ... Eve ...` lines, `symlink -> Agent`
@@ -93,7 +93,7 @@ fn subroot(root: &Path, index: usize) -> PathBuf {
     d
 }
 
-/// TS `createSkillFixture`: skills at source/skills/candidate-{i} with quoted names.
+/// upstream `createSkillFixture`: skills at source/skills/candidate-{i} with quoted names.
 fn create_skill_fixture(root: &Path, names: &[&str]) -> (PathBuf, PathBuf) {
     let source = root.join("source");
     let project = root.join("project");
@@ -108,7 +108,7 @@ fn create_skill_fixture(root: &Path, names: &[&str]) -> (PathBuf, PathBuf) {
     (source, project)
 }
 
-/// TS JSON-describe `writeSkill`.
+/// upstream JSON-describe `writeSkill`.
 fn write_json_skill(source: &Path, name: &str) {
     write_file(
         &source.join("skills").join(name).join("SKILL.md"),
@@ -204,14 +204,14 @@ fn is_symlink(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// TS `countPathLinesForSkill`: lines matching `-> .*<name>`.
+/// upstream `countPathLinesForSkill`: lines matching `-> .*<name>`.
 fn count_path_lines(text: &str, skill: &str) -> usize {
     text.lines()
         .filter(|line| line.contains('\u{2192}') && line.contains(skill))
         .count()
 }
 
-/// TS `.replace(/[\s│|]+/g, ' ')`.
+/// upstream `.replace(/[\s│|]+/g, ' ')`.
 fn collapse_ws(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_ws = false;
@@ -229,7 +229,7 @@ fn collapse_ws(text: &str) -> String {
     out
 }
 
-/// TS regex `/^\s*[◇o]\s+\d+ agents\s*$/m` for one line.
+/// upstream regex `/^\s*[◇o]\s+\d+ agents\s*$/m` for one line.
 fn is_agents_count_line(line: &str) -> bool {
     let t = line.trim();
     let rest = t.strip_prefix('\u{25c7}').or_else(|| t.strip_prefix('o'));
@@ -240,7 +240,7 @@ fn is_agents_count_line(line: &str) -> bool {
     !num.is_empty() && num.chars().all(|c| c.is_ascii_digit())
 }
 
-/// TS regex `/^\s*[◇o][ \t]*\r?$/m` for one line.
+/// upstream regex `/^\s*[◇o][ \t]*\r?$/m` for one line.
 fn is_bare_spinner_line(line: &str) -> bool {
     let t = line.trim();
     t == "\u{25c7}" || t == "o"
@@ -397,7 +397,7 @@ fn keeps_explicitly_selected_exclusions_out_of_installation_and_reports_them_in_
 
 #[test]
 fn still_fails_json_mode_for_an_absent_skill_with_exclude() {
-    // TS it.each(['alpha', '*'])
+    // upstream it.each(['alpha', '*'])
     let root = tempfile::tempdir().unwrap();
     for (i, exclude) in ["alpha", "*"].into_iter().enumerate() {
         let case = subroot(root.path(), i);
@@ -503,7 +503,7 @@ fn excludes_only_the_literal_skill_when_an_exclusion_also_looks_like_a_glob() {
 
 #[test]
 fn uses_node_glob_rules_for_skill_and_exclude() {
-    // TS it.each rows: (flag, pattern, expected sorted lock keys)
+    // upstream it.each rows: (flag, pattern, expected sorted lock keys)
     let root = tempfile::tempdir().unwrap();
     let rows: Vec<(&str, &str, Vec<&str>)> = vec![
         (
@@ -926,9 +926,7 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
         result.stdout
     );
     assert!(
-        result
-            .stdout
-            .contains(&format!("symlink \u{2192} Claude Code")),
+        result.stdout.contains("symlink \u{2192} Claude Code"),
         "{}",
         result.stdout
     );
@@ -1200,7 +1198,7 @@ fn omits_an_automatically_skipped_agent_from_json_install_results() {
 
 #[test]
 fn summarizes_agent_detection_for_directories() {
-    // TS it.each: (directories in home, expected names suffix)
+    // upstream it.each: (directories in home, expected names suffix)
     let root = tempfile::tempdir().unwrap();
     let rows: Vec<(&[&str], &str)> = vec![
         (&[], ""),
@@ -1546,7 +1544,7 @@ fn lets_global_all_override_a_named_project_only_agent() {
 
 #[test]
 fn keeps_an_explicitly_flagged_eve_subagent_with_detected_agents_and_all() {
-    // TS it.each: detected agents (no extra args), then --all
+    // upstream it.each: detected agents (no extra args), then --all
     let root = tempfile::tempdir().unwrap();
     let rows: Vec<&[&str]> = vec![&[], &["--all"]];
     for (i, extra) in rows.into_iter().enumerate() {
@@ -1611,7 +1609,7 @@ fn should_filter_skills_by_name_with_skill_flag() {
 
 #[test]
 fn installs_matching_skills_for_glob_selectors_without_exposing_other_internal_skills() {
-    // TS it.each selectors -> expected installed names
+    // upstream it.each selectors -> expected installed names
     let root = tempfile::tempdir().unwrap();
     let rows: Vec<(Vec<&str>, Vec<&str>)> = vec![
         (vec!["CORE-*"], vec!["core-one", "core-two"]),
@@ -1875,7 +1873,7 @@ fn should_report_an_invalid_agent_name_in_json_mode_before_reading_the_source() 
 
 #[test]
 fn should_suggest_the_closest_agent_for_agent() {
-    // TS it.each (name, closest)
+    // upstream it.each (name, closest)
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let missing = test_dir.join("does-not-exist");
@@ -1909,7 +1907,7 @@ fn should_suggest_the_closest_agent_for_agent() {
 
 #[test]
 fn should_not_suggest_an_agent_for_agent() {
-    // TS it.each(['not-an-agent', 'code'])
+    // upstream it.each(['not-an-agent', 'code'])
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let missing = test_dir.join("does-not-exist");
@@ -2604,7 +2602,7 @@ fn records_source_url_for_gitlab_sources_in_project_locks() {
 
 #[test]
 fn keeps_github_project_locks_compatible_with_existing_shorthand_entries() {
-    // TS expects undefined; the Rust stub returns String, so undefined is "".
+    // upstream expects undefined; the Rust stub returns String, so undefined is "".
     assert_eq!(
         get_project_lock_source_url("github", "https://github.com/owner/repo.git"),
         ""
@@ -2613,7 +2611,7 @@ fn keeps_github_project_locks_compatible_with_existing_shorthand_entries() {
 
 #[test]
 fn default_install_mode_table() {
-    // TS it.each: (targets, global, mode)
+    // upstream it.each: (targets, global, mode)
     let rows: Vec<(Vec<InstallTarget>, bool, InstallMode)> = vec![
         (
             vec![target(AgentType::Antigravity), target(AgentType::Codex)],
@@ -2738,7 +2736,7 @@ fn format_project_exclusive_prompt_message_describes_selected_skills_as_for_the_
 
 #[test]
 fn is_internal_skill_metadata_truth_table() {
-    // TS it.each (value, expected)
+    // upstream it.each (value, expected)
     let rows: Vec<(Value, bool)> = vec![
         (json!(true), true),
         (json!("true"), true),
@@ -2753,7 +2751,7 @@ fn is_internal_skill_metadata_truth_table() {
         (json!(1), false),
         (json!(0), false),
         (json!(null), false),
-        (Value::Null, false), // TS undefined
+        (Value::Null, false), // upstream undefined
         (json!([]), false),
         (json!({}), false),
     ];
@@ -2768,7 +2766,7 @@ fn is_internal_skill_metadata_truth_table() {
 
 #[test]
 fn is_internal_skill_returns_false_for_missing_or_non_record_metadata() {
-    assert!(!is_internal_skill(&Value::Null)); // TS undefined
+    assert!(!is_internal_skill(&Value::Null)); // upstream undefined
     assert!(!is_internal_skill(&json!(null)));
     assert!(!is_internal_skill(&json!("internal")));
     assert!(!is_internal_skill(&json!({})));
@@ -2776,7 +2774,7 @@ fn is_internal_skill_returns_false_for_missing_or_non_record_metadata() {
 
 #[test]
 fn should_install_internal_skills_env_truth_table() {
-    // Merged TS cases: unset -> false, "1" -> true, "true" -> true, others -> false.
+    // Merged upstream cases: unset -> false, "1" -> true, "true" -> true, others -> false.
     // Sequential in one test because the env var is process-global.
     std::env::remove_var("INSTALL_INTERNAL_SKILLS");
     assert!(!should_install_internal_skills());
@@ -2800,8 +2798,8 @@ fn error_messages(result: &ParseAddOptionsResult) -> Vec<&str> {
 
 #[test]
 fn parse_add_options_matches_the_comma_separated_exclusions() {
-    // TS it.each rows: exclude pattern string, excluded names, keep names.
-    // TS collects a Set via namesOf(name)=[name]; the Rust stub takes one
+    // upstream it.each rows: exclude pattern string, excluded names, keep names.
+    // upstream collects a Set via namesOf(name)=[name]; the Rust stub takes one
     // Skill and returns bool, so collect excluded names per skill instead.
     let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
         (
@@ -3084,7 +3082,7 @@ fn should_not_install_find_skills_when_running_inside_an_agent() {
     assert_eq!(result.exit_code, 0, "{}", result.stdout);
 }
 
-/// TS gitignore describe setup: source with alpha+beta, empty project.
+/// upstream gitignore describe setup: source with alpha+beta, empty project.
 fn gitignore_fixture(root: &Path) -> (PathBuf, PathBuf) {
     let source = root.join("source");
     let project = root.join("project");

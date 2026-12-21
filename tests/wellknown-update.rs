@@ -1,20 +1,20 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-update.test.ts
+//! Ported from referenences/vendor/skills/tests/wellknown-update.test
 //!
-//! TS stubs global `fetch`. Rust has no fetch seam in `src`, so HTTP cases
+//! upstream stubs global `fetch`. Rust has no fetch seam in `src`, so HTTP cases
 //! run against a real `TcpListener` server below that records every
 //! request path and `X-Skills-Update-Check` header.
 //!
-//! Adaptation gap: TS `WellKnownCheckResult` is a discriminated union
+//! Adaptation gap: upstream `WellKnownCheckResult` is a discriminated union
 //! (`error` / `current { newSkills }` / `changed { changedSkills,
 //! removedSkills, newSkills }`), but the Rust stub struct has only
 //! `outdated: Vec<String>`. This port therefore maps:
 //! - `changedSkills` -> `outdated`
 //! - `status: 'error'` -> `Err(Diagnostic)`
 //! - `current` -> `Ok` with empty `outdated`
-//! `removedSkills` / `newSkills` have no field to assert on at this API
-//! level; the removed/new TS cases assert `outdated` excludes them here,
-//! and the CLI cases below assert the printed deleted/new-skill lines.
-//! Closing this gap needs a stub change to `WellKnownCheckResult`.
+//!   `removedSkills` / `newSkills` have no field to assert on at this API
+//!   level; the removed/new upstream cases assert `outdated` excludes them here,
+//!   and the CLI cases below assert the printed deleted/new-skill lines.
+//!   Closing this gap needs a stub change to `WellKnownCheckResult`.
 mod common;
 use common::*;
 use skills::commands::update::update::{check_well_known_for_updates, WellKnownUpdateItem};
@@ -45,7 +45,7 @@ const DIGEST_STALE: &str = concat!(
     "00000000"
 );
 // Digest of the v1 alpha-skill fixture below (`SKILL.md` file, sha256 over
-// `path \0 content \0`), verified against the TS algorithm in wellknown.ts.
+// `path \0 content \0`), verified against the upstream algorithm in wellknown.
 const ALPHA_DIGEST: &str =
     "sha256:69412e63aa2a8834390df38e2972ef3419e04096ec093dd63cb0a3de84ce26f6";
 const BETA_DIGEST: &str = "sha256:fd39475a9a04893364be14ca9ffa4869b55916c8d15efa241ded0c96ae491206";
@@ -512,7 +512,7 @@ fn check_classifies_changed_skill_when_v1_content_changes() {
 
 #[test]
 fn check_classifies_skills_removed_from_index() {
-    // TS: changedSkills [], removedSkills ['beta-skill']. The Rust result
+    // upstream: changedSkills [], removedSkills ['beta-skill']. The Rust result
     // has no removed field, so beta-skill is only excluded from outdated;
     // the CLI deleted case below asserts the printed warning.
     let server = WkServer::start(|_| WkConfig {
@@ -533,7 +533,7 @@ fn check_classifies_skills_removed_from_index() {
 
 #[test]
 fn check_reports_upstream_skills_as_new() {
-    // TS: status 'current', newSkills ['beta-skill']. No newSkills field
+    // upstream: status 'current', newSkills ['beta-skill']. No newSkills field
     // in the Rust result; an untracked upstream skill is not outdated.
     let server = WkServer::start(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
@@ -659,7 +659,7 @@ fn check_marks_every_v1_index_fetch_and_downloads_only_tracked_skill_files() {
 fn check_does_not_report_a_skill_as_changed_when_its_files_cannot_be_downloaded() {
     // The server serves only SKILL.md bodies, so alpha-skill's extra
     // references/README.md file 404s and alpha is incomplete: skipped
-    // alongside a matching beta, an error on its own (TS status cases).
+    // alongside a matching beta, an error on its own (upstream status cases).
     let server = WkServer::start(|_| WkConfig {
         skills_index: Some(v1_index_files(&[
             ("alpha-skill", vec!["SKILL.md", "references/README.md"]),
@@ -761,7 +761,7 @@ fn wk_lock_entry_named(
     entry
 }
 
-// TS processWellKnownUpdates: changed skills are reported in check mode
+// upstream processWellKnownUpdates: changed skills are reported in check mode
 // without downloading their artifacts (v2 digests suffice).
 #[test]
 fn cli_check_reports_changed_skills_without_downloading_them() {
@@ -788,7 +788,7 @@ fn cli_check_reports_changed_skills_without_downloading_them() {
     assert!(server.skill_file_paths().is_empty(), "{:?}", server.paths());
 }
 
-// TS: reports only genuinely new names when checking one locked skill URL.
+// upstream: reports only genuinely new names when checking one locked skill URL.
 #[test]
 fn cli_check_one_locked_skill_url_reports_only_genuinely_new_names() {
     let server = WkServer::start(|origin| {
@@ -833,7 +833,7 @@ fn cli_check_one_locked_skill_url_reports_only_genuinely_new_names() {
     assert!(!text.contains("beta-skill"), "{text}");
 }
 
-// TS it.each([undefined, BASE_URL]): valid records next to an empty
+// upstream it.each([undefined, BASE_URL]): valid records next to an empty
 // (null) global lock entry are still checked.
 fn cli_check_next_to_empty_entry(with_source: bool) {
     let server = WkServer::start(|origin| {
@@ -874,7 +874,7 @@ fn cli_check_next_to_empty_lock_entry_with_base_source() {
     cli_check_next_to_empty_entry(true);
 }
 
-// TS: does not recommend the same installed artifact from another
+// upstream: does not recommend the same installed artifact from another
 // collection entry point. my-beta was installed from the /docs collection
 // against the root beta artifact, so root checks must not relist beta;
 // delta only exists under the other collection's artifact URL, so the
@@ -960,7 +960,7 @@ fn cli_check_does_not_recommend_same_artifact_from_another_entry_point() {
     }
 }
 
-// TS: reports deleted skills from a filtered well-known group.
+// upstream: reports deleted skills from a filtered well-known group.
 #[test]
 fn cli_check_reports_deleted_skills_from_filtered_group() {
     let server = WkServer::start(|origin| {
@@ -987,7 +987,7 @@ fn cli_check_reports_deleted_skills_from_filtered_group() {
     assert!(!text.contains("beta-skill"), "{text}");
 }
 
-// TS: prints diagnostic details when a well-known index exceeds the size limit.
+// upstream: prints diagnostic details when a well-known index exceeds the size limit.
 #[test]
 fn cli_check_prints_diagnostics_for_oversized_index() {
     let server = WkServer::start(|_| WkConfig {

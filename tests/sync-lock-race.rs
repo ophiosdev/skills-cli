@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/sync-lock-race.test.ts
+//! Ported from referenences/vendor/skills/tests/sync-lock-race.test
 //!
 //! Seam contract (step-2 `sync` must honour): when `SKILLS_SYNC_PAUSE_DIR`
 //! is set, sync — after its initial lock read and before its final lock
@@ -6,7 +6,7 @@
 //! (poll/timeout inside the implementation).
 //!
 //! This test spawns the CLI directly, waits for `ready`, injects the
-//! `other` entry into `skills-lock.json` exactly as the TS mock's
+//! `other` entry into `skills-lock.json` exactly as the upstream mock's
 //! `addSkillToLocalLock('other', ...)` did, and only then creates `go`.
 //! Injection therefore lands strictly between sync's first lock read and
 //! its final lock write: a sync that overwrites the lock from its

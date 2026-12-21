@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/sync.test.ts
+//! Ported from referenences/vendor/skills/tests/sync.test
 mod common;
 use common::*;
 use serde_json::{json, Map, Value};
@@ -53,7 +53,7 @@ fn create_package(dir: &Path, pkg: &str) -> PathBuf {
     create_package_v(dir, pkg, "1.0.0")
 }
 
-/// TS `sync` helper in most describe blocks: extra flags appended after `-a claude-code`.
+/// upstream `sync` helper in most describe blocks: extra flags appended after `-a claude-code`.
 fn sync(dir: &Path, flags: &[&str]) -> CliResult {
     let mut args: Vec<&str> = vec!["sync", "-y", "-a", "claude-code"];
     args.extend_from_slice(flags);
@@ -305,6 +305,48 @@ fn installs_packaged_skills_sync_and_experimental_sync() {
             "command {command}"
         );
     }
+}
+
+#[test]
+fn sync_universal_agent_links_canonical_to_package_source_not_itself() {
+    // Regression: universal agents install straight into the canonical dir.
+    // Linking canonical -> canonical replaced the source link with a
+    // self-loop symlink (ELOOP when reading SKILL.md through it).
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let pkg_skill_dir = create_package(dir, "my-lib").join("skills/helper");
+    write_skill(&pkg_skill_dir, "helper");
+    for agent in ["cursor", "opencode"] {
+        let result = cli(dir, &["sync", "-y", "-a", agent]);
+        assert_eq!(result.exit_code, 0, "agent {agent}: {}", result.stdout);
+        let canon = canonical(dir, "helper");
+        assert!(
+            is_symlink(&canon),
+            "agent {agent}: canonical should be a symlink"
+        );
+        assert_same_realpath(&canon, &pkg_skill_dir);
+        let through = fs::read_to_string(canon.join("SKILL.md")).unwrap_or_else(|e| {
+            panic!("agent {agent}: SKILL.md through canonical unreadable: {e}")
+        });
+        assert!(through.contains("name: helper"), "agent {agent}");
+    }
+}
+
+#[test]
+fn sync_copy_mode_universal_agent_installs_readable_skill() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    write_skill(
+        &create_package(dir, "my-lib").join("skills/helper"),
+        "helper",
+    );
+    let result = cli(dir, &["sync", "-y", "--copy", "-a", "cursor"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    let through = fs::read_to_string(canonical(dir, "helper").join("SKILL.md"))
+        .expect("SKILL.md through canonical readable in copy mode");
+    assert!(through.contains("name: helper"));
 }
 
 // ---- package discovery ----
@@ -2430,11 +2472,7 @@ fn cli_routing_advertises_sync_in_help_output() {
 #[test]
 fn cli_routing_advertises_sync_in_banner() {
     let result = run_cli(&[], None, None, None, None);
-    assert!(
-        result.stdout.contains("npx skills sync"),
-        "{}",
-        result.stdout
-    );
+    assert!(result.stdout.contains("skills sync"), "{}", result.stdout);
     assert!(
         !result.stdout.contains("experimental_"),
         "{}",

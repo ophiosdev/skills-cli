@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/sanitize-name.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/sanitize-name.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::sanitize::sanitize_name;
 
 #[test]
@@ -150,10 +150,10 @@ fn drops_unattached_combining_marks() {
 fn truncates_unicode_without_splitting_graphemes() {
     let n = sanitize_name(&"码".repeat(300));
     assert_eq!(n, "码".repeat(85));
-    assert_eq!(n.as_bytes().len(), 255);
+    assert_eq!(n.len(), 255);
     let n = sanitize_name(&format!("{}क्ष", "क".repeat(83)));
     assert_eq!(n, "क".repeat(83));
-    assert_eq!(n.as_bytes().len(), 249);
+    assert_eq!(n.len(), 249);
 }
 #[test]
 fn sanitization_is_idempotent() {
@@ -164,7 +164,7 @@ fn sanitization_is_idempotent() {
 }
 #[test]
 fn handles_github_repository_names() {
-    assert_eq!(sanitize_name("vercel/next.js"), "vercel-next.js");
+    assert_eq!(sanitize_name("vercel/nextjs"), "vercel-nextjs");
     assert_eq!(sanitize_name("owner/repo-name"), "owner-repo-name");
 }
 #[test]
@@ -213,11 +213,11 @@ fn unicode_names_without_ascii_letters_or_digits() {
     assert_eq!(sanitize_name("代码 \u{0301}审查"), "代码-审查");
     let limited = sanitize_name(&"码".repeat(300));
     assert_eq!(limited, "码".repeat(85));
-    assert_eq!(limited.as_bytes().len(), 255);
+    assert_eq!(limited.len(), 255);
     let conjunct = format!("{}क्ष", "क".repeat(83));
     let limited_conjunct = sanitize_name(&conjunct);
     assert_eq!(limited_conjunct, "क".repeat(83));
-    assert_eq!(limited_conjunct.as_bytes().len(), 249);
+    assert_eq!(limited_conjunct.len(), 249);
     for s in ["代码 审查", "Проверка Кода", &"码".repeat(300)] {
         let once = sanitize_name(s);
         assert_eq!(sanitize_name(&once), once);

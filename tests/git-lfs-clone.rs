@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/tests/git-lfs-clone.test.ts
+//! Ported from referenences/vendor/skills/tests/git-lfs-clone.test
 //!
-//! Faithful TS arrangement: a source repo tracking `*.bin` with the LFS
+//! Faithful upstream arrangement: a source repo tracking `*.bin` with the LFS
 //! filter, a global config whose LFS filter executable deliberately does
 //! not exist, and caller env (`GIT_CONFIG_COUNT` credential.helper,
 //! `EDITOR=false`, `PAGER=cat`) that cloneRepo must tolerate. The clone
@@ -14,7 +14,7 @@
 //! `filter.lfs.*` overrides (+ `GIT_LFS_SKIP_SMUDGE=1`) mean the real
 //! git-lfs is never invoked either; the assertion is on cloned content.
 //!
-//! Env mutation is serialized on `ENV_LOCK` and restored on drop (TS
+//! Env mutation is serialized on `ENV_LOCK` and restored on drop (upstream
 //! saves/restores the same keys in `afterEach`).
 use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
 use std::path::{Path, PathBuf};
@@ -77,7 +77,7 @@ fn fixture_env(home: &Path) -> Vec<(String, String)> {
     ]
 }
 
-/// TS `runGit`: spawn git, fail the test on a non-zero exit.
+/// upstream `runGit`: spawn git, fail the test on a non-zero exit.
 fn run_git(args: &[&str], cwd: Option<&Path>, home: &Path) {
     let output = Command::new("git")
         .args(args)

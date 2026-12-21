@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/update-discover-new.test.ts
+//! Ported from referenences/vendor/skills/tests/update-discover-new.test
 mod common;
 use common::*;
 use std::collections::HashMap;
@@ -144,11 +144,11 @@ fn installs_new_skills_only_when_discover_is_supplied_recording_source_and_ref()
     assert!(without_discover.stdout.contains("beta"));
     assert!(without_discover
         .stdout
-        .contains("npx skills update -p --discover"));
+        .contains("skills update -p --discover"));
     assert!(fx.project_lock().get("beta").is_none());
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
     assert_eq!(result.exit_code, 0);
-    assert!(!result.stdout.contains("npx skills update -p --discover"));
+    assert!(!result.stdout.contains("skills update -p --discover"));
     assert_match_object(
         &fx.project_lock()["beta"],
         &serde_json::json!({
@@ -166,7 +166,7 @@ fn installs_new_skills_only_when_discover_is_supplied_recording_source_and_ref()
 #[test]
 fn leaves_an_unwritable_lock_and_install_paths_ready_to_retry() {
     if is_root() {
-        return; // TS: it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)
+        return; // upstream: it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)
     }
     let fx = Fx::new();
     assert_eq!(
@@ -713,10 +713,10 @@ fn also_installs_newly_discovered_skills_in_global_scope() {
     assert!(without_discover.stdout.contains("beta"));
     assert!(without_discover
         .stdout
-        .contains("npx skills update -g --discover"));
+        .contains("skills update -g --discover"));
     let result = fx.cli(&["update", "-g", "-y", "--discover"]);
     assert_eq!(result.exit_code, 0);
-    assert!(!result.stdout.contains("npx skills update -g --discover"));
+    assert!(!result.stdout.contains("skills update -g --discover"));
     let lock: serde_json::Value =
         serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&lock_path).unwrap())
             .unwrap();

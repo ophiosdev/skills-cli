@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/update-locked-path.test.ts
+//! Ported from referenences/vendor/skills/tests/update-locked-path.test
 mod common;
 use common::*;
 use std::fs;

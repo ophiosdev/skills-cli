@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/update-install-mode.test.ts
+//! Ported from referenences/vendor/skills/tests/update-install-mode.test
 mod common;
 use common::*;
 use std::fs;

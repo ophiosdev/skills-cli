@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/installer-category-protection.test.ts
+//! Ported from referenences/vendor/skills/tests/installer-category-protection.test
 mod common;
 use common::create_test_home_environment;
 use skills::agents::installer::{
@@ -37,7 +37,7 @@ fn expect_nested_kept(dir: &Path) {
     }
 }
 
-/// TS stubs the whole test-home environment and re-imports the installer per
+/// upstream stubs the whole test-home environment and re-imports the installer per
 /// test; Rust reads HOME at call time, so set the same vars in-process,
 /// serialised across this binary's tests.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -101,7 +101,7 @@ fn options(fx: &Fixture, global: bool, mode: InstallMode) -> InstallOptions {
 }
 
 // One installer per install path; each installs a skill named `name` with an
-// optional bundled `helper/SKILL.md` (mirrors TS `installPaths`).
+// optional bundled `helper/SKILL.md` (mirrors upstream `installPaths`).
 fn install_local(
     fx: &Fixture,
     name: &str,

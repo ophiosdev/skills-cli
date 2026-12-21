@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/install-overwrite-check.test.ts
+//! Ported from referenences/vendor/skills/tests/install-overwrite-check.test
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};

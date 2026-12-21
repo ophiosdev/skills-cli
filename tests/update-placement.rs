@@ -1,11 +1,11 @@
-//! Ported from referenences/vendor/skills/tests/update-placement.test.ts
+//! Ported from referenences/vendor/skills/tests/update-placement.test
 mod common;
 use common::*;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 #[cfg(unix)]
-use std::os::unix::fs::{symlink, FileTypeExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,7 @@ fn file_url(path: &Path) -> String {
     format!("file://{}", path.display())
 }
 
-/// Minimal HTTP/1.1 server on a thread, mirroring the TS `createServer` fixture.
+/// Minimal HTTP/1.1 server on a thread, mirroring the upstream `createServer` fixture.
 struct WkServer {
     url: String,
     version: Arc<Mutex<String>>,

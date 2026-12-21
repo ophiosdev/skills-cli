@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/args.test.ts.
+//! Ported from referenences/vendor/skills/src/commands/args.test.
 //! Adapted to central stub: OptionSpec{name,ty,short,value,single},
 //! ParsedCliArgs{values,positionals,unknown,errors},
 //! verify_cli_args(args,specs,options), parse_add_options infallible.
@@ -319,7 +319,7 @@ fn parses_install_options_and_negated_frozen_lockfile() {
     .unwrap();
     assert_eq!(p.agent.unwrap(), ["claude-code"]);
     assert!(p.dry_run && p.frozen_lockfile && p.force);
-    assert!(!p.no_config && !p.no_telemetry);
+    assert!(!p.no_config);
     let neg = parse_install_options(&args(&["--no-frozen-lockfile"])).unwrap();
     assert!(!neg.frozen_lockfile);
     assert!(neg.agent.is_none() && !neg.dry_run && !neg.force);

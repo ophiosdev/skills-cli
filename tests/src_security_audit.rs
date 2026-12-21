@@ -1,6 +1,5 @@
-//! Ported from referenences/vendor/skills/src/security/audit.test.ts
+//! Ported from referenences/vendor/skills/src/security/audit.test
 mod common;
-use common::*;
 use serde_json::json;
 use skills::security::audit::{
     build_json_security, build_security_lines, fetch_audit_data, is_flagged_audit, AuditResponse,
@@ -13,21 +12,16 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// TS shape gap: `AuditResponse` here is `{skills: {slug: SkillAuditData}}` with a
-// single `Option<PartnerAudit>` per skill, while TS is
+// upstream shape gap: `AuditResponse` here is `{skills: {slug: SkillAuditData}}` with a
+// single `Option<PartnerAudit>` per skill, while upstream is
 // `Record<slug, Record<providerKey, PartnerAudit>>`. Fixtures below therefore
-// carry the one provider TS asserts on in `audit` (provider name in
-// `PartnerAudit.provider`, as in tests/rename-telemetry.rs); multi-provider
-// fields TS also emits (e.g. `gen` beside `socket` in buildJsonSecurity) cannot
+// carry the one provider upstream asserts on in `audit` (provider name in
+// `PartnerAudit.provider`, as in tests/rename.rs); multi-provider
+// fields upstream also emits (e.g. `gen` beside `socket` in buildJsonSecurity) cannot
 // be represented alongside it and are reported as gaps where they occur.
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-static ENV_KEYS: &[&str] = &[
-    "SKILLS_AUDIT_URL",
-    "SKILLS_TELEMETRY_URL",
-    "DISABLE_TELEMETRY",
-    "DO_NOT_TRACK",
-];
+static ENV_KEYS: &[&str] = &["SKILLS_AUDIT_URL", "DISABLE_TELEMETRY", "DO_NOT_TRACK"];
 
 struct SavedEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl SavedEnv {
@@ -130,7 +124,7 @@ fn query_pairs(request: &str) -> Vec<(String, String)> {
 }
 
 /// Capture server for `fetch_audit_data`: `SKILLS_AUDIT_URL` points at
-/// `/tele/audit` (compact TS `AuditResponse` JSON); any path containing
+/// `/tele/audit` (compact upstream `AuditResponse` JSON); any path containing
 /// `/skills/audit/` is the detail-enrichment route keyed by trailing slug.
 fn spawn_fetch_server(
     compact_body: String,
@@ -308,17 +302,17 @@ fn preserves_compact_findings_when_detail_enrichment_fails() {
 
 #[test]
 fn flags_medium_high_critical_risk_alerts_or_warn_fail_status() {
-    assert_eq!(is_flagged_audit(None), false);
-    assert_eq!(is_flagged_audit(Some(&partner("safe", Some(0)))), false);
-    assert_eq!(is_flagged_audit(Some(&partner("low", Some(0)))), false);
-    assert_eq!(is_flagged_audit(Some(&partner("medium", None))), true);
-    assert_eq!(is_flagged_audit(Some(&partner("high", None))), true);
-    assert_eq!(is_flagged_audit(Some(&partner("critical", None))), true);
-    assert_eq!(is_flagged_audit(Some(&partner("low", Some(1)))), true);
+    assert!(!is_flagged_audit(None));
+    assert!(!is_flagged_audit(Some(&partner("safe", Some(0)))));
+    assert!(!is_flagged_audit(Some(&partner("low", Some(0)))));
+    assert!(is_flagged_audit(Some(&partner("medium", None))));
+    assert!(is_flagged_audit(Some(&partner("high", None))));
+    assert!(is_flagged_audit(Some(&partner("critical", None))));
+    assert!(is_flagged_audit(Some(&partner("low", Some(1)))));
     for status in ["warn", "fail"] {
         let mut a = partner("safe", None);
         a.status = Some(status.into());
-        assert_eq!(is_flagged_audit(Some(&a)), true, "status={status}");
+        assert!(is_flagged_audit(Some(&a)), "status={status}");
     }
 }
 
@@ -417,9 +411,9 @@ fn strips_terminal_escapes_from_remote_audit_text() {
 
 #[test]
 fn returns_compact_json_with_flagged_false_when_all_audits_pass() {
-    // TS fixture also carries ath:{risk:'safe'} -> gen:'safe'. Single-audit stub
+    // upstream fixture also carries ath:{risk:'safe'} -> gen:'safe'. Single-audit stub
     // shape cannot hold ath beside socket (see header gap), so this asserts the
-    // socket half of the TS object literally; `gen` must be None under the stub.
+    // socket half of the upstream object literally; `gen` must be None under the stub.
     let mut audit = partner("safe", Some(0));
     audit.provider = Some("Socket".into());
     let json_info = build_json_security(
@@ -431,7 +425,7 @@ fn returns_compact_json_with_flagged_false_when_all_audits_pass() {
     assert_eq!(json_info.gen, None);
     assert_eq!(json_info.socket, Some(json!("0 alerts")));
     assert_eq!(json_info.snyk, None);
-    assert_eq!(json_info.flagged, false);
+    assert!(!json_info.flagged);
     assert_eq!(json_info.findings, None);
     assert_eq!(
         json_info.details.as_deref(),
@@ -456,7 +450,7 @@ fn includes_sanitized_findings_and_review_urls_when_flagged() {
     assert_eq!(json_info.gen, None);
     assert_eq!(json_info.socket, None);
     assert_eq!(json_info.snyk, Some(json!("high")));
-    assert_eq!(json_info.flagged, true);
+    assert!(json_info.flagged);
     let findings = json_info.findings.as_ref().expect("findings");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].provider, "Snyk");

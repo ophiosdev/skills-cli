@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/installer-skill-md-symlink.test.ts
+//! Ported from referenences/vendor/skills/tests/installer-skill-md-symlink.test
 use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::types::{AgentType, InstallMode, Skill};
 use std::fs;

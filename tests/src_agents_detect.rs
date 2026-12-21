@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/agents/detect.test.ts
+//! Ported from referenences/vendor/skills/src/agents/detect.test
 mod common;
 use common::{ambient_agent_env_keys, AMBIENT_AGENT_ENV_VARS};
 use skills::agents::detect::{detect_agent, get_agent_type, is_running_in_agent};
@@ -12,7 +12,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// Clear every ambient agent var (common::AMBIENT_AGENT_ENV_VARS plus any
 /// present var matching the OPENCODE/CLAUDE/CODEX/CURSOR/COPILOT prefixes),
 /// apply `vars` (None = removed), run detection, then restore all saved
-/// values. Mirrors TS `ambientAgentEnvKeys()` + `vi.stubEnv(name, undefined)`.
+/// values. Mirrors upstream `ambientAgentEnvKeys()` + `vi.stubEnv(name, undefined)`.
 fn with_cleared_env(vars: &[(&str, Option<&str>)]) -> (Option<AgentType>, bool) {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -96,7 +96,7 @@ fn detects_cursor_agent_exec_role() {
 
 #[test]
 fn maps_cursor_agent_names_to_cursor_per_ts() {
-    // TS agentNameToType: cursor -> 'cursor', 'cursor-cli' -> 'cursor'.
+    // upstream agentNameToType: cursor -> 'cursor', 'cursor-cli' -> 'cursor'.
     assert_eq!(get_agent_type("cursor"), Some(AgentType::Cursor));
     assert_eq!(get_agent_type("cursor-cli"), Some(AgentType::Cursor));
 }

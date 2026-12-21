@@ -1,10 +1,10 @@
-//! Shared harness ported from `src/utils/test-utils.ts`.
+//! Shared harness ported from `src/utils/test-utils`.
 //!
 //! CLI subprocesses only inherit OS/runtime essentials (allowlist below).
 //! Everything else (agent markers, CI flags, proxies, tokens, XDG and agent
 //! home overrides) is dropped. Per-test vars pass via `env` overrides.
 //! Each run gets an isolated temp HOME, removed on drop of the tempdir
-//! scope inside the call (mirrors TS `createIsolatedTestEnvironment`).
+//! scope inside the call (mirrors upstream `createIsolatedTestEnvironment`).
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -50,7 +50,7 @@ const PASSTHROUGH: &[&str] = &[
     "USERNAME",
 ];
 
-/// Ambient env vars that mark an agent session / CI (from test-utils.ts).
+/// Ambient env vars that mark an agent session / CI (from test-utils).
 pub const AMBIENT_AGENT_ENV_VARS: &[&str] = &[
     "AI_AGENT",
     "ANTIGRAVITY_AGENT",
@@ -135,7 +135,6 @@ pub fn create_test_home_environment(home: &Path) -> HashMap<String, String> {
     insert(&mut m, "GROK_HOME", j(&[".grok"]));
     insert(&mut m, "SARVAM_HOME", j(&[".sarvam"]));
     insert(&mut m, "FLATPAK_XDG_CONFIG_HOME", j(&[".var", "app"]));
-    insert(&mut m, "DISABLE_TELEMETRY", "1".to_string());
     m
 }
 
@@ -209,7 +208,7 @@ fn isolated_env(
 
 /// Synchronous CLI run. Tests that need a live local HTTP server keep the
 /// server on another thread; CLI output here is small, so pipe buffering
-/// is not a concern (same shape as TS `runCli`).
+/// is not a concern (same shape as upstream `runCli`).
 pub fn run_cli(
     args: &[&str],
     cwd: Option<&Path>,
@@ -243,7 +242,7 @@ pub fn run_cli(
     }
 }
 
-/// Same as `run_cli` but named for tests ported from TS `runCliAsync`
+/// Same as `run_cli` but named for tests ported from upstream `runCliAsync`
 /// (local-server tests). Sync spawn is sufficient there.
 pub fn run_cli_async(
     args: &[&str],

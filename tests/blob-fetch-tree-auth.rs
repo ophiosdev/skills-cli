@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/tests/blob-fetch-tree-auth.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-fetch-tree-auth.test
 //!
-//! TS mocks `fetch` with queued responses and `execFile` for `gh api`, and
+//! upstream mocks `fetch` with queued responses and `execFile` for `gh api`, and
 //! passes token-resolver callbacks (`getToken`) plus an explicit host to
 //! `fetchRepoTree`/`fetchTreeCommit`/`tryBlobInstall`. Rust signatures have
 //! none of those parameters:
@@ -8,13 +8,13 @@
 //!   observable equivalent is which recorded requests carry
 //!   `Authorization: Bearer <token>` (and when the resolver would have run).
 //! - explicit host parameter -> `GH_HOST` env for `fetch_repo_tree`; the
-//!   `tryBlobInstall` cases assert the TS rule that tryBlobInstall stays on
+//!   `tryBlobInstall` cases assert the upstream rule that tryBlobInstall stays on
 //!   github.com (gh `--hostname github.com`) even with `GH_HOST` set.
 //! - GitHub API base -> `SKILLS_GITHUB_API_URL` localhost server; full-URL
 //!   assertions become exact path assertions on that server.
 //! - `gh api` -> fake `gh` script on PATH (unix) logging its argv.
-//! TS `null` maps to `Err` for `fetch_repo_tree` (returns `Result<RepoTree>`)
-//! and to `Ok(None)` for `fetch_tree_commit`/`try_blob_install`.
+//!   upstream `null` maps to `Err` for `fetch_repo_tree` (returns `Result<RepoTree>`)
+//!   and to `Ok(None)` for `fetch_tree_commit`/`try_blob_install`.
 
 use skills::sources::blob::{RepoTree, TreeEntry, TryBlobInstallOptions};
 use std::collections::VecDeque;
@@ -490,7 +490,7 @@ fn gh_api_fallback_returns_private_tree_without_exporting_credential() {
 #[cfg(unix)]
 #[test]
 fn gh_host_enterprise_hostname_used_for_gh_api() {
-    // TS also asserts the fetch URL is https://github.example.com/api/v3/...;
+    // upstream also asserts the fetch URL is https://github.example.com/api/v3/...;
     // with SKILLS_GITHUB_API_URL the host becomes the localhost base, so the
     // enterprise selection is asserted through the gh --hostname argument
     // and the exact request path instead.
@@ -534,7 +534,7 @@ fn gh_host_enterprise_hostname_used_for_gh_api() {
 #[cfg(unix)]
 #[test]
 fn explicit_github_com_host_keeps_token_off_gh_host() {
-    // TS passes host 'github.com' explicitly while GH_HOST points elsewhere
+    // upstream passes host 'github.com' explicitly while GH_HOST points elsewhere
     // and asserts every URL starts with https://api.github.com/. Rust has
     // no host parameter; the observable parts are: requests go to the
     // github.com API base (here the localhost SKILLS_GITHUB_API_URL stand-in,
@@ -764,7 +764,7 @@ fn no_token_resolver_rate_limit_returns_error_gracefully() {
 #[cfg(unix)]
 #[test]
 fn null_token_resolver_rate_limit_returns_error_gracefully() {
-    // TS: resolver returns null (called once). Rust has no resolver: the
+    // upstream: resolver returns null (called once). Rust has no resolver: the
     // env token is absent, and the observable fallback is one gh attempt.
     let dir = tempfile::tempdir().unwrap();
     let gh_log = fake_gh(dir.path(), None);

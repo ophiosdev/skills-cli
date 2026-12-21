@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/update-global-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/update-global-agent.test
 mod common;
 use common::*;
 use std::collections::HashMap;
@@ -19,7 +19,7 @@ fn file_url(path: &std::path::Path) -> String {
     format!("file://{}", path.display())
 }
 
-/// Minimal HTTP/1.1 server on a thread, mirroring the TS `createServer` fixture.
+/// Minimal HTTP/1.1 server on a thread, mirroring the upstream `createServer` fixture.
 struct WkServer {
     url: String,
     version: Arc<Mutex<String>>,
@@ -146,11 +146,13 @@ impl Fx {
         }
     }
 
-    fn env(&self, grok_home: &PathBuf, codex_ci: bool) -> HashMap<String, String> {
-        let mut env = env_of(&[
-            ("HOME", self.home.to_str().unwrap()),
-            ("GROK_HOME", grok_home.to_str().unwrap()),
-        ]);
+    fn env(&self, _grok_home: &std::path::Path, codex_ci: bool) -> HashMap<String, String> {
+        // upstream harness: `vi.stubEnv('GROK_HOME', external)` in the test process is
+        // dropped by the subprocess env allowlist and then forced to
+        // `home/.grok` by createTestHomeEnvironment, so the CLI never sees the
+        // external home. Passing it through here made update treat the sentinel
+        // dir as an installed Grok copy. Keep the upstream semantics: HOME only.
+        let mut env = env_of(&[("HOME", self.home.to_str().unwrap())]);
         if codex_ci {
             env.insert("CODEX_CI".into(), "1".into());
         }

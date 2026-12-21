@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/github-repo-info.test.ts
+//! Ported from referenences/vendor/skills/tests/github-repo-info.test
 use skills::sources::blob::{reset_repo_tree_auth_state, GitHubRepoInfo};
 use skills::sources::parser::{fetch_github_repo_info, is_repo_private};
 use std::collections::VecDeque;
@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-// TS mocks global `fetch` and `execFile` (gh). Rust seams used here instead:
+// upstream mocks global `fetch` and `execFile` (gh). Rust seams used here instead:
 // a scripted TcpListener behind SKILLS_GITHUB_API_URL for fetch, and a fake
 // `gh` executable on PATH (logging argv) for the execFile fallback. In-process
 // env mutation is serialized with ENV_LOCK because tests run in parallel
-// threads sharing one process environment. `fresh=true` is passed where TS
+// threads sharing one process environment. `fresh=true` is passed where upstream
 // relied on the settled-promise memo evicting between calls (same slugs are
 // reused across cases with different scripted outcomes).
 
@@ -158,12 +158,12 @@ fn path_with(bin_dir: &Path) -> String {
 }
 
 fn no_gh_path(dir: &Path) -> String {
-    // Empty dir: spawning `gh` fails with ENOENT, mirroring TS's ENOENT mock.
+    // Empty dir: spawning `gh` fails with ENOENT, mirroring upstream's ENOENT mock.
     std::fs::create_dir_all(dir).expect("mkdir empty bin");
     dir.to_string_lossy().into_owned()
 }
 
-// TS: "returns the canonical name GitHub reports, without credentials"
+// upstream: "returns the canonical name GitHub reports, without credentials"
 #[test]
 fn returns_canonical_name_without_credentials() {
     let (_lock, env) =
@@ -213,7 +213,7 @@ fn returns_canonical_name_without_credentials() {
     );
 }
 
-// TS: "ignores a malformed full_name"
+// upstream: "ignores a malformed full_name"
 #[test]
 fn ignores_a_malformed_full_name() {
     let (_lock, env) =
@@ -243,7 +243,7 @@ fn ignores_a_malformed_full_name() {
     );
 }
 
-// TS: "retries with GITHUB_TOKEN when the anonymous request is rate-limited"
+// upstream: "retries with GITHUB_TOKEN when the anonymous request is rate-limited"
 #[test]
 fn retries_with_github_token_when_anonymous_request_is_rate_limited() {
     let (_lock, env) =
@@ -280,7 +280,7 @@ fn retries_with_github_token_when_anonymous_request_is_rate_limited() {
     assert_eq!(gh_log(&log), "", "token retry must not fall through to gh");
 }
 
-// TS: "falls back to `gh api` when rate-limited and no token is set"
+// upstream: "falls back to `gh api` when rate-limited and no token is set"
 #[test]
 fn falls_back_to_gh_api_when_rate_limited_and_no_token_is_set() {
     let (_lock, env) =
@@ -308,7 +308,7 @@ fn falls_back_to_gh_api_when_rate_limited_and_no_token_is_set() {
     );
 }
 
-// TS: "reports a private repo that only an authenticated request can see"
+// upstream: "reports a private repo that only an authenticated request can see"
 #[test]
 fn reports_a_private_repo_that_only_an_authenticated_request_can_see() {
     let (_lock, env) =
@@ -342,7 +342,7 @@ fn reports_a_private_repo_that_only_an_authenticated_request_can_see() {
     );
 }
 
-// TS: "returns null when the repo is not visible with any credentials"
+// upstream: "returns null when the repo is not visible with any credentials"
 #[test]
 fn returns_none_when_the_repo_is_not_visible_with_any_credentials() {
     let (_lock, env) =
@@ -375,7 +375,7 @@ fn returns_none_when_the_repo_is_not_visible_with_any_credentials() {
     );
 }
 
-// TS: it.each "reports unknown privacy when GitHub gives %s" —
+// upstream: it.each "reports unknown privacy when GitHub gives %s" —
 // rate-limited with no fallback / a server error / a network error.
 // fetchGitHubRepoInfo resolves {private: null, fullName: null};
 // isRepoPrivate resolves null. gh is ENOENT (empty PATH).
@@ -446,7 +446,7 @@ fn assert_unknown_privacy(label: &str, kind: UnknownServer) {
     let _ = &server;
 }
 
-// TS: "rejects an invalid owner/repo without any request"
+// upstream: "rejects an invalid owner/repo without any request"
 #[test]
 fn rejects_an_invalid_owner_without_any_request() {
     let (_lock, env) =

@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/root-level-disk-install.test.ts
+//! Ported from referenences/vendor/skills/tests/root-level-disk-install.test
 mod common;
 use common::*;
 use std::fs;
@@ -33,7 +33,7 @@ fn installs_full_root_skill_directory_with_supporting_files() {
     git(&fixture, &["add", "."]);
     git(&fixture, &["commit", "-q", "-m", "v1"]);
     fs::create_dir_all(&project).unwrap();
-    // TS mocks cloneRepo to return the fixture; the CLI equivalent clones the
+    // upstream mocks cloneRepo to return the fixture; the CLI equivalent clones the
     // local git repo through a file:// URL (tempDir === skill.path path).
     let source = format!("file://{}", fixture.display());
     let result = run_cli(

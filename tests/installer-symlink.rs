@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/installer-symlink.test.ts
+//! Ported from referenences/vendor/skills/tests/installer-symlink.test
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, install_well_known_skill_for_agent,
     paths_overlap, should_skip_project_agent_dir, InstallOptions,
@@ -53,7 +53,7 @@ fn blob(name: &str) -> BlobSkill {
     }
 }
 
-/// TS `vi.stubEnv('ASTRBOT_ROOT', ...)`; serialised so parallel tests in this
+/// upstream `vi.stubEnv('ASTRBOT_ROOT', ...)`; serialised so parallel tests in this
 /// binary cannot observe (or leak) another test's stub.
 static ASTRBOT_ENV_LOCK: Mutex<()> = Mutex::new(());
 

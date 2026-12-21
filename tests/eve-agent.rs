@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/eve-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/eve-agent.test
 use skills::agents::definitions::{
     detect_installed_agents, get_eve_subagent_skills_dir, get_eve_subagents,
 };
@@ -28,9 +28,15 @@ fn add_subagent(project: &Path, name: &str) {
 fn make_source_skill(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name);
     std::fs::create_dir_all(&path).unwrap();
+    // upstream generic helper writes `${name} skill`, but its disk-skill case
+    // inlines a fixture with `description: Test skill`.
+    let description = match name {
+        "test-skill" => "Test skill".to_string(),
+        _ => format!("{name} skill"),
+    };
     std::fs::write(
         path.join("SKILL.md"),
-        format!("---\nname: {name}\ndescription: {name} skill\n---\n# {name}\n"),
+        format!("---\nname: {name}\ndescription: {description}\n---\n# {name}\n"),
     )
     .unwrap();
     path
@@ -62,7 +68,7 @@ fn installs_disk_skill_to_agent_skills_without_losing_frontmatter() {
     };
     let installed = install_skill_for_agent(&skill, AgentType::Eve, &options).unwrap();
     assert_eq!(installed, project.path().join("agent/skills/test-skill"));
-    // TS: result.canonicalPath == join(projectDir, 'agent/skills/test-skill')
+    // upstream: result.canonicalPath == join(projectDir, 'agent/skills/test-skill')
     let canonical = get_canonical_path("test-skill", &options);
     assert_eq!(canonical, installed);
     assert_eq!(canonical, project.path().join("agent/skills/test-skill"));

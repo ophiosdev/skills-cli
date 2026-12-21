@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/sources/parser.test.ts
+//! Ported from referenences/vendor/skills/src/sources/parser.test
 use skills::sources::blob::{reset_repo_tree_auth_state, GitHubRepoInfo};
 use skills::sources::parser::{
     fetch_github_repo_info, is_repo_private, lookup_github_repo, parse_source,

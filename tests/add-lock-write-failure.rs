@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/add-lock-write-failure.test.ts
+//! Ported from referenences/vendor/skills/tests/add-lock-write-failure.test
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};

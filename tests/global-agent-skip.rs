@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/global-agent-skip.test.ts
+//! Ported from referenences/vendor/skills/tests/global-agent-skip.test
 mod common;
 use skills::agents::definitions::get_agent;
 use skills::commands::add::targets::skip_agents_without_global_dir;
@@ -69,10 +69,10 @@ fn leaves_project_installs_alone() {
     );
 }
 
-// TS also asserts the mocked log.info was called exactly once with
+// upstream also asserts the mocked log.info was called exactly once with
 // 'Skipping Eve: no global skills directory'. The Rust stub has no
 // log-capture seam, so that notice is asserted via CLI output instead
-// (PromptScript case below); TS has no Eve CLI case.
+// (PromptScript case below); upstream has no Eve CLI case.
 #[test]
 fn skips_automatic_unsupported_agent_in_mixed_selection() {
     assert_eq!(

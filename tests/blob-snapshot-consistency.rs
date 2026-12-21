@@ -1,17 +1,17 @@
-//! Ported from referenences/vendor/skills/tests/blob-snapshot-consistency.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-snapshot-consistency.test
 //!
-//! TS mocks `fetch` by URL prefix (GitHub trees, raw SKILL.md, skills.sh
-//! download by slug), `cloneRepo` (fixture dirs), prompts, telemetry,
-//! audit and agent detection; the installer/locks/discovery/blob/update
+//! upstream mocks `fetch` by URL prefix (GitHub trees, raw SKILL.md, skills.sh
+//! download by slug), `cloneRepo` (fixture dirs), prompts, audit and
+//! agent detection; the installer/locks/discovery/blob/update
 //! code stays real. Rust equivalent: one localhost server routes by path
 //! and serves the same canned payloads (blob SHAs come from
-//! `git hash-object`, like TS), the CLI runs as a subprocess with
+//! `git hash-object`, like upstream), the CLI runs as a subprocess with
 //! `SKILLS_GITHUB_API_URL`/`SKILLS_DOWNLOAD_URL`/`SKILLS_RAW_URL` pointing
-//! at it, `cloneRepo` is a fake `git` whose `clone` copies the TS fixture,
+//! at it, `cloneRepo` is a fake `git` whose `clone` copies the upstream fixture,
 //! and fake `gh` fails on PATH. Direct `try_blob_install` cases use the
-//! current stub signature (`subpath`/`skill_filter` only): the TS
+//! current stub signature (`subpath`/`skill_filter` only): the upstream
 //! `selectSkills`/`exclude` selection happens in the CLI cases, exactly
-//! where TS also exercises it through `runAdd`.
+//! where upstream also exercises it through `runAdd`.
 
 mod common;
 use common::*;
@@ -244,7 +244,7 @@ fn pair_files(files: &[(String, String)]) -> Vec<SkillSnapshotFile> {
         .collect()
 }
 
-/// Direct-case server (TS `mockSnapshot`): trees by body, raw SKILL.md for
+/// Direct-case server (upstream `mockSnapshot`): trees by body, raw SKILL.md for
 /// any `.../<path>` suffix in `raw`, downloads keyed by slug.
 fn snapshot_server(
     tree_body: serde_json::Value,
@@ -418,7 +418,7 @@ fn root_skill_validates_only_the_installed_skill_md() {
                 "{\"version\":\"old\"}".to_string(),
             ),
             (
-                "removed-source.ts".to_string(),
+                "removed-source.txt".to_string(),
                 "unrelated old source".to_string(),
             ),
         ],
@@ -575,7 +575,7 @@ fn collection_reference(slug: &str) -> String {
     format!("# Snapshot reference for {slug}\n")
 }
 
-/// TS `mockCollection`: trees for all five slugs, raw SKILL.md per slug
+/// upstream `mockCollection`: trees for all five slugs, raw SKILL.md per slug
 /// (with the coreapi literal-metadata variants), downloads per slug with
 /// one slug optionally unavailable (404).
 fn collection_server(
@@ -646,7 +646,7 @@ fn collection_server(
     })
 }
 
-/// TS clone fixture: alpha (with `# Clone reference`) plus the corea /
+/// upstream clone fixture: alpha (with `# Clone reference`) plus the corea /
 /// `core[api]` SKILL.md files the metadata cases add.
 fn clone_fixture(root: &Path) -> PathBuf {
     let fixture = root.join("clone");
@@ -1028,7 +1028,12 @@ fn global_add_and_update_with_a_lagging_snapshot_installs_clone_bytes() {
         root.path(),
         &server.base,
         &fixture,
-        &[("HOME", &home_str), ("USERPROFILE", &home_str)],
+        &[
+            ("HOME", &home_str),
+            ("USERPROFILE", &home_str),
+            // upstream stubs XDG_STATE_HOME='' so the global lock is ~/.agents/...
+            ("XDG_STATE_HOME", ""),
+        ],
     );
 
     let added = run_cli(

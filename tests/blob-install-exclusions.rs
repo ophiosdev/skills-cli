@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/blob-install-exclusions.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-install-exclusions.test
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, InstallOptions,
 };
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-// TS fixture: the same skill as a repo folder (clone path) and as a skills.sh
+// upstream fixture: the same skill as a repo folder (clone path) and as a skills.sh
 // snapshot (blob path). Both installers must drop the same files:
 // metadata.json anywhere, and anything under .git/, __pycache__/, __pypackages__/.
 const FILES: &[(&str, &str)] = &[
@@ -122,11 +122,11 @@ fn install_both(
         mode: Some(mode),
         ..InstallOptions::default()
     };
-    // TS: expect(clone.success).toBe(true) — Rust installer returns Result<PathBuf>.
+    // upstream: expect(clone.success).toBe(true) — Rust installer returns Result<PathBuf>.
     let clone = install_skill_for_agent(&skill, AgentType::Codex, &clone_options);
     assert!(clone.is_ok(), "clone install failed: {:?}", clone.err());
 
-    // TS passes installName 'parity-skill'; Rust BlobSkill has no install-name
+    // upstream passes installName 'parity-skill'; Rust BlobSkill has no install-name
     // field, so the name must be recovered from the SKILL.md frontmatter (or
     // repo_path below). Frontmatter already names it `parity-skill`.
     let blob = BlobSkill {
@@ -161,7 +161,7 @@ fn install_both(
     (root, clone_files, blob_files, clone_dir, blob_dir)
 }
 
-// TS: it.each(['copy', 'symlink']) "writes the same files as a clone install"
+// upstream: it.each(['copy', 'symlink']) "writes the same files as a clone install"
 #[test]
 fn copy_install_writes_the_same_files_as_a_clone_install() {
     let (_root, clone, blob, clone_dir, blob_dir) = install_both(InstallMode::Copy);
@@ -190,7 +190,7 @@ fn symlink_install_writes_the_same_files_as_a_clone_install() {
 fn check_modes(clone_dir: &Path, blob_dir: &Path) {
     let clone_modes = list_modes(clone_dir);
     let blob_modes = list_modes(blob_dir);
-    // TS (non-win32): blobModes['scripts/run.py'] === 0o755 & ~umask, and
+    // upstream (non-win32): blobModes['scripts/run.py'] === 0o755 & ~umask, and
     // blobModes deep-equal cloneModes.
     assert_eq!(
         blob_modes.get(EXECUTABLE).copied(),
@@ -205,5 +205,5 @@ fn check_modes(clone_dir: &Path, blob_dir: &Path) {
 
 #[cfg(not(unix))]
 fn check_modes(_clone_dir: &Path, _blob_dir: &Path) {
-    // TS skips mode checks on win32 (no POSIX executable bit).
+    // upstream skips mode checks on win32 (no POSIX executable bit).
 }

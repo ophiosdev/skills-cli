@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/grok-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/grok-agent.test
 use skills::agents::definitions::get_agent;
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};

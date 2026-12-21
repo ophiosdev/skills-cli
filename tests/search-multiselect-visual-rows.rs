@@ -1,17 +1,16 @@
-//! Ported from referenences/vendor/skills/tests/search-multiselect-visual-rows.test.ts
+//! Ported from referenences/vendor/skills/tests/search-multiselect-visual-rows.test
 //!
 //! The pure width/row helpers port 1:1. Group-heading and collapse
 //! cases adapt to the Rust stub shapes (`SearchItem { value, label,
 //! detail }`, `SearchEntry { item, left, right }`): there is no
 //! `group` field, no discriminated entry type and no collapsed set,
 //! so group headings cannot be entries. The group name travels in
-//! `detail` (`right`), entries are always 1:1 with items, and the TS
+//! `detail` (`right`), entries are always 1:1 with items, and the upstream
 //! group-toggle selection outcomes are asserted through
 //! `toggle_all_items` over the group's member subset - the same
 //! all-or-clear semantics `toggleSearchEntry` applies to a heading.
 //! `build_search_entries` sets `left == label`, `right == detail`.
 mod common;
-use common::*;
 use skills::ui::search_multiselect::{
     approx_string_width, build_search_entries, count_visual_rows_for_lines, format_detail_lines,
     get_select_all_state, toggle_all_items, SearchItem,
@@ -60,7 +59,7 @@ fn computes_wrap_rows_for_long_ascii_lines() {
 
 #[test]
 fn strips_ansi_before_measuring_so_colors_do_not_affect_wrap() {
-    // TS: pc.bold('z' * 100) at 80 columns is 2 rows.
+    // upstream: pc.bold('z' * 100) at 80 columns is 2 rows.
     let bold = format!("\u{1b}[1m{}\u{1b}[0m", "z".repeat(100));
     assert_eq!(
         skills::ui::search_multiselect::visual_rows_for_line(&bold, 80),
@@ -112,7 +111,7 @@ fn wraps_and_truncates_long_descriptions_inside_reserved_detail_pane() {
 
 #[test]
 fn makes_group_headings_navigable_and_keeps_member_skills_together() {
-    // TS expects 5 entries: 2 group headings interleaved with their
+    // upstream expects 5 entries: 2 group headings interleaved with their
     // member items, members kept together in input order. Rust has no
     // heading entry type: entries are the 3 items themselves, in the
     // same order, with the group in `right`.
@@ -151,11 +150,11 @@ fn makes_group_headings_navigable_and_keeps_member_skills_together() {
 
 #[test]
 fn keeps_collapsed_groups_visible_while_hiding_child_skills() {
-    // TS: with 'Mattpocock Skills' collapsed there are 3 entries - the
+    // upstream: with 'Mattpocock Skills' collapsed there are 3 entries - the
     // collapsed heading, the General heading, and qa; review/design
     // are hidden. The Rust stub has no collapsed parameter or heading
     // type, so nothing can be hidden: all rows remain visible. This
-    // asserts that (documented) behaviour rather than the TS hide.
+    // asserts that (documented) behaviour rather than the upstream hide.
     let entries = build_search_entries(&mattpocock_items());
     assert_eq!(entries.len(), 3);
     assert_eq!(
@@ -169,7 +168,7 @@ fn keeps_collapsed_groups_visible_while_hiding_child_skills() {
 
 #[test]
 fn selects_every_skill_from_group_heading_then_clears_them() {
-    // TS: toggleSearchEntry on the heading selects {review, design},
+    // upstream: toggleSearchEntry on the heading selects {review, design},
     // toggling again clears to {}. Rust: toggle_all_items over the
     // heading's member subset has the identical set semantics.
     let members: Vec<SearchItem> = mattpocock_items().into_iter().take(2).collect();

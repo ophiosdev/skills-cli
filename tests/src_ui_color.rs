@@ -1,20 +1,20 @@
-//! Ported from referenences/vendor/skills/src/ui/color.test.ts
+//! Ported from referenences/vendor/skills/src/ui/color.test
 //!
-//! TS `runRaw` spawns the CLI with a pipe (never a TTY) and the raw,
+//! upstream `runRaw` spawns the CLI with a pipe (never a TTY) and the raw,
 //! unstripped stdout. `common::run_cli` strips ANSI, so this file uses
 //! its own raw `Command` helper built on `common::cli_bin()` WITHOUT
 //! `strip_ansi`, and deletes the detection env vars
 //! (`NO_COLOR`/`FORCE_COLOR`/`CI`/`TERM`) via `env_remove` to get the
-//! TS baseline before applying per-case overrides. The pure
+//! upstream baseline before applying per-case overrides. The pure
 //! `color_enabled()` cases run in-process under a static Mutex with
 //! env save/restore, since they mutate process env.
 //!
-//! Hygiene scans mirror TS: Rust sources are `.rs` files under `src/`,
-//! the TS allowed set maps `ui/color.ts`->`ui/color.rs`,
-//! `skills/sanitize.ts`->`skills/sanitize.rs`,
-//! `commands/find.ts`->`commands/find.rs`,
-//! `ui/search-multiselect.ts`->`ui/search_multiselect.rs`, and TS
-//! `utils/test-utils.ts` maps to `utils/test_utils.rs`.
+//! Hygiene scans mirror upstream: Rust sources are `.rs` files under `src/`,
+//! the upstream allowed set maps `ui/color`->`ui/color.rs`,
+//! `skills/sanitize`->`skills/sanitize.rs`,
+//! `commands/find`->`commands/find.rs`,
+//! `ui/search-multiselect`->`ui/search_multiselect.rs`, and upstream
+//! `utils/test-utils` maps to `utils/test_utils.rs`.
 mod common;
 use common::cli_bin;
 use skills::ui::color::color_enabled;
@@ -26,7 +26,7 @@ use std::sync::{Mutex, MutexGuard};
 
 const DETECTION_VARS: [&str; 4] = ["NO_COLOR", "FORCE_COLOR", "CI", "TERM"];
 
-/// Raw (never ANSI-stripped) CLI run, TS `runRaw` equivalent.
+/// Raw (never ANSI-stripped) CLI run, upstream `runRaw` equivalent.
 fn run_raw(args: &[&str], overrides: &[(&str, &str)]) -> String {
     let home = tempfile::tempdir().expect("temp home");
     let cwd = tempfile::tempdir().expect("temp cwd");
@@ -36,7 +36,6 @@ fn run_raw(args: &[&str], overrides: &[(&str, &str)]) -> String {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home.path().as_os_str())
         .env("USERPROFILE", home.path().as_os_str())
-        .env("DISABLE_TELEMETRY", "1")
         .current_dir(cwd.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -165,7 +164,7 @@ fn color_detection_uses_process_environment() {
     std::env::set_var("FORCE_COLOR", "1");
     assert!(!color_enabled(), "NO_COLOR must win over FORCE_COLOR");
 
-    // TS: `env.NO_COLOR` empty string is falsy, so FORCE_COLOR applies.
+    // upstream: `env.NO_COLOR` empty string is falsy, so FORCE_COLOR applies.
     std::env::set_var("NO_COLOR", "");
     assert!(color_enabled(), "empty NO_COLOR must not disable");
 
@@ -206,13 +205,15 @@ fn source_files() -> Vec<(String, PathBuf)> {
 
 #[test]
 fn keeps_raw_ansi_literals_out_of_the_rest_of_src() {
-    // Files allowed to contain raw escape literals (TS ALLOWED set):
+    // Files allowed to contain raw escape literals (upstream ALLOWED set):
     // - ui/color.rs: the gated palette itself
+    // - ui/prompts.rs: clack frame/spinner rendering (TTY redraw + animation)
     // - skills/sanitize.rs: regexes that strip escapes from untrusted metadata
     // - commands/find.rs, ui/search_multiselect.rs: cursor control for
     //   interactive pickers, which only run on a TTY
     let allowed: HashSet<&str> = HashSet::from([
         "ui/color.rs",
+        "ui/prompts.rs",
         "skills/sanitize.rs",
         "commands/find.rs",
         "ui/search_multiselect.rs",

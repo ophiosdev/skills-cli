@@ -1,29 +1,29 @@
-//! Ported from referenences/vendor/skills/src/api/search.test.ts
+//! Ported from referenences/vendor/skills/src/api/search.test
 //!
-//! TS exercises the JS-only `searchSkills(query, options)` API
-//! (`src/index.ts`): frozen result objects, a `limit` option sliced
+//! upstream exercises the `searchSkills(query, options)` API (library-only, no Rust equivalent):
+//! frozen result objects, a `limit` option sliced
 //! after ranking, an `AbortSignal` passed through to fetch, and
 //! console-silence assertions. None of those have a Rust seam: the
-//! Rust library is internal-only (`src/lib.rs`: "no JS API surface"),
+//! Rust library is internal-only (`src/lib.rs`: "no library API surface"),
 //! `sources::search` functions take owned values with no signal, and
 //! there is no limit parameter. The frozen-object and
 //! signal-cancellation cases are therefore documented here as
-//! dropped JS-API-only behaviour, and the limit case asserts the
-//! ranking order the JS slice would be taken over.
+//! dropped API-only behaviour, and the limit case asserts the
+//! ranking order the slice would be taken over.
 //!
-//! What does port is everything underneath: TS stubs global `fetch`;
+//! What does port is everything underneath: upstream stubs global `fetch`;
 //! Rust points `SKILLS_API_URL` (read by `get_search_api_base`) at a
 //! recording `TcpListener` server under an env lock, keyed by decoded
-//! `q` exactly like the TS stub tables. Cases drive
+//! `q` exactly like the upstream stub tables. Cases drive
 //! `sources::search::{normalize_search_owner, get_search_api_base,
 //! fetch_search_matches, search_ranked_skills}` and
 //! `commands::find::{search_skills, search_skills_api,
 //! parse_find_options}`, plus the real `find` CLI through `run_cli`
-//! for the CLI-ranking comparison TS makes via `runFind`.
+//! for the CLI-ranking comparison upstream makes via `runFind`.
 //!
-//! Mapping notes: TS `hit.installs` absence maps to Rust `installs: 0`
-//! (the stub field is a plain `u64`) and TS `id: ''` maps to
-//! `slug: ""`; the JS `url` field on API hits has no Rust field.
+//! Mapping notes: upstream `hit.installs` absence maps to Rust `installs: 0`
+//! (the stub field is a plain `u64`) and upstream `id: ''` maps to
+//! `slug: ""`; the `url` field on API hits has no Rust field.
 //! `search_ranked_skills(query)` takes no owner in the stub, so
 //! owner-filter recording is asserted through
 //! `commands::find::search_skills(query, owner)` and
@@ -77,8 +77,8 @@ impl Drop for EnvOverride {
 
 fn hit(name: &str, installs: u64) -> Value {
     json!({
-        "id": format!("vercel/next.js/{name}"),
-        "source": "vercel/next.js",
+        "id": format!("vercel/nextjs/{name}"),
+        "source": "vercel/nextjs",
         "name": name,
         "installs": installs,
     })
@@ -195,7 +195,7 @@ fn recorded_owners(requests: &Arc<Mutex<Vec<String>>>) -> Vec<Option<String>> {
         .collect()
 }
 fn reconstruction(skill: &skills::sources::search::SearchSkill) -> String {
-    // TS API: `${skill.source || slug minus last segment}@${skill.name}`.
+    // upstream API: `${skill.source || slug minus last segment}@${skill.name}`.
     if !skill.source.is_empty() {
         format!("{}@{}", skill.source, skill.name)
     } else {
@@ -210,7 +210,7 @@ fn reconstruction(skill: &skills::sources::search::SearchSkill) -> String {
 
 #[test]
 fn matches_cli_ranking_and_owner_filter_and_freezes_hits() {
-    // Frozen hits are JS-API-only (see header); ranking + owner +
+    // Frozen hits are API-only (see header); ranking + owner +
     // CLI parity are asserted here.
     let mut routes = HashMap::new();
     routes.insert(
@@ -231,20 +231,20 @@ fn matches_cli_ranking_and_owner_filter_and_freezes_hits() {
     let skills = search_skills("next bundle", Some("vercel")).expect("search");
     assert_eq!(skills.len(), 2);
     assert_eq!(skills[0].name, "exact");
-    assert_eq!(skills[0].slug, "vercel/next.js/exact");
-    assert_eq!(skills[0].source, "vercel/next.js");
+    assert_eq!(skills[0].slug, "vercel/nextjs/exact");
+    assert_eq!(skills[0].source, "vercel/nextjs");
     assert_eq!(skills[0].installs, 1);
     assert_eq!(skills[1].name, "partial");
-    assert_eq!(skills[1].slug, "vercel/next.js/partial");
-    assert_eq!(skills[1].source, "vercel/next.js");
+    assert_eq!(skills[1].slug, "vercel/nextjs/partial");
+    assert_eq!(skills[1].source, "vercel/nextjs");
     assert_eq!(skills[1].installs, 10);
     assert_eq!(
-        skills.iter().map(|s| reconstruction(s)).collect::<Vec<_>>(),
-        ["vercel/next.js@exact", "vercel/next.js@partial"]
+        skills.iter().map(reconstruction).collect::<Vec<_>>(),
+        ["vercel/nextjs@exact", "vercel/nextjs@partial"]
     );
 
     // Owner filter sent to every request: exact + both dropped-term
-    // subqueries, in TS fan-out shape (exact query first).
+    // subqueries, in upstream fan-out shape (exact query first).
     let qs = recorded_qs(&requests);
     assert_eq!(qs.len(), 3, "qs={qs:?}");
     assert_eq!(qs[0], "next bundle");
@@ -260,10 +260,10 @@ fn matches_cli_ranking_and_owner_filter_and_freezes_hits() {
         ]
     );
 
-    // CLI parity (TS runFind): printed sources in the same order.
+    // CLI parity (upstream runFind): printed sources in the same order.
     let before = recorded_targets(&requests).len();
     let project = tempfile::tempdir().unwrap();
-    let env = env_of(&[("SKILLS_API_URL", &base), ("DISABLE_TELEMETRY", "1")]);
+    let env = env_of(&[("SKILLS_API_URL", &base)]);
     let result = run_cli(
         &["find", "next", "bundle", "--owner", "vercel"],
         Some(project.path()),
@@ -278,11 +278,11 @@ fn matches_cli_ranking_and_owner_filter_and_freezes_hits() {
     );
     let exact_pos = result
         .stdout
-        .find("vercel/next.js@exact")
+        .find("vercel/nextjs@exact")
         .expect("exact printed");
     let partial_pos = result
         .stdout
-        .find("vercel/next.js@partial")
+        .find("vercel/nextjs@partial")
         .expect("partial printed");
     assert!(exact_pos < partial_pos, "stdout={}", result.stdout);
     let cli_owners = recorded_owners(&requests)[before..].to_vec();
@@ -304,13 +304,13 @@ fn returns_owner_repo_skill_source_for_reported_source() {
     let _env = EnvOverride::new(&[("SKILLS_API_URL", base.clone())]);
     let skills = fetch_search_matches("next", None).expect("fetch");
     assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].source, "vercel/next.js");
-    assert_eq!(skills[0].slug, "vercel/next.js/next-bundle-optimizer");
+    assert_eq!(skills[0].source, "vercel/nextjs");
+    assert_eq!(skills[0].slug, "vercel/nextjs/next-bundle-optimizer");
     let source = reconstruction(&skills[0]);
-    assert_eq!(source, "vercel/next.js@next-bundle-optimizer");
+    assert_eq!(source, "vercel/nextjs@next-bundle-optimizer");
     let parsed = parse_source(&source, &Default::default()).unwrap();
     assert_eq!(parsed.kind, SourceKind::Github);
-    assert_eq!(parsed.url, "https://github.com/vercel/next.js.git");
+    assert_eq!(parsed.url, "https://github.com/vercel/nextjs.git");
     assert_eq!(
         parsed.skill_filter.as_deref(),
         Some("next-bundle-optimizer")
@@ -320,7 +320,7 @@ fn returns_owner_repo_skill_source_for_reported_source() {
 #[test]
 fn returns_owner_repo_skill_source_when_source_is_missing() {
     let body = json!({"skills": [{
-        "id": "vercel/next.js/from-slug",
+        "id": "vercel/nextjs/from-slug",
         "name": "from-slug",
         "installs": 1,
     }]})
@@ -332,18 +332,18 @@ fn returns_owner_repo_skill_source_when_source_is_missing() {
     let skills = fetch_search_matches("next", None).expect("fetch");
     assert_eq!(skills.len(), 1);
     assert_eq!(skills[0].source, "");
-    assert_eq!(skills[0].slug, "vercel/next.js/from-slug");
+    assert_eq!(skills[0].slug, "vercel/nextjs/from-slug");
     let source = reconstruction(&skills[0]);
-    assert_eq!(source, "vercel/next.js@from-slug");
+    assert_eq!(source, "vercel/nextjs@from-slug");
     let parsed = parse_source(&source, &Default::default()).unwrap();
     assert_eq!(parsed.kind, SourceKind::Github);
-    assert_eq!(parsed.url, "https://github.com/vercel/next.js.git");
+    assert_eq!(parsed.url, "https://github.com/vercel/nextjs.git");
     assert_eq!(parsed.skill_filter.as_deref(), Some("from-slug"));
 }
 
 #[test]
 fn applies_default_and_explicit_limits_after_ranking() {
-    // TS slices the ranked list at the API layer (default 10, explicit
+    // upstream slices the ranked list at the API layer (default 10, explicit
     // limit 2). There is no limit parameter in the Rust stub, so what
     // is asserted is the ranked order those slices are taken over:
     // API relevance order, preserved verbatim for all 12 hits.
@@ -369,12 +369,12 @@ fn applies_default_and_explicit_limits_after_ranking() {
 
 #[test]
 fn omits_installs_and_url_when_skills_sh_does_not_report_them() {
-    // TS API hit is exactly {name, source, match}: installs and url
+    // upstream API hit is exactly {name, source, match}: installs and url
     // keys absent. Rust SearchSkill has no url field and installs is
     // a plain u64, so missing installs surfaces as 0 and an empty id
     // as an empty slug (see header).
     let body =
-        json!({"skills": [{"id": "", "source": "vercel/next.js", "name": "bare"}]}).to_string();
+        json!({"skills": [{"id": "", "source": "vercel/nextjs", "name": "bare"}]}).to_string();
     let mut routes = HashMap::new();
     routes.insert("bare".to_string(), (200, body));
     let (base, _requests) = spawn_search_server(routes, Arc::new(AtomicBool::new(false)));
@@ -382,15 +382,15 @@ fn omits_installs_and_url_when_skills_sh_does_not_report_them() {
     let skills = fetch_search_matches("bare", None).expect("fetch");
     assert_eq!(skills.len(), 1);
     assert_eq!(skills[0].name, "bare");
-    assert_eq!(skills[0].source, "vercel/next.js");
+    assert_eq!(skills[0].source, "vercel/nextjs");
     assert_eq!(skills[0].slug, "");
     assert_eq!(skills[0].installs, 0);
-    assert_eq!(reconstruction(&skills[0]), "vercel/next.js@bare");
+    assert_eq!(reconstruction(&skills[0]), "vercel/nextjs@bare");
 }
 
 #[test]
 fn rejects_invalid_search_inputs_without_fetching() {
-    // TS API throws SKILLS_INVALID_OPTION_VALUE for blank query,
+    // upstream API throws SKILLS_INVALID_OPTION_VALUE for blank query,
     // slash-bearing owner and limit 0, before any fetch. The Rust
     // seams for the same validations are normalize_search_owner
     // (owner) and parse_find_options (CLI --owner), asserted here

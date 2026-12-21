@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/src/sources/blob.test.ts
+//! Ported from referenences/vendor/skills/src/sources/blob.test
 //!
-//! TS stubs `fetch` and asserts on the mock's recorded calls. Rust has no
+//! upstream stubs `fetch` and asserts on the mock's recorded calls. Rust has no
 //! fetch injection in `fetch_gitea_repo_tree(origin, owner_repo, ref)`, so
 //! each case runs against a localhost `TcpListener` server (the `origin`
 //! argument points at it) and assertions read the recorded request paths and
-//! headers. TS returns `null` on failure; the Rust signature returns
+//! headers. upstream returns `null` on failure; the Rust signature returns
 //! `Result<RepoTree>`, so `null` maps to `Err` (paired with exact request
-//! assertions in every case). The TS token-resolver callback
+//! assertions in every case). The upstream token-resolver callback
 //! (`() => 'test-token'`) has no Rust parameter: the credential is passed via
 //! the `GITEA_TOKEN` env var, which `get_gitea_token()` reads.
 
@@ -247,7 +247,7 @@ fn sends_gitea_token_credentials_and_uses_the_requested_ref_only() {
         recorded[0].path,
         "/api/v1/repos/acme/skills/git/trees/release-1?recursive=true"
     );
-    // Basic base64("test-token:") -- the TS token resolver callback is
+    // Basic base64("test-token:") -- the upstream token resolver callback is
     // represented by the GITEA_TOKEN env var (no callback parameter exists).
     assert_eq!(
         recorded[0].authorization.as_deref(),

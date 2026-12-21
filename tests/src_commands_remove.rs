@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/src/commands/remove.test.ts
+//! Ported from referenences/vendor/skills/src/commands/remove.test
 //!
-//! Faithful CLI port: one test per TS `it(...)` (59 cases), asserting the
+//! Faithful CLI port: one test per upstream `it(...)` (59 cases), asserting the
 //! same stdout/stderr substrings, exact exit codes, on-disk and symlink
-//! state, and lock-file contents the TS cases assert (strengthened with
-//! exact success phrases / lock keys where the TS impl makes them
+//! state, and lock-file contents the upstream cases assert (strengthened with
+//! exact success phrases / lock keys where the upstream impl makes them
 //! deterministic).
-//! Deviations from TS mechanics (not outcomes):
-//! - TS `createSymlink` uses relative targets; here absolute targets are
+//! Deviations from upstream mechanics (not outcomes):
+//! - upstream `createSymlink` uses relative targets; here absolute targets are
 //!   used. No assertion inspects the link target text.
 //! - `symlinkSync(..., 'junction')` type is a Windows no-op hint; on Unix
 //!   it is a plain symlink. Symlink-dependent cases are `#[cfg(unix)]`.
@@ -16,7 +16,7 @@ use common::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// TS `createTestSkill(name, description, targetSkillsDir)`: creates
+/// upstream `createTestSkill(name, description, targetSkillsDir)`: creates
 /// `<targetSkillsDir>/<name>/SKILL.md`, returns the skill dir.
 fn create_skill(skills_dir: &Path, name: &str, description: &str) -> PathBuf {
     let dir = skills_dir.join(name);
@@ -57,7 +57,7 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// TS `writeProjectLock(names)`: example/<name> github entries, hash somehash.
+/// upstream `writeProjectLock(names)`: example/<name> github entries, hash somehash.
 fn write_project_lock(project: &Path, names: &[&str]) {
     let mut skills = serde_json::Map::new();
     for name in names {
@@ -101,7 +101,7 @@ fn home_env(home: &Path) -> std::collections::HashMap<String, String> {
     ])
 }
 
-/// Global (v3) lock entry as written by the TS global-scope cases.
+/// Global (v3) lock entry as written by the upstream global-scope cases.
 fn write_global_lock(home: &Path, skills: Value) -> PathBuf {
     let lock_path = home.join(".local/state/skills/.skill-lock.json");
     write_file(
@@ -132,7 +132,7 @@ fn project() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-/// TS `beforeEach` of `describe('with skills installed')`.
+/// upstream `beforeEach` of `describe('with skills installed')`.
 #[cfg(unix)]
 fn with_installed_skills() -> tempfile::TempDir {
     let d = project();
@@ -163,7 +163,7 @@ fn with_installed_skills() -> tempfile::TempDir {
     d
 }
 
-/// TS `beforeEach` of `describe('agent filtering')`.
+/// upstream `beforeEach` of `describe('agent filtering')`.
 fn with_agent_filtering_fixture() -> tempfile::TempDir {
     let d = project();
     create_skill(
@@ -1582,7 +1582,7 @@ fn should_handle_directory_without_skill_md_file() {
         result.stdout
     );
 
-    // TS asserts the invalid directory still exists after removing valid-skill.
+    // upstream asserts the invalid directory still exists after removing valid-skill.
     assert!(invalid_skill_dir.exists());
     assert!(gone(&skills_dir(p).join("valid-skill")));
 }
@@ -1728,7 +1728,7 @@ fn should_handle_multiple_values_for_agent() {
 // remove -a with a subset of agents
 // ---------------------------------------------------------------------------
 
-/// TS `beforeEach`: `fakeHome` with `.claude` and `.codex` marker dirs.
+/// upstream `beforeEach`: `fakeHome` with `.claude` and `.codex` marker dirs.
 fn subset_home(root: &Path) -> PathBuf {
     let home = root.join("home");
     std::fs::create_dir_all(home.join(".claude")).unwrap();
@@ -1977,7 +1977,7 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
 
 const MIRRORED_SKILL: &str = "mirrored-skill";
 
-/// TS `beforeEach` of the mirrored-agent-dir describe block.
+/// upstream `beforeEach` of the mirrored-agent-dir describe block.
 #[cfg(unix)]
 fn mirrored_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = project();
@@ -2022,7 +2022,7 @@ fn mirrored_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (d, fake_home, lock_path)
 }
 
-/// Replace the canonical dir with a symlink to a dotfiles copy (TS cases 2-3).
+/// Replace the canonical dir with a symlink to a dotfiles copy (upstream cases 2-3).
 #[cfg(unix)]
 fn symlink_canonical_to_dotfiles(fake_home: &Path, test_root: &Path) -> PathBuf {
     let canonical = fake_home.join(".agents/skills").join(MIRRORED_SKILL);

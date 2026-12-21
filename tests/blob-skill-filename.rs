@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/blob-skill-filename.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-skill-filename.test
 use skills::sources::blob::{
     find_skill_md_paths, get_skill_folder_hash_from_tree, RepoTree, TreeEntry,
 };
@@ -19,7 +19,7 @@ fn make_tree(paths: &[&str]) -> RepoTree {
     }
 }
 
-// TS: it.each(NOT-SKILL.md, docs/my-skill.md, skills/demo/old-SKILL.md)
+// upstream: it.each(NOT-SKILL.md, docs/my-skill.md, skills/demo/old-SKILL.md)
 // "does not discover %s as a skill through the recursive fallback"
 #[test]
 fn does_not_discover_lookalike_filenames_through_the_recursive_fallback() {
@@ -36,10 +36,10 @@ fn does_not_discover_lookalike_filenames_through_the_recursive_fallback() {
     }
 }
 
-// TS: "keeps genuine case-insensitive entrypoints without including lookalikes"
+// upstream: "keeps genuine case-insensitive entrypoints without including lookalikes"
 // Note: docs/example/SkIlL.mD is a genuine entrypoint by casing, but the
 // priority-prefix walk only keeps depth-1/depth-2 paths there plus roots and
-// skills/demo/skill.md; the TS expectation is exactly these two.
+// skills/demo/skill.md; the upstream expectation is exactly these two.
 #[test]
 fn keeps_genuine_case_insensitive_entrypoints_without_including_lookalikes() {
     let tree = make_tree(&[
@@ -56,7 +56,7 @@ fn keeps_genuine_case_insensitive_entrypoints_without_including_lookalikes() {
     );
 }
 
-// TS: "filters lookalikes inside an explicitly requested subtree"
+// upstream: "filters lookalikes inside an explicitly requested subtree"
 #[test]
 fn filters_lookalikes_inside_an_explicitly_requested_subtree() {
     let tree = make_tree(&["docs/demo/old-SKILL.md", "docs/demo/nested/SKILL.md"]);
@@ -67,7 +67,7 @@ fn filters_lookalikes_inside_an_explicitly_requested_subtree() {
     );
 }
 
-// TS: getSkillFolderHashFromTree "resolves folder hash when filename or
+// upstream: getSkillFolderHashFromTree "resolves folder hash when filename or
 // directory casing differs uniquely" (all four lookups).
 #[test]
 fn resolves_folder_hash_when_filename_or_directory_casing_differs_uniquely() {
@@ -108,7 +108,7 @@ fn resolves_folder_hash_when_filename_or_directory_casing_differs_uniquely() {
     );
 }
 
-// TS: getSkillFolderHashFromTree "returns null when multiple folders differ
+// upstream: getSkillFolderHashFromTree "returns null when multiple folders differ
 // only by casing and none matches exactly" (ambiguous -> null; exact -> sha).
 #[test]
 fn returns_none_when_multiple_folders_differ_only_by_casing_and_none_matches_exactly() {

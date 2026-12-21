@@ -1,16 +1,16 @@
-//! Ported from referenences/vendor/skills/tests/blob-fallback-output.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-fallback-output.test
 //!
-//! TS mocks `tryBlobInstall` (null, or a canned glob result, or a stub that
+//! upstream mocks `tryBlobInstall` (null, or a canned glob result, or a stub that
 //! reports `onFallback` reasons), `cloneRepo` (returns a fixture dir), and
 //! the clack spinner/log. Rust runs the real CLI subprocess, so the seams
 //! are: a localhost server behind `SKILLS_GITHUB_API_URL` /
-//! `SKILLS_DOWNLOAD_URL` / `SKILLS_RAW_URL` serving the TS canned tree/raw/
+//! `SKILLS_DOWNLOAD_URL` / `SKILLS_RAW_URL` serving the upstream canned tree/raw/
 //! download payloads (rate-limit 403 with `x-ratelimit-remaining: 0`, or
 //! 404 tree-unavailable), a fake `gh` failing on PATH, and a fake `git`
-//! whose `clone` copies the TS fixture (`skill/SKILL.md` = fallback-skill)
+//! whose `clone` copies the upstream fixture (`skill/SKILL.md` = fallback-skill)
 //! into the clone destination and delegates everything else to real git.
 //! Spinner assertions map to CLI stdout/stderr literals from
-//! `commands/add/pipeline.ts` (`Cloning repository…`,
+//! `commands/add/pipeline` (`Cloning repository…`,
 //! `Repository cloned`, `GitHub API rate limit reached, falling back to
 //! git clone (slower)`, the `GITHUB_TOKEN` tip); `cloneRepo` assertions map
 //! to the fake-git log.

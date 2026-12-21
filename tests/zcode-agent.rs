@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/zcode-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/zcode-agent.test
 use skills::agents::definitions::is_zcode_installed;
 
 #[test]
@@ -23,7 +23,7 @@ fn detects_zcode_from_home_directory() {
 
 #[test]
 fn detects_zcode_from_macos_app_bundle() {
-    // TS arrangement: bundle path `/Applications/ZCode.app` is the only
+    // upstream arrangement: bundle path `/Applications/ZCode.app` is the only
     // signal. The Rust stub has no pathExists predicate, so the bundle is
     // created for real under the temp home (Applications/ZCode.app) with
     // no .zcode marker present.

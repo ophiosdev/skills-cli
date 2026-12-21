@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/skill-path.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/skill-path.test - step 1: tests only, lib is todo!() stubs.
 fn calculate_relative_path(temp_dir: Option<&str>, skill_path: &str, sep: &str) -> Option<String> {
     let base = temp_dir?;
     if skill_path == base {
@@ -70,10 +70,10 @@ fn onmax_nuxt_skill_has_repo_relative_path() {
     assert_eq!(
         calculate_relative_path(
             Some("/tmp/clone-xyz"),
-            "/tmp/clone-xyz/skills/ts-library",
+            "/tmp/clone-xyz/skills/tslibrary",
             "/"
         ),
-        Some("skills/ts-library/SKILL.md".into())
+        Some("skills/tslibrary/SKILL.md".into())
     );
 }
 #[test]
@@ -164,8 +164,8 @@ fn unix_path_cases() {
         ("/tmp/abc123", "/tmp/other/my-skill", None),
         (
             "/tmp/clone-xyz",
-            "/tmp/clone-xyz/skills/ts-library",
-            Some("skills/ts-library/SKILL.md"),
+            "/tmp/clone-xyz/skills/tslibrary",
+            Some("skills/tslibrary/SKILL.md"),
         ),
     ] {
         assert_eq!(

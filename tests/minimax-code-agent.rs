@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/minimax-code-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/minimax-code-agent.test
 use skills::agents::definitions::{get_agent, is_minimax_code_installed};
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
@@ -26,7 +26,7 @@ fn detects_minimax_code_from_home_directory() {
 
 #[test]
 fn detects_minimax_code_from_macos_app_bundle() {
-    // TS arrangement: bundle path `/Applications/MiniMax Code.app` is the
+    // upstream arrangement: bundle path `/Applications/MiniMax Code.app` is the
     // only signal. The Rust stub has no pathExists predicate, so the bundle
     // is created for real under the temp home (Applications/MiniMax Code.app)
     // with no .minimax marker present.

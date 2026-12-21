@@ -1,29 +1,28 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-integrity.test.ts
+//! Ported from referenences/vendor/skills/tests/wellknown-integrity.test
 //!
-//! TS stubs global `fetch` and asserts the integrity error is never
+//! upstream stubs global `fetch` and asserts the integrity error is never
 //! downgraded to the unverified v1 index. Rust has no fetch seam, so each
 //! case serves the v2 index, legacy index and artifact from a recording
 //! `TcpListener` server (origin is `http://127.0.0.1:<port>` in place of
-//! TS `https://skills.example.com`); the http scheme is allowed for
-//! artifacts because the index itself is fetched over http (TS rule).
+//! upstream `https://skills.example.com`); the http scheme is allowed for
+//! artifacts because the index itself is fetched over http (upstream rule).
 //! The digest-mismatch retry is asserted on the recorded
 //! `Accept-Encoding` header of the second artifact request.
 //!
 //! Seam adaptations:
-//! - `fetch_all_skills` returns `RemoteSkill` (no files map), so TS
+//! - `fetch_all_skills` returns `RemoteSkill` (no files map), so upstream
 //!   `skills[0].sourceUrl` asserts map to `source_url`, and content is
 //!   asserted via `content`.
-//! - TS `fetchSkill(origin)` (single skill by URL) maps to
+//! - upstream `fetchSkill(origin)` (single skill by URL) maps to
 //!   `fetch_skill(base, &NormalizedWellKnownEntry)` with the entry's
 //!   `source_url` already resolved to the artifact URL.
-//! - TS `fetchSources` maps to `commands::add::pipeline::fetch_sources`
+//! - upstream `fetchSources` maps to `commands::add::pipeline::fetch_sources`
 //!   with a `ParsedSource { kind: WellKnown }`; the integrity error is
 //!   asserted on `FetchedSource.error` (String) with `resolved == None`.
 //! - Zip fixture bytes are python3-generated stored-zip literals
 //!   (create_system=3, mode 0o100644, fixed date); sha256 digests are
 //!   python3 `hashlib.sha256` literals for those exact bytes.
 mod common;
-use common::*;
 use serde_json::{json, Value};
 use skills::commands::add::pipeline::{fetch_sources, SourceRequest};
 use skills::sources::wellknown::{WellKnownProvider, WELL_KNOWN_PROVIDER};
@@ -63,9 +62,6 @@ const ZIP_EXAMPLE_STALE: &[u8] = &[
     0, 0, 0, 164, 129, 0, 0, 0, 0, 83, 75, 73, 76, 76, 46, 109, 100, 80, 75, 5, 6, 0, 0, 0, 0, 1,
     0, 1, 0, 54, 0, 0, 0, 105, 0, 0, 0, 0, 0,
 ];
-const ZIP_EXAMPLE_STALE_DIGEST: &str =
-    "sha256:299ed6252ab4e0448ec674077187ac7b81516a07d95ef39801343e350fddd729";
-
 fn zero_digest() -> String {
     format!("sha256:{}", "0".repeat(64))
 }
@@ -240,7 +236,7 @@ fn legacy_index() -> Value {
     json!({"skills": [{"name": "example", "description": "Example", "files": ["SKILL.md"]}]})
 }
 
-/// TS `serveIndexes({type, valid, v2})`: agent-skills index (v2 or 404),
+/// upstream `serveIndexes({type, valid, v2})`: agent-skills index (v2 or 404),
 /// legacy index, artifact bytes, legacy SKILL.md.
 fn serve_indexes<F>(
     artifact: F,

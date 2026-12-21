@@ -1,11 +1,11 @@
-//! Ported from referenences/vendor/skills/tests/git-transport-allowlist.test.ts
+//! Ported from referenences/vendor/skills/tests/git-transport-allowlist.test
 //!
-//! Env mutation is serialized on `ENV_LOCK` and restored on drop (TS saves
+//! Env mutation is serialized on `ENV_LOCK` and restored on drop (upstream saves
 //! and restores `GIT_ALLOW_PROTOCOL`, `GIT_CONFIG_GLOBAL`,
 //! `GIT_CONFIG_NOSYSTEM`; the fixture also clears caller git-config env so
 //! ambient values cannot leak an opt-in into the clone).
 //!
-//! TS observes the submodule warning by spying on `console.warn`. There is
+//! upstream observes the submodule warning by spying on `console.warn`. There is
 //! no console seam for an in-process Rust call, so the warning literal is
 //! asserted through the CLI (`skills add` stderr+stdout) against the same
 //! parent fixture; the in-process clone asserts the same outcomes the spy
@@ -255,7 +255,7 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
     assert!(!clone_dir.join("vendor").join("secret.txt").exists());
     cleanup_temp_dir(&clone_dir).expect("cleanup clone dir");
 
-    // TS spies on console.warn here; the CLI run against the same fixture
+    // upstream spies on console.warn here; the CLI run against the same fixture
     // surfaces the warning on stderr instead.
     let project = root_path.join("project");
     std::fs::create_dir_all(&project).expect("mkdir project");

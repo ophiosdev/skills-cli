@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/src/sources/github-host.test.ts
+//! Ported from referenences/vendor/skills/src/sources/github-host.test
 //!
-//! TS stubs `GH_HOST` per case (`vi.stubEnv`) and restores with
+//! upstream stubs `GH_HOST` per case (`vi.stubEnv`) and restores with
 //! `vi.unstubAllEnvs()` in `afterEach`. Rust tests share one process
 //! environment across parallel test threads, so every case here holds
 //! `ENV_LOCK` for its whole body and restores the saved `GH_HOST` on drop.

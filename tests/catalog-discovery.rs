@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/catalog-discovery.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/catalog-discovery.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::discover_skills;
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use std::fs;
@@ -63,7 +63,7 @@ fn treats_skills_search_path_as_container() {
         } else {
             None
         };
-        let mut ns = discover_skills(&path, sub, &Default::default())
+        let mut ns = discover_skills(path, sub, &Default::default())
             .unwrap()
             .iter()
             .map(|s| s.name.clone())

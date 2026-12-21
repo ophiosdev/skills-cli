@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/plugin-grouping.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/plugin-grouping.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::plugin_manifest::get_plugin_groupings;
 use std::fs;
 #[test]
@@ -39,11 +39,23 @@ fn sanitizes_manifest_names_and_long_unterminated_escapes() {
     for p in ["skills/x", "skills/y", "skills/z"] {
         fs::create_dir_all(d.path().join(p)).unwrap();
     }
-    let manifest = format!(
-        r#"{{"plugins":[{{"name":"evil\u001b[2Jplugin","source":"./","skills":["./skills/x"]}},{{"name":"\u001b[2J   ","source":"./","skills":["./skills/y"]}},{{"name":"long-{}-plugin","source":"./","skills":["./skills/z"]}},{{"name":"{}unused","source":"./","skills":[]}}]}}"#,
-        "\u{1b}]\u{1b}P\u{1b}^\u{1b}_".repeat(12_500),
-        "\u{1b}]".repeat(25_000)
-    );
+    let manifest = serde_json::to_string(&serde_json::json!({
+        "plugins": [
+            { "name": "evil\u{1b}[2Jplugin", "source": "./", "skills": ["./skills/x"] },
+            { "name": "\u{1b}[2J   ", "source": "./", "skills": ["./skills/y"] },
+            {
+                "name": format!("long-{}-plugin", "\u{1b}]\u{1b}P\u{1b}^\u{1b}_".repeat(12_500)),
+                "source": "./",
+                "skills": ["./skills/z"]
+            },
+            {
+                "name": format!("{}unused", "\u{1b}]".repeat(25_000)),
+                "source": "./",
+                "skills": []
+            },
+        ]
+    }))
+    .unwrap();
     fs::write(d.path().join(".claude-plugin/marketplace.json"), manifest).unwrap();
     let start = std::time::Instant::now();
     let groups = get_plugin_groupings(d.path());

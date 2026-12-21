@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/skill-hash.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/skill-hash.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::hash::{compute_skill_folder_hash, hash_skill_files, HashedFile};
 use std::fs;
 #[cfg(unix)]
@@ -320,7 +320,7 @@ fn persists_migrated_v1_lock_when_requested() {
 fn reports_locked_skills_tracked_modified_or_missing() {
     let d = tempfile::tempdir().unwrap();
     let alpha = d.path().join(".agents/skills/alpha");
-    let beta = d.path().join(".agents/skills/beta");
+    let _beta = d.path().join(".agents/skills/beta");
     let gamma = d.path().join(".agents/skills/gamma");
     fs::create_dir_all(&alpha).unwrap();
     fs::create_dir_all(&gamma).unwrap();

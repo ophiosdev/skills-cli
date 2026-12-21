@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/blob-project-lock-hash.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-project-lock-hash.test
 mod common;
 use common::*;
 use skills::commands::add::pipeline::{
@@ -15,11 +15,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// TS mocks `cloneRepo` (returns the local repo dir), stubs global fetch for
+// upstream mocks `cloneRepo` (returns the local repo dir), stubs global fetch for
 // the GitHub trees/commits/raw/download endpoints, and calls runAdd /
 // fetchSource+installFromSource / updateProjectSkills in-process.
 // Rust seams: a local git repo fixture (committed; the "changed" edit is
-// committed too, where TS's mocked clone returned the working tree) cloned
+// committed too, where upstream's mocked clone returned the working tree) cloned
 // through a git insteadOf redirect, plus a TcpListener behind
 // SKILLS_GITHUB_API_URL (trees/commits/repo-info, computed live from
 // `git ls-tree HEAD`) and SKILLS_DOWNLOAD_URL (same listener, /api/download).
@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 // "All project skills are up to date" / "Updated <name>" (see
 // update-locked-path.rs precedent).
 //
-// Rows (TS it.each): root add, root add --rename, root restore,
+// Rows (upstream it.each): root add, root add --rename, root restore,
 // nested add, nested restore.
 
 const SKILL_MD: &str = "---\nname: example\ndescription: Example skill\n---\n# Example\n";
@@ -139,7 +139,7 @@ fn tree_json(state: &ServerState) -> String {
 }
 
 fn download_json(state: &ServerState) -> String {
-    // TS fetch stub: /api/download/ -> {hash:'server-hash', files} where files
+    // upstream fetch stub: /api/download/ -> {hash:'server-hash', files} where files
     // are [SKILL.md, supporting] at repo-relative paths. Root snapshots are
     // filtered to SKILL.md inside tryBlobInstall.
     let skill_contents =
@@ -166,17 +166,15 @@ fn raw_file(state: &ServerState, path: &str) -> Option<String> {
     let rel: Vec<&str> =
         if segments.len() > 3 && segments[0] == "vercel-labs" && segments[1] == "hash-fixture" {
             segments[3..].to_vec()
-        } else if segments.len() > 4
+        } else if (segments.len() > 4
             && segments[0] == "raw"
             && segments[1] == "vercel-labs"
-            && segments[2] == "hash-fixture"
-        {
-            segments[4..].to_vec()
-        } else if segments.len() > 4
-            && segments[0] == "repos"
-            && segments[1] == "vercel-labs"
-            && segments[2] == "hash-fixture"
-            && segments[3] == "contents"
+            && segments[2] == "hash-fixture")
+            || (segments.len() > 4
+                && segments[0] == "repos"
+                && segments[1] == "vercel-labs"
+                && segments[2] == "hash-fixture"
+                && segments[3] == "contents")
         {
             segments[4..].to_vec()
         } else {
@@ -232,7 +230,7 @@ fn respond(state: &ServerState, path: &str) -> (&'static str, &'static str, Stri
     if path.contains("/git/trees/") {
         ("200 OK", "application/json", tree_json(state))
     } else if path.contains("/commits") {
-        // TS stub: /commits? -> []
+        // upstream stub: /commits? -> []
         ("200 OK", "application/json", "[]".to_string())
     } else if path.contains("/api/download/") {
         ("200 OK", "application/json", download_json(state))
@@ -255,7 +253,6 @@ fn cli_env(fx: &Fixture, base: &str) -> HashMap<String, String> {
         ("SKILLS_GITHUB_API_URL".to_string(), base.to_string()),
         ("SKILLS_DOWNLOAD_URL".to_string(), base.to_string()),
         ("SKILLS_RAW_URL".to_string(), base.to_string()),
-        ("DISABLE_TELEMETRY".to_string(), "1".to_string()),
         ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
         (
             "GIT_CONFIG_KEY_0".to_string(),
@@ -313,7 +310,7 @@ fn run_row(row: Row) {
     let env = cli_env(&fx, &base);
     let installed_name = row.rename.unwrap_or("example");
 
-    // --- initial install (TS runAdd, or fetchSource+installFromSource) ---
+    // --- initial install (upstream runAdd, or fetchSource+installFromSource) ---
     if row.command == Command2::Add {
         let mut args: Vec<&str> = vec![
             "add",
@@ -329,7 +326,7 @@ fn run_row(row: Row) {
         }
         run_cli_ok(&args, &fx, &env);
     } else {
-        // TS restore branch: fetchSource + installFromSource in-process.
+        // upstream restore branch: fetchSource + installFromSource in-process.
         // Env must be set on this process; serialize with ENV_LOCK.
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
@@ -367,7 +364,7 @@ fn run_row(row: Row) {
         }
         drop(_guard);
         let outcome = outcome.expect("restore install");
-        // TS: expect(result).toEqual({installed: ['example'], failed: []})
+        // upstream: expect(result).toEqual({installed: ['example'], failed: []})
         let installed: Vec<String> = outcome
             .installed
             .iter()
@@ -382,7 +379,7 @@ fn run_row(row: Row) {
         assert_eq!(outcome.error, None);
     }
 
-    // TS: expect(cloneRepo).not.toHaveBeenCalled() — the blob snapshot must
+    // upstream: expect(cloneRepo).not.toHaveBeenCalled() — the blob snapshot must
     // have been downloaded for every row.
     let saw_download = requests
         .lock()
@@ -396,7 +393,7 @@ fn run_row(row: Row) {
         requests.lock().unwrap_or_else(|e| e.into_inner())
     );
 
-    // --- lock assertions (TS entry checks) ---
+    // --- lock assertions (upstream entry checks) ---
     let lock = read_lock_json(&fx.project);
     let entry = &lock["skills"][installed_name];
     assert_eq!(
@@ -451,7 +448,7 @@ fn run_row(row: Row) {
     assert_eq!(locked_entry.computed_hash, installed_hash);
 
     // --- update: no-op ---
-    // TS: updateProjectSkills -> {successCount:0, failCount:0, foundCount:1}
+    // upstream: updateProjectSkills -> {successCount:0, failCount:0, foundCount:1}
     let up_to_date = run_cli_ok(&["update", "-y", "--bypass-audit"], &fx, &env);
     assert!(
         up_to_date
@@ -462,7 +459,7 @@ fn run_row(row: Row) {
         up_to_date.stdout
     );
 
-    // --- change upstream, commit (TS wrote the working tree; the mocked
+    // --- change upstream, commit (upstream wrote the working tree; the mocked
     // clone returned it directly, a real clone needs the commit) ---
     let (changed_path, changed_contents) = if fx.root_skill {
         (row.skill_path.to_string(), format!("{SKILL_MD}\nChanged\n"))
@@ -473,7 +470,7 @@ fn run_row(row: Row) {
     git(&fx.repo, &["add", "."]);
     git(&fx.repo, &["commit", "-q", "-m", "changed"]);
 
-    // TS: update -> {successCount:1, failCount:0, foundCount:1}
+    // upstream: update -> {successCount:1, failCount:0, foundCount:1}
     let updated = run_cli_ok(&["update", "-y", "--bypass-audit"], &fx, &env);
     assert!(
         updated
@@ -520,7 +517,7 @@ fn run_row(row: Row) {
     );
 }
 
-// TS it.each rows (5).
+// upstream it.each rows (5).
 #[test]
 fn add_at_skill_md_keeps_blob_install_unchanged_on_update() {
     run_row(Row {

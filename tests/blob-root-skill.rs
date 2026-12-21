@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/tests/blob-root-skill.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-root-skill.test
 //!
-//! TS mocks `fetch` in call order: repo tree JSON, then raw SKILL.md text(s),
+//! upstream mocks `fetch` in call order: repo tree JSON, then raw SKILL.md text(s),
 //! then the skills.sh download JSON. Here one localhost server routes by
 //! path (trees / commits / `/api/download/<owner>/<repo>/<slug>` / raw
 //! suffix) and serves the same canned payloads. Rust
@@ -8,9 +8,9 @@
 //! field: the explicit-ref case asserts the same early-return line through
 //! a malformed owner/repo (result `None`, zero requests) and the missing
 //! `ref` option is reported as a gap. `BlobSkill` also has no
-//! `name`/`description`, so TS name assertions map to `repo_path` and file
+//! `name`/`description`, so upstream name assertions map to `repo_path` and file
 //! literals. The computed-hash assertion uses
-//! `lock::local::compute_skill_folder_hash` (the TS import) on a temp dir
+//! `lock::local::compute_skill_folder_hash` (the upstream import) on a temp dir
 //! holding the snapshot files.
 
 use skills::sources::blob::{SkillSnapshotFile, TryBlobInstallOptions};
@@ -184,7 +184,7 @@ fn api_env(base: &str) -> Vec<(&str, Option<String>)> {
     ]
 }
 
-/// Route by path like the TS fetch mock: GitHub trees + commits, raw file
+/// Route by path like the upstream fetch mock: GitHub trees + commits, raw file
 /// suffixes, and `/api/download/<owner>/<repo>/<slug>` by slug.
 fn blob_server(
     tree_body: serde_json::Value,
@@ -258,10 +258,10 @@ fn files_of(pairs: &[(String, String)]) -> Vec<SkillSnapshotFile> {
 
 #[test]
 fn explicit_ref_bypasses_ref_agnostic_snapshots() {
-    // TS: tryBlobInstall('vercel-labs/skills', { ref: '66a7b90...', skillFilter:
+    // upstream: tryBlobInstall('vercel-labs/skills', { ref: '66a7b90...', skillFilter:
     // 'find-skills' }) -> null, fetch never called. Rust options have no
     // `ref` field, so the identical early-return guard is asserted via a
-    // malformed owner/repo (the other half of the TS guard line).
+    // malformed owner/repo (the other half of the upstream guard line).
     let server = blob_server(
         serde_json::json!({ "sha": "root-tree-sha", "tree": [] }),
         HashMap::new(),
@@ -275,6 +275,7 @@ fn explicit_ref_bypasses_ref_agnostic_snapshots() {
         &TryBlobInstallOptions {
             subpath: None,
             skill_filter: Some("find-skills".to_string()),
+            ..Default::default()
         },
     )
     .expect("try blob install");
@@ -290,7 +291,7 @@ fn root_skill_does_not_install_the_full_repository_snapshot() {
             "sha": "root-tree-sha",
             "tree": [
                 entry("SKILL.md", "blob", &git_blob_sha(ROOT_SKILL_MD)),
-                entry("packages/eve/src/index.ts", "blob", "package-sha"),
+                entry("packages/eve/src/index.txt", "blob", "package-sha"),
                 entry("docs/introduction.mdx", "blob", "docs-sha"),
             ],
         }),
@@ -302,7 +303,7 @@ fn root_skill_does_not_install_the_full_repository_snapshot() {
                 files_of(&[
                     ("SKILL.md".to_string(), ROOT_SKILL_MD.to_string()),
                     (
-                        "packages/eve/src/index.ts".to_string(),
+                        "packages/eve/src/index.txt".to_string(),
                         "export {}".to_string(),
                     ),
                     ("docs/introduction.mdx".to_string(), "# Intro".to_string()),
@@ -504,7 +505,7 @@ fn boolean_and_string_internal_skills_are_skipped() {
     .expect("try blob install")
     .expect("public skill result");
 
-    // TS asserts skill names == ['public-skill']; Rust BlobSkill carries no
+    // upstream asserts skill names == ['public-skill']; Rust BlobSkill carries no
     // name, so repo_path + files are the literal equivalents.
     assert_eq!(result.skills.len(), 1);
     assert_eq!(result.skills[0].repo_path, "skills/public-skill/SKILL.md");

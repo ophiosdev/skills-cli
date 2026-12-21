@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/init.test.ts.
+//! Ported from referenences/vendor/skills/src/commands/init.test.
 mod common;
 use common::*;
 use serde_json::json;
@@ -9,21 +9,7 @@ fn init_creates_skill_with_expected_output_and_template() {
     let dir = tempfile::tempdir().unwrap();
     let result = run_cli_output(&["init", "my-test-skill"], Some(dir.path()));
     let output = strip_logo(&result);
-    let expected_output = "\
-Initialized skill: my-test-skill\n\
-\n\
-Created:\n\
-  my-test-skill/SKILL.md\n\
-\n\
-Next steps:\n\
-  1. Edit my-test-skill/SKILL.md to define your skill instructions\n\
-  2. Update the name and description in the frontmatter\n\
-\n\
-Publishing:\n\
-  GitHub:  Push to a repo, then npx skills add <owner>/<repo>\n\
-  URL:     Host the file, then npx skills add https://example.com/my-test-skill/SKILL.md\n\
-\n\
-Browse existing skills for inspiration at https://skills.sh/\n";
+    let expected_output = "Initialized skill: my-test-skill\n\nCreated:\n  my-test-skill/SKILL.md\n\nNext steps:\n  1. Edit my-test-skill/SKILL.md to define your skill instructions\n  2. Update the name and description in the frontmatter\n\nPublishing:\n  GitHub:  Push to a repo, then skills add <owner>/<repo>\n  URL:     Host the file, then skills add https://example.com/my-test-skill/SKILL.md\n\nBrowse existing skills for inspiration at https://skills.sh/\n";
     assert_eq!(output.trim_end(), expected_output.trim_end());
     let content = std::fs::read_to_string(dir.path().join("my-test-skill/SKILL.md")).unwrap();
     let expected_content = "\
@@ -112,9 +98,9 @@ fn init_without_name_writes_skill_in_cwd_and_shows_hints() {
         "Created:\n  SKILL.md",
         "Publishing:",
         "GitHub:",
-        "npx skills add <owner>/<repo>",
+        "skills add <owner>/<repo>",
         "URL:",
-        "npx skills add https://example.com/SKILL.md",
+        "skills add https://example.com/SKILL.md",
     ] {
         assert!(output.contains(expected), "missing {expected}:\n{output}");
     }
@@ -126,10 +112,9 @@ fn init_publishing_hints_include_named_skill_path() {
     let dir = tempfile::tempdir().unwrap();
     let output = strip_logo(&run_cli_output(&["init", "my-skill"], Some(dir.path())));
     assert!(output.contains("Publishing:"));
-    assert!(output.contains("GitHub:  Push to a repo, then npx skills add <owner>/<repo>"));
-    assert!(output.contains(
-        "URL:     Host the file, then npx skills add https://example.com/my-skill/SKILL.md"
-    ));
+    assert!(output.contains("GitHub:  Push to a repo, then skills add <owner>/<repo>"));
+    assert!(output
+        .contains("URL:     Host the file, then skills add https://example.com/my-skill/SKILL.md"));
 }
 
 #[test]

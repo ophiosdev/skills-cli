@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/lock/global.test.ts
+//! Ported from referenences/vendor/skills/src/lock/global.test
 use skills::lock::global::{
     add_skill_to_lock, dismiss_prompt, get_gitea_token, get_github_token,
     gitea_authorization_header, read_skill_lock, save_selected_agents, DismissedPrompts,
@@ -10,6 +10,10 @@ use std::sync::{Mutex, OnceLock};
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+#[expect(
+    unsafe_code,
+    reason = "tests mutate process env, serialized via ENV_LOCK in this file"
+)]
 fn set_env(key: &str, value: Option<&str>) {
     // Environment mutation is serialized across these tests.
     unsafe {
@@ -216,7 +220,7 @@ fn propagates_lock_read_errors_other_than_missing_file() {
     });
 }
 
-// TS also asserts console.warn was called twice; the Rust stub offers no
+// upstream also asserts console.warn was called twice; the Rust stub offers no
 // warning capture seam, so only the no-rewrite outcome is asserted here.
 #[test]
 fn skips_preference_writes_for_invalid_lock() {
@@ -337,7 +341,7 @@ fn writes_through_symlinked_lock() {
                 .is_some()
         );
     });
-    // TS: it.skipIf(process.platform === 'win32')
+    // upstream: it.skipIf(process.platform === 'win32')
     #[cfg(not(unix))]
     let _ = ();
 }

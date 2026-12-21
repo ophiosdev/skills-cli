@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/fx-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/fx-agent.test
 use skills::agents::definitions::{
     get_non_universal_agents, get_universal_agents, get_visible_universal_agents,
 };

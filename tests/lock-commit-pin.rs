@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/lock-commit-pin.test.ts
+//! Ported from referenences/vendor/skills/tests/lock-commit-pin.test
 mod common;
 use common::*;
 use std::collections::HashMap;
@@ -638,7 +638,7 @@ fn only_updates_matching_project_skills(transport: &str) {
     assert_eq!(check.exit_code, 1);
     assert!(check
         .stdout
-        .contains("2 skill(s) can be updated; run npx skills update with the same filters"));
+        .contains("2 skill(s) can be updated; run skills update with the same filters"));
     assert!(!check.stdout.contains("unselected has an update"));
     assert_eq!(fx.read_lock(), before);
 
@@ -743,7 +743,7 @@ fn suggests_source_when_a_positional_argument_looks_like_a_source() {
     assert_eq!(result.exit_code, 0);
     assert!(result
         .stdout
-        .contains("npx skills update --source owner/skills"));
+        .contains("skills update --source owner/skills"));
 }
 
 fn sync(fx: &Fx, flags: &[&str]) -> CliResult {

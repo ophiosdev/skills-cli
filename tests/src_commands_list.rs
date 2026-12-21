@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/list.test.ts.
+//! Ported from referenences/vendor/skills/src/commands/list.test.
 //! Adapted to central stub: ListOptions.global is Option<bool>.
 use skills::commands::list::{parse_list_options, ListOptions};
 use skills::skills::hash::compute_skill_folder_hash;
@@ -8,7 +8,7 @@ use std::path::Path;
 mod common;
 use common::*;
 
-/// TS `createTestSkill(dir, name, description)`: `.agents/skills/<name>/SKILL.md`.
+/// upstream `createTestSkill(dir, name, description)`: `.agents/skills/<name>/SKILL.md`.
 fn skill(dir: &Path, name: &str, description: &str) {
     make_skill(
         &dir.join(".agents").join("skills").join(name),
@@ -17,7 +17,7 @@ fn skill(dir: &Path, name: &str, description: &str) {
     );
 }
 
-/// TS lock-status `beforeEach` fixture (list.test.ts).
+/// upstream lock-status `beforeEach` fixture (list.test).
 fn lock_status_fixture(dir: &Path) {
     skill(dir, "tracked-skill", "Installed and locked");
     skill(dir, "handmade-skill", "Installed, not locked");
@@ -49,10 +49,6 @@ fn lock_status_fixture(dir: &Path) {
 fn parse(args: &[&str]) -> Result<ListOptions, skills::diagnostics::Diagnostic> {
     parse_list_options(&args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())
 }
-fn to_args(values: &[&str]) -> Vec<String> {
-    values.iter().map(|s| (*s).to_string()).collect()
-}
-
 #[test]
 fn parses_empty_args() {
     let o = parse(&[]).unwrap();
@@ -366,6 +362,6 @@ fn help_includes_list_examples() {
 #[test]
 fn banner_includes_list_command_and_description() {
     let r = run_cli(&[], None, None, None, None);
-    assert!(r.stdout.contains("npx skills list"));
+    assert!(r.stdout.contains("skills list"));
     assert!(r.stdout.contains("List installed skills"));
 }

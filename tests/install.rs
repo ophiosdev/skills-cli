@@ -1,8 +1,8 @@
-//! Ported from referenences/vendor/skills/tests/install.test.ts
+//! Ported from referenences/vendor/skills/tests/install.test
 mod common;
 use common::*;
 
-// TS mocks `readLocalLock` + `fetchSources`/`installFromSource` and asserts
+// upstream mocks `readLocalLock` + `fetchSources`/`installFromSource` and asserts
 // the source handed to install. The CLI equivalent is `--dry-run`: the plan
 // prints each restore group's source and nothing is fetched or installed, so
 // the gitlab URL (or its absence) is observable offline.

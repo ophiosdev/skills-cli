@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/update/source.test.ts
+//! Ported from referenences/vendor/skills/src/commands/update/source.test
 use skills::commands::update::source::{
     build_github_compare_url, build_local_clone_source, build_local_update_source,
     build_update_install_source, format_source_input, locked_subpath_for_update,

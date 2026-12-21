@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/openclaw-paths.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/openclaw-paths.test - step 1: tests only, lib is todo!() stubs.
 use skills::agents::definitions::get_openclaw_global_skills_dir;
 
 #[test]

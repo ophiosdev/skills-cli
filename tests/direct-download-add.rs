@@ -1,27 +1,31 @@
-//! Ported from referenences/vendor/skills/tests/direct-download-add.test.ts
+//! Ported from referenences/vendor/skills/tests/direct-download-add.test
 //!
-//! TS stubs global `fetch`, `@clack/prompts`, telemetry `track`,
-//! `searchMultiselect` and `process.exit`. Rust equivalent: one mutable
-//! localhost `TcpListener` server behind the central env seams
-//! (`SKILLS_DOWNLOAD_URL` / `SKILLS_GITHUB_API_URL` redirect transport by
-//! path; `SKILLS_TELEMETRY_URL` captures telemetry) and the real CLI with
+//! upstream stubs global `fetch`, `@clack/prompts`, tracking `track`,
+//! `searchMultiselect` and `process.exit`. Tracking `track` no longer
+//! exists (removed entirely): no /tele/t request is ever sent; the broken-
+//! file case keeps a no-/tele/t absence assert on recorded server paths.
+//! Rust equivalent: one mutable localhost `TcpListener` server behind the
+//! central env seams (`SKILLS_DOWNLOAD_URL` / `SKILLS_GITHUB_API_URL`
+//! redirect transport by path; `SKILLS_AUDIT_URL` captures the kept
+//! security-audit fetch) and the real CLI with
 //! `add -y -a codex --copy`, `--skill`, `--exclude`, `--list`, fragments.
-//! Literal TS URLs (registry.example.com, skills.sh, cdn.example.net) stay
-//! as CLI/lock/telemetry values. `tar_gz` below is the in-test manual ustar
-//! writer from TS `createTarGz` plus a stored-block gzip wrapper (verified
-//! against Python `tarfile`/`hashlib`); `sha256_hex` mirrors TS
+//! Literal upstream URLs (registry.example.com, skills.sh, cdn.example.net) stay
+//! as CLI/lock values. `tar_gz` below is the in-test manual ustar
+//! writer from upstream `createTarGz` plus a stored-block gzip wrapper (verified
+//! against Python `tarfile`/`hashlib`); `sha256_hex` mirrors upstream
 //! `createHash('sha256')` for v2 digests (verified vectors in port notes).
 //!
 //! Seam mappings / gaps:
-//! - TS `searchMultiselect` mock (returns exactly `healthy`) -> real CLI
+//! - upstream `searchMultiselect` mock (returns exactly `healthy`) -> real CLI
 //!   keystrokes via `run_cli_with_input`. For a `/p/...` pack URL the picker
-//!   preselects every available skill (TS `initialSelected: isPack`), so
+//!   preselects every available skill (upstream `initialSelected: isPack`), so
 //!   the interactive cases toggle the unwanted entry off (search query +
 //!   space + backspaces), Enter, then `y` at Proceed. `--project` stands in
-//!   for TS `global: false`. The picker-item assertion (TS mock argument)
+//!   for upstream `global: false`. The picker-item assertion (upstream mock argument)
 //!   maps to rendered stdout: labels present, `incomplete` absent.
-//! - TS `track` mock -> captured `/tele/t` query pairs on the server.
-//! - TS `process.exit` spy -> real CLI `exit_code`.
+//! - upstream `track` mock -> deleted with tracking; replaced by no-/tele/t
+//!   absence asserts on recorded server paths (broken-file and v2 cases).
+//! - upstream `process.exit` spy -> real CLI `exit_code`.
 //! - Config `exclude` union -> project `skills.config.yaml` file plus CLI
 //!   `--exclude`.
 //! - Read-only lock files lose their `0o444` mode on drop cleanup so the
@@ -34,7 +38,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DISCOVERY_SCHEMA_V2: &str = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
 const INSTALL_URL: &str = "https://registry.example.com/p/example-pack";
@@ -87,7 +91,7 @@ fn gzip_stored(data: &[u8]) -> Vec<u8> {
 }
 
 fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
-    // Manual ustar writer mirroring TS `createTarGz` field-for-field.
+    // Manual ustar writer mirroring upstream `createTarGz` field-for-field.
     let mut tar: Vec<u8> = Vec::new();
     for (name, contents) in files {
         let mut header = [0u8; 512];
@@ -198,9 +202,11 @@ struct Recorded {
     path: String,
 }
 
+type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
+
 struct Server {
     base: String,
-    routes: Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>,
+    routes: Routes,
     recorded: Arc<Mutex<Vec<Recorded>>>,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -230,8 +236,7 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
         listener.set_nonblocking(true).expect("nonblocking");
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let routes: Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
         let recorded: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_routes = routes.clone();
@@ -344,57 +349,8 @@ impl Drop for Server {
     }
 }
 
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex, 16) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn wait_telemetry(server: &Server) -> Vec<Vec<(String, String)>> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let found: Vec<Vec<(String, String)>> = server
-            .paths()
-            .into_iter()
-            .filter(|p| p.starts_with("/tele/t"))
-            .map(|p| {
-                let query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
-                query
-                    .split('&')
-                    .filter(|pair| !pair.is_empty())
-                    .map(|pair| {
-                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                        (percent_decode(k), percent_decode(v))
-                    })
-                    .collect()
-            })
-            .collect();
-        if !found.is_empty() || Instant::now() >= deadline {
-            return found;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
+// Tracking removed: no wait/parse helper for /tele/t events remains;
+// cases assert absence directly on server.paths().
 
 // --- fixture -----------------------------------------------------------------
 
@@ -435,16 +391,12 @@ impl Fixture {
         env_of(&pairs)
     }
 
-    fn telemetry_env(&self) -> HashMap<String, String> {
-        let tele = format!("{}/tele/t", self.server.base);
+    // Capture env: audit URL is kept; no /tele/t request may arrive
+    // (tracking removed, nothing should be sent there).
+    fn opted_in_capture_env(&self) -> HashMap<String, String> {
         let audit = format!("{}/tele/audit", self.server.base);
-        // Leak-free: env_of owns Strings; build pairs from owned locals via
-        // a leak is unnecessary - construct the map directly.
         let mut env = self.env();
-        env.insert("SKILLS_TELEMETRY_URL".to_string(), tele);
         env.insert("SKILLS_AUDIT_URL".to_string(), audit);
-        env.insert("DISABLE_TELEMETRY".to_string(), String::new());
-        env.insert("DO_NOT_TRACK".to_string(), String::new());
         env
     }
 
@@ -462,7 +414,7 @@ impl Fixture {
     }
 }
 
-/// TS `mockLegacyPack`: healthy (Friendly Skill + reference.txt), incomplete
+/// upstream `mockLegacyPack`: healthy (Friendly Skill + reference.txt), incomplete
 /// (SKILL.md + references/README.md answering 429), optional another.
 fn legacy_pack(server: &Server, internal: bool, extra: bool) {
     let mut skills: Vec<serde_json::Value> = vec![
@@ -553,7 +505,7 @@ fn toggle(query: &str) -> String {
     format!("{} {}", query, "\u{7f}".repeat(query.len()))
 }
 
-// --- TS: installs a signed direct URL without persisting it ------------------
+// --- upstream: installs a signed direct URL without persisting it ------------------
 
 #[test]
 fn installs_a_signed_direct_url_without_persisting_it_for_updates() {
@@ -571,7 +523,7 @@ fn installs_a_signed_direct_url_without_persisting_it_for_updates() {
     assert!(!fx.lock_path().exists());
 }
 
-// --- TS it.each: direct download after an index probe returns 429 ------------
+// --- upstream it.each: direct download after an index probe returns 429 ------------
 
 fn direct_after_429_index_probe(url: &str, path: &str) {
     let fx = Fixture::new();
@@ -603,7 +555,7 @@ fn installs_a_skills_sh_skill_md_after_an_index_probe_returns_429() {
     );
 }
 
-// --- TS it.each([404, 200]): scoped pack HTTP 429 is preserved ---------------
+// --- upstream it.each([404, 200]): scoped pack HTTP 429 is preserved ---------------
 
 fn scoped_pack_429_preserved(root_status: u16) {
     let fx = Fixture::new();
@@ -651,14 +603,14 @@ fn preserves_scoped_pack_http_429_when_the_root_index_returns_http_200() {
     scoped_pack_429_preserved(200);
 }
 
-// --- TS: stops before installing when a pack file cannot be downloaded -------
+// --- upstream: stops before installing when a pack file cannot be downloaded -------
 
 #[test]
 fn stops_before_installing_when_a_pack_file_cannot_be_downloaded() {
     let fx = Fixture::new();
     legacy_pack(&fx.server, false, false);
 
-    let result = add_env(&fx, INSTALL_URL, &[], &fx.telemetry_env());
+    let result = add_env(&fx, INSTALL_URL, &[], &fx.opted_in_capture_env());
     assert_eq!(result.exit_code, 1, "{}", out(&result));
     assert!(
         out(&result).contains("references/README.md\" for skill \"incomplete\" (HTTP 429)"),
@@ -673,16 +625,16 @@ fn stops_before_installing_when_a_pack_file_cannot_be_downloaded() {
         fx.server.paths()
     );
 
-    let telemetry = wait_telemetry(&fx.server);
+    // Renamed from the old tracking-event assert: no /tele/t request may
+    // be recorded (tracking removed; audit path /tele/audit is separate).
+    let recorded_paths = fx.server.paths();
     assert!(
-        !telemetry
-            .iter()
-            .any(|pairs| pairs.iter().any(|(k, v)| k == "event" && v == "install")),
-        "install telemetry must not fire: {telemetry:?}"
+        !recorded_paths.iter().any(|p| p.starts_with("/tele/t")),
+        "no /tele/t request recorded: {recorded_paths:?}"
     );
 }
 
-// --- TS it.each selection forms: healthy without downloading broken skill ---
+// --- upstream it.each selection forms: healthy without downloading broken skill ---
 
 fn selection_installs_healthy(url_suffix: &str, skill_args: &[&str]) {
     let fx = Fixture::new();
@@ -718,7 +670,7 @@ fn installs_the_selection_by_fragment_without_downloading_the_broken_skill() {
     selection_installs_healthy("#@Friendly%20Skill", &[]);
 }
 
-// --- TS it.each invalid selectors: rejected before discovery -----------------
+// --- upstream it.each invalid selectors: rejected before discovery -----------------
 
 fn invalid_selector_rejected_before_discovery(fragment: &str) {
     let fx = Fixture::new();
@@ -750,7 +702,7 @@ fn rejects_the_multiline_url_selector_before_discovery() {
     invalid_selector_rejected_before_discovery("#@first%0Asecond");
 }
 
-// --- TS: --exclude / config-exclude union ------------------------------------
+// --- upstream: --exclude / config-exclude union ------------------------------------
 
 #[test]
 fn excludes_well_known_skills_before_downloading_their_supporting_files() {
@@ -775,7 +727,7 @@ fn unions_config_exclude_with_cli_exclude_for_well_known_installs() {
     assert!(std::fs::symlink_metadata(fx.installed_path("another")).is_err());
 }
 
-// --- TS interactive picker cases (keystrokes; see header mapping) ------------
+// --- upstream interactive picker cases (keystrokes; see header mapping) ------------
 
 #[test]
 fn omits_excluded_skills_from_the_interactive_well_known_picker() {
@@ -845,7 +797,7 @@ fn lets_an_interactive_selection_skip_a_broken_skill() {
     assert_healthy_only(&fx);
 }
 
-// --- TS: internal skills hidden without INSTALL_INTERNAL_SKILLS --------------
+// --- upstream: internal skills hidden without INSTALL_INTERNAL_SKILLS --------------
 
 #[test]
 fn installs_public_skills_without_downloading_a_hidden_internal_skill() {
@@ -857,7 +809,7 @@ fn installs_public_skills_without_downloading_a_hidden_internal_skill() {
     assert_healthy_only(&fx);
 }
 
-// --- TS: --list ---------------------------------------------------------------
+// --- upstream: --list ---------------------------------------------------------------
 
 #[test]
 fn lists_all_discovered_skills_without_downloading_their_supporting_files() {
@@ -886,7 +838,7 @@ fn lists_all_discovered_skills_without_downloading_their_supporting_files() {
     assert!(std::fs::symlink_metadata(fx.project.join(".agents/skills")).is_err());
 }
 
-// --- TS: fragment + --skill union locks ----------------------------------------
+// --- upstream: fragment + --skill union locks ----------------------------------------
 
 #[test]
 fn installs_and_locks_the_union_of_the_fragment_and_skill_selections() {
@@ -916,7 +868,7 @@ fn installs_and_locks_the_union_of_the_fragment_and_skill_selections() {
     assert_eq!(keys, ["another", "healthy"]);
 }
 
-// --- TS: unmatched / missing selectors -----------------------------------------
+// --- upstream: unmatched / missing selectors -----------------------------------------
 
 #[test]
 fn reports_an_unmatched_selector_without_downloading_files_or_falling_back() {
@@ -967,10 +919,13 @@ fn reports_a_missing_selector_even_when_every_other_skill_is_excluded() {
     assert!(!fx.lock_path().exists());
 }
 
-// --- TS: v2 archive telemetry URL separation -----------------------------------
+// --- upstream: v2 archive URL separation -----------------------------------
+// Tracking removed: the source/installUrl/skillFiles tracking asserts are
+// deleted; converted case keeps the install + artifact-fetch asserts and
+// adds a no-/tele/t absence assert.
 
 #[test]
-fn reports_the_canonical_discovery_url_separately_from_its_archive_artifact() {
+fn installs_an_archive_via_a_url_separate_from_its_discovery_url() {
     let fx = Fixture::new();
     let install_url = "https://registry.example.com/publishers/acme/skills/archive-skill";
     let artifact_url = "https://cdn.example.net/artifacts/archive-skill.tar.gz?version=1.2.5";
@@ -999,7 +954,7 @@ fn reports_the_canonical_discovery_url_separately_from_its_archive_artifact() {
         archive,
     );
 
-    let result = add_env(&fx, install_url, &[], &fx.telemetry_env());
+    let result = add_env(&fx, install_url, &[], &fx.opted_in_capture_env());
     assert_eq!(result.exit_code, 0, "{}", out(&result));
     assert_eq!(fx.installed_text("archive-skill/SKILL.md"), skill_md);
     assert!(
@@ -1009,31 +964,14 @@ fn reports_the_canonical_discovery_url_separately_from_its_archive_artifact() {
         fx.server.paths()
     );
 
-    let telemetry = wait_telemetry(&fx.server);
-    let install = telemetry
-        .iter()
-        .find(|pairs| pairs.iter().any(|(k, v)| k == "event" && v == "install"))
-        .unwrap_or_else(|| panic!("install telemetry missing: {telemetry:?}"));
-    let get = |key: &str| {
-        install
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_else(|| panic!("telemetry missing {key}: {install:?}"))
-    };
-    assert_eq!(get("source"), "registry.example.com");
-    assert_eq!(get("installUrl"), install_url);
-    assert_eq!(get("sourceType"), "well-known");
-    let skill_files: serde_json::Value = serde_json::from_str(&get("skillFiles")).unwrap();
-    assert_eq!(
-        skill_files,
-        serde_json::json!({
-            "archive-skill": "https://cdn.example.net/artifacts/archive-skill.tar.gz"
-        })
+    let recorded_paths = fx.server.paths();
+    assert!(
+        !recorded_paths.iter().any(|p| p.starts_with("/tele/t")),
+        "no /tele/t request recorded (tracking removed): {recorded_paths:?}"
     );
 }
 
-// --- TS: well-known skill whose lock cannot be written -------------------------
+// --- upstream: well-known skill whose lock cannot be written -------------------------
 
 #[cfg(unix)]
 fn chmod(path: &Path, mode: u32) {
@@ -1095,7 +1033,7 @@ fn exits_1_when_the_project_lock_cannot_be_written() {
 fn exits_1_when_the_global_lock_cannot_be_written() {
     let fx = Fixture::new();
     locked_skill_server(&fx.server);
-    // TS stubs HOME=<project> and XDG_STATE_HOME=<project>/state.
+    // upstream stubs HOME=<project> and XDG_STATE_HOME=<project>/state.
     let state_skills = fx.project.join("state/skills");
     std::fs::create_dir_all(&state_skills).unwrap();
     let lock_path = state_skills.join(".skill-lock.json");

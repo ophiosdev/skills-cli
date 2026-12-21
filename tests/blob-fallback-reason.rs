@@ -1,6 +1,6 @@
-//! Ported from referenences/vendor/skills/tests/blob-fallback-reason.test.ts
+//! Ported from referenences/vendor/skills/tests/blob-fallback-reason.test
 //!
-//! TS mocks `fetch` (queued responses) and `execFile` (`gh` always errors),
+//! upstream mocks `fetch` (queued responses) and `execFile` (`gh` always errors),
 //! then asserts `tryBlobInstall` calls `onFallback` exactly once with
 //! `{ reason: 'rate-limited' | 'tree-unavailable' }` -- or stays silent.
 //! The Rust stub has no callback: `TryBlobInstallOptions` only carries
@@ -15,9 +15,9 @@
 //! - token/credential state -> `GITHUB_TOKEN`/`GH_TOKEN` env vars.
 //! - `gh api` failures -> a fake `gh` script failing on PATH (unix).
 //! - the explicit-`ref` case has no Rust option field (`ref` is missing);
-//!   the malformed-owner early return on the same TS guard line is asserted
+//!   the malformed-owner early return on the same upstream guard line is asserted
 //!   instead (null result, zero requests).
-//! TS `null` maps to `Ok(None)`.
+//!   upstream `null` maps to `Ok(None)`.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -229,7 +229,7 @@ fn api_env<'a>(
     pairs
 }
 
-/// Fake `gh` that always fails like TS `ghNotAuthenticated`. Returns the log
+/// Fake `gh` that always fails like upstream `ghNotAuthenticated`. Returns the log
 /// path; the fake bin dir is prepended to PATH by the caller.
 #[cfg(unix)]
 fn fake_gh_error(dir: &std::path::Path) -> std::path::PathBuf {
@@ -297,7 +297,7 @@ fn reports_rate_limited_when_the_rate_limit_stops_the_tree_read() {
         "/repos/vercel/skills/git/trees/HEAD?recursive=1"
     );
     assert_eq!(recorded[0].authorization, None);
-    // TS: `gh api` asked once per candidate branch (HEAD, main, master).
+    // upstream: `gh api` asked once per candidate branch (HEAD, main, master).
     let gh_lines = gh_log_lines(&gh_log);
     assert_eq!(gh_lines.len(), 3, "gh log: {gh_lines:?}");
     for line in &gh_lines {
@@ -387,7 +387,7 @@ fn reports_tree_unavailable_not_rate_limited_for_other_tree_failures() {
 #[cfg(unix)]
 #[test]
 fn stays_silent_for_an_explicit_ref_which_skips_the_fast_path() {
-    // TS passes `{ ref: 'v1.0.0', onFallback }` and expects no fetch and no
+    // upstream passes `{ ref: 'v1.0.0', onFallback }` and expects no fetch and no
     // callback. Rust `TryBlobInstallOptions` has no `ref` (or `on_fallback`)
     // field yet, so the same early-return line is exercised through its
     // other guard: a malformed owner/repo also returns `None` silently.
@@ -409,6 +409,7 @@ fn stays_silent_for_an_explicit_ref_which_skips_the_fast_path() {
         &skills::sources::blob::TryBlobInstallOptions {
             subpath: None,
             skill_filter: None,
+            ..Default::default()
         },
     )
     .expect("try blob install");
@@ -458,7 +459,7 @@ fn stays_silent_when_the_repository_has_no_skills() {
 #[cfg(unix)]
 #[test]
 fn works_without_a_callback() {
-    // Rust has no callback parameter at all; this still pins the TS outcome:
+    // Rust has no callback parameter at all; this still pins the upstream outcome:
     // a rate-limited tree read resolves to `None` instead of erroring.
     let dir = tempfile::tempdir().unwrap();
     let gh_log = fake_gh_error(dir.path());

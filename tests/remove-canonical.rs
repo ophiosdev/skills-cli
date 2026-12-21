@@ -1,9 +1,9 @@
-//! Ported from referenences/vendor/skills/tests/remove-canonical.test.ts
+//! Ported from referenences/vendor/skills/tests/remove-canonical.test
 mod common;
 use common::*;
 use std::path::Path;
 
-// TS mocks `detectInstalledAgents`. The CLI equivalent creates the agent
+// upstream mocks `detectInstalledAgents`. The CLI equivalent creates the agent
 // directories on disk (claude-code / continue detection markers), so the
 // detected set is exactly the directories set up per test.
 
@@ -103,7 +103,7 @@ fn should_remove_from_every_agent_when_agent_wildcard_is_passed() {
 fn should_remove_canonical_storage_if_no_other_agents_are_using_it() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path();
-    // Only claude-code is set up, mirroring TS mock `['claude-code']` (no
+    // Only claude-code is set up, mirroring upstream mock `['claude-code']` (no
     // `.continue` detection marker in this test).
     let (canonical, claude, _) = setup_canonical(project, "test-skill-2", false);
 

@@ -1,10 +1,10 @@
-//! Ported from referenences/vendor/skills/tests/skill-md-casing.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/skill-md-casing.test - step 1: tests only, lib is todo!() stubs.
 use skills::agents::installer::{
     install_skill_for_agent, list_installed_skills, set_installed_skill_name, InstallOptions,
     ListInstalledOptions,
 };
 use skills::commands::add::pipeline::{get_skill_repo_paths, source_skill_hash, ResolvedSkills};
-use skills::lock::local::{get_locked_skill_state, LocalSkillLockEntry};
+use skills::lock::local::LocalSkillLockEntry;
 use skills::skills::discovery::{discover_skills, find_skill_md_file, has_skill_md};
 use skills::types::{AgentType, InstallMode};
 use std::fs;
@@ -97,15 +97,15 @@ fn tracks_renamed_lowercase_entrypoint_hash() {
     .unwrap();
     set_installed_skill_name(&installed, &renamed.name).unwrap();
     let computed_hash = source_skill_hash(&renamed, None);
-    let state = get_locked_skill_state(
-        "renamed-logs",
+    // upstream passes result.canonicalPath ?? result.path as the dir argument.
+    let state = skills::lock::local::get_locked_skill_state_at(
         &LocalSkillLockEntry {
             source: "owner/repo".into(),
             source_type: "github".into(),
             computed_hash,
             ..Default::default()
         },
-        Some(&project),
+        &installed,
     )
     .unwrap();
     assert_eq!(state, "tracked");
@@ -122,7 +122,7 @@ fn secondary_lowercase_entrypoint_changes_hash_on_case_sensitive_filesystems() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    // Preserve TS skip condition: return when SKILL.md and skill.md cannot both exist (case-insensitive filesystem).
+    // Preserve upstream skip condition: return when SKILL.md and skill.md cannot both exist (case-insensitive filesystem).
     if !entries.iter().any(|s| s == "SKILL.md") || !entries.iter().any(|s| s == "skill.md") {
         return;
     }

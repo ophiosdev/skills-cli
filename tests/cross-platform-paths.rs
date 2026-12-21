@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/cross-platform-paths.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/tests/cross-platform-paths.test - step 1: tests only, lib is todo!() stubs.
 use std::path::MAIN_SEPARATOR;
 fn shorten_path(full: &str, cwd: &str, home: &str, sep: &str) -> String {
     if full == home || full.starts_with(&format!("{home}{sep}")) {
@@ -40,24 +40,24 @@ fn replaces_home_unix() {
 fn prefers_home_over_cwd_unix() {
     assert_eq!(
         shorten_path(
-            "/Users/test/projects/myproject/src/file.ts",
+            "/Users/test/projects/myproject/src/file.txt",
             "/Users/test/projects/myproject",
             "/Users/test",
             "/"
         ),
-        "~/projects/myproject/src/file.ts"
+        "~/projects/myproject/src/file.txt"
     );
 }
 #[test]
 fn replaces_cwd_unix() {
     assert_eq!(
         shorten_path(
-            "/var/www/myproject/src/file.ts",
+            "/var/www/myproject/src/file.txt",
             "/var/www/myproject",
             "/Users/test",
             "/"
         ),
-        "./src/file.ts"
+        "./src/file.txt"
     );
 }
 #[test]
@@ -124,12 +124,12 @@ fn avoids_partial_home_unix() {
 fn avoids_partial_cwd_unix() {
     assert_eq!(
         shorten_path(
-            "/Users/test/projects/myproject2/file.ts",
+            "/Users/test/projects/myproject2/file.txt",
             "/Users/test/projects/myproject",
             "/Users/test",
             "/"
         ),
-        "~/projects/myproject2/file.ts"
+        "~/projects/myproject2/file.txt"
     );
 }
 #[test]
@@ -148,24 +148,24 @@ fn replaces_home_windows() {
 fn prefers_home_over_cwd_windows() {
     assert_eq!(
         shorten_path(
-            "C:\\Users\\test\\projects\\myproject\\src\\file.ts",
+            "C:\\Users\\test\\projects\\myproject\\src\\file.txt",
             "C:\\Users\\test\\projects\\myproject",
             "C:\\Users\\test",
             "\\"
         ),
-        "~\\projects\\myproject\\src\\file.ts"
+        "~\\projects\\myproject\\src\\file.txt"
     );
 }
 #[test]
 fn replaces_cwd_windows() {
     assert_eq!(
         shorten_path(
-            "D:\\projects\\myproject\\src\\file.ts",
+            "D:\\projects\\myproject\\src\\file.txt",
             "D:\\projects\\myproject",
             "C:\\Users\\test",
             "\\"
         ),
-        ".\\src\\file.ts"
+        ".\\src\\file.txt"
     );
 }
 #[test]
@@ -230,7 +230,7 @@ fn avoids_partial_home_windows() {
 }
 #[test]
 fn accepts_relative_skill_file_paths() {
-    for p in ["SKILL.md", "src/helper.ts", "assets/logo.png"] {
+    for p in ["SKILL.md", "src/helper.txt", "assets/logo.png"] {
         assert!(is_valid_skill_file(p));
     }
 }
@@ -318,5 +318,8 @@ fn handles_deep_windows_path() {
 }
 #[test]
 fn platform_separator_is_supported() {
-    assert!(MAIN_SEPARATOR == '/' || MAIN_SEPARATOR == '\\');
+    // The platform separator must be treated as a path separator by
+    // normalize_skill_path, whatever it is on this OS.
+    let p = format!("a{MAIN_SEPARATOR}SKILL.md");
+    assert_eq!(normalize_skill_path(&p), "a");
 }

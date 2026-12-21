@@ -1,17 +1,17 @@
-//! Ported from referenences/vendor/skills/tests/git-caller-env.test.ts
+//! Ported from referenences/vendor/skills/tests/git-caller-env.test
 //!
 //! 20 expanded cases: 3 env-clone rows, 2 `GIT_DIR` refs, hooks, relative
 //! `GIT_EXEC_PATH`, 2 env-rebasing unit cases, 8 malformed-parameter rows,
 //! 3 template-filter rows. Fixture repos are real local git repos; the
 //! fixture `git` helper runs with a cleared env (PATH + isolated HOME +
-//! author/committer identity), mirroring TS `git()`.
+//! author/committer identity), mirroring upstream `git()`.
 //!
 //! Env mutation is serialized on `ENV_LOCK` and restored on drop. Each
 //! clone test starts from an isolated global config (`empty.gitconfig`)
-//! with all other caller git-config env cleared, as in TS `beforeEach`.
+//! with all other caller git-config env cleared, as in upstream `beforeEach`.
 //!
 //! `parse_git_config_parameters` returns `Option<Vec<...>>` in Rust:
-//! TS `null` maps to `None` (malformed rows assert exactly that, plus
+//! upstream `null` maps to `None` (malformed rows assert exactly that, plus
 //! that `git_env_for_other_repo` forwards no `GIT_CONFIG_PARAMETERS`).
 use skills::sources::git::{cleanup_temp_dir, clone_repo, get_head_commit, CloneOptions};
 use skills::sources::git_env::{
@@ -68,7 +68,7 @@ impl EnvGuard {
         std::env::remove_var(key);
     }
 
-    /// TS `beforeEach`: isolated empty global config, no caller repo vars.
+    /// upstream `beforeEach`: isolated empty global config, no caller repo vars.
     fn isolate(&self, root: &Path) {
         self.set(
             "GIT_CONFIG_GLOBAL",
@@ -136,7 +136,7 @@ fn fixture_env(root: &Path) -> Vec<(String, String)> {
     ]
 }
 
-/// TS `git(cwd, ...)`: trimmed stdout, test fails on non-zero exit.
+/// upstream `git(cwd, ...)`: trimmed stdout, test fails on non-zero exit.
 fn git(root: &Path, cwd: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
@@ -162,7 +162,7 @@ fn setup_root() -> (tempfile::TempDir, PathBuf) {
     (root, root_path)
 }
 
-/// TS `createRepo`: write files, init, add -A, commit "init".
+/// upstream `createRepo`: write files, init, add -A, commit "init".
 fn create_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, String, String) {
     let dir = root.join(name);
     for (path, content) in files {
@@ -186,7 +186,7 @@ fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 /// `resolve()` against the test process cwd, with `.` segments normalized
-/// (TS `path.resolve` semantics).
+/// (upstream `path.resolve` semantics).
 fn resolved(value: &str) -> String {
     let mut out = std::env::current_dir().expect("cwd");
     for part in Path::new(value).components() {
@@ -269,7 +269,7 @@ fn git_dir_case(reference_is_sha: bool) {
             .expect("clone under GIT_DIR");
         let head = get_head_commit(&dir).expect("getHeadCommit");
         (head, dir)
-        // EnvGuard drops here: TS `vi.unstubAllEnvs()` before caller asserts.
+        // EnvGuard drops here: upstream `vi.unstubAllEnvs()` before caller asserts.
     };
     let (cloned_head, dir) = cloned_head_and_dir;
 

@@ -1,19 +1,19 @@
-//! Ported from referenences/vendor/skills/tests/skills-sh-paths.test.ts
+//! Ported from referenences/vendor/skills/tests/skills-sh-paths.test
 //!
-//! `discoverSkills` cases use real temp trees (as in TS) via the Rust
+//! `discoverSkills` cases use real temp trees (as in upstream) via the Rust
 //! `discover_skills` library function. `tryBlobInstall` cases use a
-//! localhost TcpListener server routed by path, standing in for the TS
+//! localhost TcpListener server routed by path, standing in for the upstream
 //! fetch mock: GitHub trees API behind `SKILLS_GITHUB_API_URL`, raw file
 //! fetches behind `SKILLS_RAW_URL`/`SKILLS_GITHUB_RAW_URL`, and the
 //! skills.sh download API behind `SKILLS_DOWNLOAD_URL` (all pointing at
 //! the same listener, suffix-routed).
 //!
-//! Gap: TS `TryBlobInstallOptions` also carries `ref`, `getToken`,
+//! Gap: upstream `TryBlobInstallOptions` also carries `ref`, `getToken`,
 //! `selectSkills`, `includeInternal`, and `onFallback`. The Rust
 //! `TryBlobInstallOptions` struct has only `subpath` + `skill_filter`;
-//! the TS tests ported here pass no options, so they map to
+//! the upstream tests ported here pass no options, so they map to
 //! `TryBlobInstallOptions::default()` unchanged. Git blob SHAs for the
-//! tree fixture are computed with `git hash-object` (the TS test's
+//! tree fixture are computed with `git hash-object` (the upstream test's
 //! `createHash('sha1')` equivalent), as in other blob test ports.
 
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
-// Helpers mirroring the TS test file
+// Helpers mirroring the upstream test file
 // ---------------------------------------------------------------------------
 
 fn skill_md(name: &str) -> String {
@@ -413,7 +413,7 @@ fn blob_env(base: &str) -> Vec<(&str, Option<String>)> {
     ]
 }
 
-/// `git hash-object` — the TS test's sha1(`blob <len>\0<contents>`).
+/// `git hash-object` — the upstream test's sha1(`blob <len>\0<contents>`).
 fn git_blob_sha(contents: &str) -> String {
     let mut child = Command::new("git")
         .args(["hash-object", "--stdin"])
@@ -576,7 +576,7 @@ fn try_blob_install_does_not_fetch_skills_sh_json_when_the_tree_does_not_contain
     let _guard = env_guard(&blob_env(&server.base));
     reset_repo_tree_auth_state();
 
-    // TS only asserts the config is never fetched; the call itself must
+    // upstream only asserts the config is never fetched; the call itself must
     // not error (Result may be Some or None depending on snapshot checks).
     let _result = try_blob_install(
         "vercel-labs/agent-skills",

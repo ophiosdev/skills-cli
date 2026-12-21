@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/local-lock.test.ts
+//! Ported from referenences/vendor/skills/tests/local-lock.test
 mod common;
 use common::*;
 use skills::lock::local::{
@@ -144,7 +144,7 @@ fn writes_sorted_json_with_trailing_newline() {
     // key order in the bytes actually written.
     let expected = serde_json::to_string_pretty(&parsed).unwrap() + "\n";
     assert_eq!(raw, expected);
-    // TS asserts in-object key order too; keep the direct raw-bytes check
+    // upstream asserts in-object key order too; keep the direct raw-bytes check
     // for alpha-skill's fields as well.
     let alpha = &raw[raw.find("alpha-skill").unwrap()..];
     let computed = alpha.find("\"computedHash\"").unwrap();
@@ -183,7 +183,7 @@ fn writes_through_symlinked_lock_instead_of_replacing_link() {
 #[cfg(not(unix))]
 #[test]
 fn writes_through_symlinked_lock_instead_of_replacing_link() {
-    // TS: it.skipIf(process.platform === 'win32')
+    // upstream: it.skipIf(process.platform === 'win32')
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn lock_skill_keys(project: &Path) -> Vec<String> {
     ordered_keys(&raw["skills"])
 }
 
-// TS `retains all entries across concurrent installSkills calls`, as CLI:
+// upstream `retains all entries across concurrent installSkills calls`, as CLI:
 // four threads each spawn `skills add <local source> -a codex --copy -y`.
 #[test]
 fn retains_all_entries_across_concurrent_cli_adds_in_threads() {
@@ -354,7 +354,7 @@ fn retains_all_entries_across_concurrent_cli_adds_in_threads() {
     assert_eq!(lock_skill_keys(&project), names);
 }
 
-// TS `retains all entries across concurrent OS processes`, as CLI:
+// upstream `retains all entries across concurrent OS processes`, as CLI:
 // four `skills` child processes spawned up front, then waited on.
 #[test]
 fn retains_all_entries_across_concurrent_cli_processes() {
@@ -400,7 +400,7 @@ fn retains_all_entries_across_concurrent_cli_processes() {
         );
     }
     // CLI installs also write agent skill dirs into the project, unlike the
-    // TS direct-lock case, so only the lock keys are asserted here.
+    // upstream direct-lock case, so only the lock keys are asserted here.
     assert_eq!(lock_skill_keys(&project), names);
 }
 

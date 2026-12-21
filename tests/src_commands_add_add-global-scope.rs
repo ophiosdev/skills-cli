@@ -1,27 +1,27 @@
-//! Ported from referenences/vendor/skills/src/commands/add/add-global-scope.test.ts
+//! Ported from referenences/vendor/skills/src/commands/add/add-global-scope.test
 //!
-//! TS cases: 8 (two `it.each` pairs, one `it.each` pair, named Eve, and
+//! upstream cases: 8 (two `it.each` pairs, one `it.each` pair, named Eve, and
 //! globally-supported-only offerings).
 //!
-//! Deviations from TS mock mechanics (not outcomes):
-//! - TS mocks `@clack/prompts` (`confirm`/`select` -> Global/yes),
+//! Deviations from upstream mock mechanics (not outcomes):
+//! - upstream mocks `@clack/prompts` (`confirm`/`select` -> Global/yes),
 //!   `searchMultiselect`, `detectInstalledAgents` / `detectAgent`, and the
 //!   Well-Known provider (`discoverSkills` spy). The CLI port drives the
 //!   real prompts with keystrokes via `run_cli_with_input`: search queries
 //!   + space toggles + backspaces for the multiselect, Ctrl+N (`\u{e}`,
-//!   mapped to Down by `configurePromptKeybindings`) + Enter for the
-//!   `Installation scope` select, and `y` for `Proceed with installation?`.
-//!   TS mocks return exactly the picked agents; the real prompt preselects
-//!   the default agents (claude-code/opencode/codex/grok), so the pick
-//!   sequences toggle the unwanted defaults off and keep/toggle the wanted
-//!   agents on (same technique as `tests/sync-agent-memory.rs`).
+//!     mapped to Down by `configurePromptKeybindings`) + Enter for the
+//!     `Installation scope` select, and `y` for `Proceed with installation?`.
+//!     upstream mocks return exactly the picked agents; the real prompt preselects
+//!     the default agents (claude-code/opencode/codex/grok), so the pick
+//!     sequences toggle the unwanted defaults off and keep/toggle the wanted
+//!     agents on (same technique as `tests/sync-agent-memory.rs`).
 //! - Detected agents are produced with real marker paths: none (empty
 //!   home/project), `promptscript.yaml` in the project for PromptScript.
 //! - The mocked Well-Known source is replaced by a local HTTP server
 //!   (`TcpListener`, as in `tests/update-placement.rs`) serving the v1
 //!   index at `/.well-known/agent-skills/index.json` and the skill at
 //!   `/.well-known/agent-skills/global-scope-skill/SKILL.md`.
-//! - TS asserts on mock calls (`log.message`, `log.info`, `multiselect`
+//! - upstream asserts on mock calls (`log.message`, `log.info`, `multiselect`
 //!   not called, `process.exitCode`); the CLI port asserts the rendered
 //!   stdout lines, absence of the Eve subagent prompt text, installed
 //!   file contents, and exact exit codes.
@@ -131,7 +131,7 @@ impl Fixture {
         let local_source = root.path().join("source");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&project).unwrap();
-        // TS writes the exact frontmatter-only content as SKILL.md.
+        // upstream writes the exact frontmatter-only content as SKILL.md.
         let skill_md = make_skill(&local_source, SKILL_NAME, "Global scope regression");
         std::fs::write(&skill_md, CONTENT).unwrap();
         Self {
@@ -146,11 +146,10 @@ impl Fixture {
         env_of(&[
             ("HOME", self.home.to_str().unwrap()),
             ("USERPROFILE", self.home.to_str().unwrap()),
-            ("DISABLE_TELEMETRY", "1"),
         ])
     }
 
-    /// TS `getCanonicalPath(name, { global: true })` under the isolated HOME.
+    /// upstream `getCanonicalPath(name, { global: true })` under the isolated HOME.
     fn installed_skill_md(&self) -> PathBuf {
         self.home
             .join(".agents/skills")
@@ -197,10 +196,16 @@ const SCOPE_GLOBAL: &str = "\u{e}\r";
 const CONFIRM_YES: &str = "y";
 
 fn installing_to_lines(stdout: &str) -> Vec<String> {
+    // Clack log.info lines carry a leading "●  " glyph (upstream same);
+    // strip box glyphs before matching the message start.
     stdout
         .lines()
-        .filter(|line| line.starts_with("Installing to"))
-        .map(|line| line.to_string())
+        .filter_map(|line| {
+            let trimmed = line.trim_start_matches(['●', '│', ' ']);
+            trimmed
+                .starts_with("Installing to")
+                .then(|| trimmed.to_string())
+        })
         .collect()
 }
 
@@ -214,7 +219,7 @@ fn no_global_dir_lines(stdout: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------------------
 // keeps agents picked before choosing Global (local + well-known)
-// TS: searchMultiselect mockResolvedValueOnce(['codex', 'promptscript']),
+// upstream: searchMultiselect mockResolvedValueOnce(['codex', 'promptscript']),
 // prompts.select (scope) -> true (Global), prompts.confirm -> true.
 // With no detected agents the picker has no locked section and runs before
 // the scope prompt; PromptScript is then kept (explicit prompt pick) and
@@ -224,7 +229,7 @@ fn no_global_dir_lines(stdout: &str) -> Vec<String> {
 #[test]
 fn keeps_agents_picked_before_choosing_global_for_a_local_source() {
     let f = Fixture::new();
-    // No detected agents: empty home/project markers (TS detect -> []).
+    // No detected agents: empty home/project markers (upstream detect -> []).
 
     let mut input = pick_codex_and_promptscript();
     input.push_str(SCOPE_GLOBAL);
@@ -324,7 +329,7 @@ fn keeps_agents_picked_before_choosing_global_for_a_well_known_source() {
 
 // ---------------------------------------------------------------------------
 // reports final Well-Known targets after choosing Global
-// TS: detectInstalledAgents -> ['promptscript']; prompts.select -> Global.
+// upstream: detectInstalledAgents -> ['promptscript']; prompts.select -> Global.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -353,7 +358,7 @@ fn reports_final_well_known_targets_after_choosing_global_with_agent_detection()
         result.stdout
     );
 
-    // TS (automatic 'detected'): exactly one destination line, matching
+    // upstream (automatic 'detected'): exactly one destination line, matching
     // /^Installing to: .*\bCodex\b/ and not containing PromptScript.
     let destinations = installing_to_lines(&result.stdout);
     assert_eq!(destinations.len(), 1, "stdout={}", result.stdout);
@@ -380,7 +385,7 @@ fn reports_final_well_known_targets_after_choosing_global_with_agent_detection()
         vec!["Skipping PromptScript: no global skills directory".to_string()]
     );
 
-    // TS: prompts.log.error not called -> no unsupported-global failure text.
+    // upstream: prompts.log.error not called -> no unsupported-global failure text.
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(
         !combined.contains("does not support global skill installation"),
@@ -399,7 +404,7 @@ fn reports_final_well_known_targets_after_choosing_global_with_the_agent_wildcar
     f.detect_promptscript();
     let server = WkServer::start();
 
-    // TS globalAgentCount: Object.values(agents) filtered to those with a
+    // upstream globalAgentCount: Object.values(agents) filtered to those with a
     // globalSkillsDir. Of the 79 agent specs only eve and promptscript
     // declare `globalSkillsDir: undefined`, so the count is 77.
     const GLOBAL_AGENT_COUNT: usize = 77;
@@ -456,7 +461,7 @@ fn reports_final_well_known_targets_after_choosing_global_with_the_agent_wildcar
 
 // ---------------------------------------------------------------------------
 // skips the automatic Eve subagent prompt when Global is selected
-// TS it.each([true, undefined]): --agent '*' with global preset, or the
+// upstream it.each([true, undefined]): --agent '*' with global preset, or the
 // scope select answering Global. prompts.multiselect (Eve subagents, with
 // agent/subagents/research present) must not be called.
 // ---------------------------------------------------------------------------
@@ -612,7 +617,7 @@ fn reports_named_eve_as_unsupported_globally_without_asking_for_a_project_subage
 
 // ---------------------------------------------------------------------------
 // offers only globally supported agents when none are detected
-// TS: searchMultiselect items contain codex and not promptscript (global
+// upstream: searchMultiselect items contain codex and not promptscript (global
 // preset filters the picker choices). CLI evidence: typing the
 // "promptscript" query renders "No matches found" and the label
 // "PromptScript" never appears in any prompt frame, while Codex is

@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/subpath-traversal.test.ts
+//! Ported from referenences/vendor/skills/tests/subpath-traversal.test
 use skills::diagnostics::Result;
 use skills::skills::discovery::is_subpath_safe;
 use skills::sources::parser::{parse_source, sanitize_subpath, ParseSourceOptions};

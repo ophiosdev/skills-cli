@@ -1,19 +1,19 @@
-//! Ported from referenences/vendor/skills/tests/download-source.test.ts
+//! Ported from referenences/vendor/skills/tests/download-source.test
 //!
-//! TS stubs `fetch` with canned file bytes; here a real localhost HTTP
+//! upstream stubs `fetch` with canned file bytes; here a real localhost HTTP
 //! server (TcpListener) answers the Rust `download_source` GET. Tar/tgz
 //! payloads are built in-test (minimal ustar writer + gzip stored-block
 //! writer) instead of shelling to `tar`/`gzip`, and ZIP payloads with an
-//! in-test stored-ZIP writer mirroring `tests/fixtures/zip.ts`.
+//! in-test stored-ZIP writer mirroring `tests/fixtures/zip`.
 //!
-//! Adaptations vs TS:
-//! - The provider-limit test in TS lies in-memory (`Content-Length`
+//! Adaptations vs upstream:
+//! - The provider-limit test in upstream lies in-memory (`Content-Length`
 //!   claims 11 MiB over a small body). On real HTTP that is a truncated
 //!   response, so here the tgz is genuinely ~11 MiB on the wire (see
 //!   the test): the default 10 MiB limit rejects it and the explicit
 //!   12 MiB `download_max_bytes` admits it. The lying-header case is
 //!   kept separately as a truncated-download test.
-//! - `SKILLS_EXTRACT_MAX_FILES=1` stubEnv in TS maps to the Rust option
+//! - `SKILLS_EXTRACT_MAX_FILES=1` stubEnv in upstream maps to the Rust option
 //!   field `extract_max_files: Some(1)` (the stub has no env seam reason
 //!   to prefer env here; the option is the public knob).
 
@@ -187,7 +187,7 @@ fn tar_entry(name: &str, mode: u32, is_dir: bool, data: &[u8]) -> Vec<u8> {
     let mut out = header.to_vec();
     out.extend_from_slice(data);
     let pad = (512 - (data.len() % 512)) % 512;
-    out.extend(std::iter::repeat(0u8).take(pad));
+    out.extend(std::iter::repeat_n(0u8, pad));
     out
 }
 
@@ -203,7 +203,7 @@ fn make_tar(entries: &[(&str, bool, &[u8])]) -> Vec<u8> {
             data,
         ));
     }
-    out.extend(std::iter::repeat(0u8).take(1024));
+    out.extend(std::iter::repeat_n(0u8, 1024));
     out
 }
 
@@ -236,7 +236,7 @@ fn put32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-/// Stored-ZIP writer mirroring tests/fixtures/zip.ts (single/multiple
+/// Stored-ZIP writer mirroring tests/fixtures/zip (single/multiple
 /// entries, per-entry unix mode).
 fn zip_file(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
@@ -351,7 +351,7 @@ fn current_umask() -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Tests (mirror tests/download-source.test.ts)
+// Tests (mirror tests/download-source.test)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -411,10 +411,10 @@ fn accepts_a_tgz_archive_download_without_relying_on_the_url_extension() {
 
 #[test]
 fn accepts_an_explicit_provider_download_size_limit_without_changing_the_default() {
-    // TS: Content-Length header lies at 11 MiB (over the 10 MiB default,
+    // upstream: Content-Length header lies at 11 MiB (over the 10 MiB default,
     // under the explicit 12 MiB limit) while the body is the real small
     // tgz. Real HTTP cannot do that (see the truncated-download test),
-    // and TS `downloadToFile` limits wire bytes (Content-Length header
+    // and upstream `downloadToFile` limits wire bytes (Content-Length header
     // and streamed byte count), not decompressed bytes. So pad
     // SKILL.md with repeating comment lines to a genuine 11 MiB: the
     // decompressed content and the `gzip_stored` wire bytes then both
@@ -554,7 +554,7 @@ fn keeps_the_executable_bit_of_zip_archive_entries() {
 
     #[cfg(unix)]
     {
-        // TS: mode('scripts/run.sh') == 0o755 & ~process.umask()
+        // upstream: mode('scripts/run.sh') == 0o755 & ~process.umask()
         assert_eq!(run_mode, 0o755 & !current_umask());
         assert_eq!(skill_mode & 0o111, 0);
     }
@@ -581,7 +581,7 @@ fn reports_unsafe_archive_paths_instead_of_treating_the_archive_as_unsupported()
 
 #[test]
 fn reports_archive_file_count_limit_errors_instead_of_treating_the_archive_as_unsupported() {
-    // TS fixture: 2 files, SKILLS_EXTRACT_MAX_FILES=1 -> Rust option Some(1).
+    // upstream fixture: 2 files, SKILLS_EXTRACT_MAX_FILES=1 -> Rust option Some(1).
     let contents = b"---\nname: limited\ndescription: Limited\n---\n".to_vec();
     let zip = zip_file(&[
         ("repo-main/skills/limited/SKILL.md", &contents, 0o100644),

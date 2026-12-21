@@ -1,23 +1,23 @@
-//! Ported from referenences/vendor/skills/src/commands/notion-test.test.ts
+//! Ported from referenences/vendor/skills/src/commands/notion-test.test
 //!
-//! Seam notes (TS injects `runNtn`/`download` fakes; Rust stubs have no
+//! Seam notes (upstream injects `runNtn`/`download` fakes; Rust stubs have no
 //! injection parameters):
 //! - Library cases run against a real fake `ntn` executable script on PATH
 //!   (tempdir bin dir, process PATH swapped under an env lock). The script
 //!   logs every argv line to $FAKE_NTN_LOG and answers routes exactly like
-//!   the TS fixtures, so call-arg assertions port 1:1.
+//!   the upstream fixtures, so call-arg assertions port 1:1.
 //! - Archive downloads (prepare/download cases) use a recording TcpListener
-//!   archive server on 127.0.0.1 serving a real .tgz; the TS `download`
+//!   archive server on 127.0.0.1 serving a real .tgz; the upstream `download`
 //!   spy assertion becomes "server saw GET /<file>.tgz" and the returned
 //!   root is the extracted dir checked on disk.
 //! - CLI cases pass the fake bin dir via run_cli env PATH override.
 //! - Stub-shape deviations to fix in /work/src/commands/notion_test.rs:
-//!   parse_notion_skill_url returns Option<Value> (TS: Option<String> page
+//!   parse_notion_skill_url returns Option<Value> (upstream: Option<String> page
 //!   id — asserted here via Value::String), fetch_notion_pack_directory
-//!   returns Vec<String> (TS: NotionDirectory{id,version_id,url} — asserted
+//!   returns Vec<String> (upstream: NotionDirectory{id,version_id,url} — asserted
 //!   via contained url), download_notion_url returns Result<PathBuf>
-//!   (TS: Option<DownloadedSource>, null for plain URLs — asserted is_err),
-//!   prepare_notion_pack_source() takes no options (TS: {yes, runNtn,
+//!   (upstream: Option<DownloadedSource>, null for plain URLs — asserted is_err),
+//!   prepare_notion_pack_source() takes no options (upstream: {yes, runNtn,
 //!   download, discover}) and PreparedNotionPackSource lacks root/temp dirs.
 use common::*;
 use serde_json::{json, Value};
@@ -143,12 +143,10 @@ impl FakeNtn {
         ])
     }
     fn cli_env(&self) -> HashMap<String, String> {
-        let mut m = env_of(&[
+        env_of(&[
             ("PATH", &self.path_with_old()),
-            ("FAKE_NTN_LOG", &self.log.to_string_lossy().into_owned()),
-        ]);
-        m.insert("DISABLE_TELEMETRY".into(), "1".into());
-        m
+            ("FAKE_NTN_LOG", &self.log.to_string_lossy()),
+        ])
     }
 }
 
@@ -301,7 +299,7 @@ fn does_not_treat_non_page_sources_as_notion_skill_urls() {
 #[test]
 fn builds_and_recognizes_lock_urls() {
     assert_eq!(notion_pack_url("pack-team"), "notion://packs/pack-team");
-    // TS percent-encodes the pack id in the lock URL.
+    // upstream percent-encodes the pack id in the lock URL.
     assert_eq!(notion_pack_url(">tO?"), "notion://packs/%3EtO%3F");
     assert_eq!(
         notion_page_url(PAGE_ID),
@@ -580,7 +578,7 @@ fn stages_selected_packs_as_one_grouped_local_install_source() {
         prepared.downloads[0].root_dir.display()
     );
 
-    // Staging root is the parent of packs/ (TS prepared.rootDir).
+    // Staging root is the parent of packs/ (upstream prepared.rootDir).
     let staging = prepared.downloads[0]
         .root_dir
         .parent()
@@ -890,7 +888,7 @@ fn downloads_locked_skill_page_through_fresh_ntn_directory_url() {
 fn leaves_other_urls_to_plain_download_without_calling_ntn() {
     let fake = fake_ntn("exit 99\n".into());
     let _env = fake.env();
-    // TS: downloadNotionUrl returns null for non-Notion URLs; the Rust stub
+    // upstream: downloadNotionUrl returns null for non-Notion URLs; the Rust stub
     // returns Result<PathBuf>, so plain-URL handling is an Err with no ntn call.
     let result = download_notion_url("https://example.com/skill.md");
     assert!(
@@ -977,7 +975,7 @@ fn cli_lists_packs_from_fake_ntn_on_path() {
 #[test]
 fn cli_explains_how_to_get_ntn_when_it_is_not_installed() {
     let empty_bin = tempfile::tempdir().unwrap();
-    let env = env_of(&[("PATH", &empty_bin.path().to_string_lossy().into_owned())]);
+    let env = env_of(&[("PATH", &empty_bin.path().to_string_lossy())]);
     let project = tempfile::tempdir().unwrap();
     let result = run_cli(
         &["add", "notion", "--list"],

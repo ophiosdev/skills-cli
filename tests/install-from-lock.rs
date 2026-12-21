@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/install-from-lock.test.ts
+//! Ported from referenences/vendor/skills/tests/install-from-lock.test
 mod common;
 use common::*;
 use skills::lock::local::{compute_legacy_skill_folder_hash, compute_skill_folder_hash};

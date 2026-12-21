@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/commands/update/relocation.test.ts
+//! Ported from referenences/vendor/skills/src/commands/update/relocation.test
 use skills::commands::update::relocation::{
     resolve_skill_locations, resolve_tree_skill_path, DiscoveredSkillLocation, LockSkillLocation,
 };

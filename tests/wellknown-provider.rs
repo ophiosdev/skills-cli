@@ -1,54 +1,53 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-provider.test.ts
+//! Ported from referenences/vendor/skills/tests/wellknown-provider.test
 //!
-//! TS stubs global `fetch` and a global AbortSignal timeout. Rust has no
+//! upstream stubs global `fetch` and a global AbortSignal timeout. Rust has no
 //! fetch or signal seam (`src/sources/wellknown.rs` is a stub set), so HTTP
 //! cases run against a recording `TcpListener` server below keyed by exact
 //! request path, and cases that need a header assert on the recorded
-//! request. JS `sha256:` digests are precomputed literals for the exact
+//! request. Upstream `sha256:` digests are precomputed literals for the exact
 //! fixture bytes (python3 `hashlib.sha256`); tar.gz/zip fixture bytes are
 //! python3-generated literals (USTAR tar + gzip, stored zip) with provenance
 //! in the comments at each constant.
 //!
 //! Seam adaptations forced by the current Rust stub shapes:
-//! - `RemoteSkill` has no `files` map (TS `skills[0].files.has(...)`), so
+//! - `RemoteSkill` has no `files` map (upstream `skills[0].files.has(...)`), so
 //!   supporting-file and archive-content asserts go through
 //!   `fetch_skill_by_entry -> WellKnownSkill.files` / `extract_tar_gz`, and
 //!   `fetch_all_skills` asserts are limited to name/install_name/source_url/
 //!   content/description.
 //! - `NormalizedWellKnownEntry` / `WellKnownSkillEntry` have no version,
 //!   `files[]`, baseUrl or wellKnownPath fields. `source_url` carries the
-//!   TS `artifactUrl` (v2) or legacy SKILL.md URL (v1) - the same value
+//!   upstream `artifactUrl` (v2) or legacy SKILL.md URL (v1) - the same value
 //!   `well_known_entry_source_url` records. Legacy supporting-file tests
 //!   therefore also serve the index at the base URL, so an implementation
 //!   that recovers `files[]` from the index (the only place it exists in
 //!   the stub world) can load them; no test encodes `files[]` in a struct
 //!   field that does not exist.
 //! - `DiscoveredWellKnownSkill` has only `file_paths` (no name/content, no
-//!   TS `load()`), so the discover-then-load test asserts the recorded
+//!   upstream `load()`), so the discover-then-load test asserts the recorded
 //!   request counts per call and loads supporting files via
-//!   `fetch_skill_by_entry`. The TS "SKILL.md fetched exactly once across
+//!   `fetch_skill_by_entry`. The upstream "SKILL.md fetched exactly once across
 //!   discover+load" reuse invariant is not expressible without `load()`.
-//! - `source_identifier(url) -> Option<String>` wraps the TS unconditional
-//!   string: invalid URLs map to `Some("unknown")` (the TS literal), and
+//! - `source_identifier(url) -> Option<String>` wraps the upstream unconditional
+//!   string: invalid URLs map to `Some("unknown")` (the upstream literal), and
 //!   `matches()` carries `Some("wellknown/<hostname>")` only when it matches.
 //! - `to_raw_url(base, path)`: `path` is joined onto `base` first (empty
-//!   path = base alone), then the TS `toRawUrl` logic applies to the joined
-//!   URL. All TS single-argument cases are asserted with `path == ""`.
-//! - Timeout cases: TS mocks `AbortSignal.timeout` to fire instantly.
+//!   path = base alone), then the upstream `toRawUrl` logic applies to the joined
+//!   URL. All upstream single-argument cases are asserted with `path == ""`.
+//! - Timeout cases: upstream mocks `AbortSignal.timeout` to fire instantly.
 //!   Against a real stalled server these run the implementation's real
-//!   timeouts (10s discovery / 30s file in TS) inside a worker thread with
-//!   a 45s ceiling, mirroring TS `settlesQuickly`.
-//! - The TS unsafe-artifact-URL table's `http://` entry is dropped: it is
+//!   timeouts (10s discovery / 30s file in upstream) inside a worker thread with
+//!   a 45s ceiling, mirroring upstream `settlesQuickly`.
+//! - The upstream unsafe-artifact-URL table's `http://` entry is dropped: it is
 //!   only forbidden on an *https* index, and every Rust fixture server is
-//!   plain http (where TS allows http artifacts). `data:`/`file:` kept.
-//! - `provider.id` / `displayName` TS asserts have no fields on the Rust
+//!   plain http (where upstream allows http artifacts). `data:`/`file:` kept.
+//! - `provider.id` / `displayName` upstream asserts have no fields on the Rust
 //!   `WellKnownProvider` stub struct; dropped.
 //! - Executable-bit-on-install is asserted on the fetched
 //!   `WellKnownSkill.executables` / per-file flags plus the installed file
 //!   modes via `install_well_known_skill_for_agent` (agent `amp`, copy),
-//!   which is the Rust seam for TS `installWellKnownSkillForAgent`.
+//!   which is the Rust seam for upstream `installWellKnownSkillForAgent`.
 mod common;
-use common::*;
 use serde_json::{json, Value};
 use skills::diagnostics::Diagnostic;
 use skills::sources::parser::parse_source;
@@ -62,7 +61,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -224,15 +223,6 @@ impl Drop for EnvGuard {
 #[derive(Debug, Clone)]
 struct Recorded {
     path: String,
-    headers: Vec<(String, String)>,
-}
-impl Recorded {
-    fn header(&self, name: &str) -> Option<String> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.clone())
-    }
 }
 struct Resp {
     status: u16,
@@ -347,12 +337,6 @@ impl Server {
             .map(|r| r.path.clone())
             .collect()
     }
-    fn recorded(&self) -> Vec<Recorded> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
     fn count_ending(&self, suffix: &str) -> usize {
         self.paths().iter().filter(|p| p.ends_with(suffix)).count()
     }
@@ -382,13 +366,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Recorded {
     }
     let text = String::from_utf8_lossy(&buf).into_owned();
     let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
-    let mut headers = Vec::new();
-    for line in text.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
-    Recorded { path, headers }
+    Recorded { path }
 }
 fn stall(stream: &mut std::net::TcpStream, shutdown: &Arc<AtomicBool>) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
@@ -479,7 +457,7 @@ fn oversized_index_body() -> String {
 }
 fn gz_zero_bomb() -> Vec<u8> {
     // gzip (fixed-Huffman deflate) of 1 + 258*210000 zero bytes
-    // (> MAX_TAR_BYTES = 50MiB + 1004*512), generated like TS
+    // (> MAX_TAR_BYTES = 50MiB + 1004*512), generated like upstream
     // gzipSync(Buffer.alloc(60MiB)) but without embedding 60KB.
     // Bit-reversed canonical fixed codes (LSB-first emission):
     // literal 0 -> 12/8, literal 285 (length 258) -> 163/8,
@@ -536,7 +514,7 @@ fn gz_zero_bomb() -> Vec<u8> {
     }
     let mut crc: u32 = 0xFFFF_FFFF;
     for _ in 0..total {
-        crc = table[((crc ^ 0) & 0xff) as usize] ^ (crc >> 8);
+        crc = table[(crc & 0xff) as usize] ^ (crc >> 8);
     }
     crc ^= 0xFFFF_FFFF;
     let mut out = vec![31u8, 139, 8, 0, 0, 0, 0, 0, 0, 3];
@@ -870,7 +848,7 @@ fn hides_string_metadata_internal_skills() {
 
 #[test]
 fn bounds_well_known_discovery_with_a_shared_timeout_signal() {
-    // TS: AbortSignal.timeout mocked already-aborted; fetch throws the
+    // upstream: AbortSignal.timeout mocked already-aborted; fetch throws the
     // timeout reason and discovery resolves []. Rust analogue: the index
     // route stalls forever; discovery must give up on its own.
     let server = Server::start(|req| {
@@ -1075,7 +1053,7 @@ fn loads_supporting_files_only_after_selection_and_reuses_the_discovered_skill_m
     assert_eq!(server.count_ending("/legacy-skill/SKILL.md"), 1);
     assert_eq!(server.count_ending("/references/example.bin"), 0);
 
-    // TS load() reuses the discovered SKILL.md (still 1 fetch, bytes intact).
+    // upstream load() reuses the discovered SKILL.md (still 1 fetch, bytes intact).
     // The Rust stub has no load() on DiscoveredWellKnownSkill, so loading
     // goes through fetch_skill_by_entry: it re-fetches SKILL.md once more
     // and loads the supporting file. Binary content is asserted as the
@@ -1185,7 +1163,7 @@ fn rejects_supporting_file_request_and_body_failures() {
             "Failed to download \"references/README.md\" for skill \"legacy-skill\". The skill cannot be installed without all listed files.",
             "failure={failure}"
         );
-        // TS asserts the private network/body detail never leaks.
+        // upstream asserts the private network/body detail never leaks.
         assert!(
             !err_text(&err).contains("private"),
             "failure={failure} err={err:?}"
@@ -1529,7 +1507,7 @@ fn parses_max_index_size_values() {
 
 #[test]
 fn rejects_invalid_max_index_size_values() {
-    // Rust stub returns u64; TS `null` maps to 0.
+    // Rust stub returns u64; upstream `null` maps to 0.
     let strings = [
         "not-a-size",
         "0",
@@ -1687,7 +1665,7 @@ fn supports_v0_2_0_archive_entries_after_digest_verification() {
         "/downloads/archive-skill.tar.gz",
         ARCHIVE_TAR_GZ_DIGEST,
     );
-    // entry.url is relative in TS; fetch_skill_by_entry resolves it against
+    // entry.url is relative in upstream; fetch_skill_by_entry resolves it against
     // the base/index like fetch_all_skills does.
     let skill = PROVIDER.fetch_skill_by_entry(&server.base, &entry).unwrap();
     assert!(
@@ -1728,7 +1706,7 @@ fn bounds_the_decompressed_size_of_a_tar_gz_archive() {
 
 #[test]
 fn ignores_v020_entries_with_unsafe_artifact_urls() {
-    // http:// case dropped (see header): TS only forbids it on https indexes.
+    // http:// case dropped (see header): upstream only forbids it on https indexes.
     for url in ["data:text/plain,hello", "file:///etc/hosts"] {
         let index = json!({"$schema": SCHEMA_V2, "skills": [{
             "name": "bad-skill", "type": "skill-md", "description": "Bad skill.",
@@ -1937,4 +1915,4 @@ fn should_parse_direct_skill_md_url_as_well_known_no_more_direct_url_type() {
 
 // keep HashMap import used by future fixture maps without warnings
 #[allow(dead_code)]
-fn _unused(_: &HashMap<String, String>, _: &PathBuf, _: HashSet<String>) {}
+fn _unused(_: &HashMap<String, String>, _: &Path, _: HashSet<String>) {}

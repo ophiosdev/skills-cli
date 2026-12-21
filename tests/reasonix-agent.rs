@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/reasonix-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/reasonix-agent.test
 use skills::agents::definitions::{detect_installed_agents, get_agent};
 use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::types::{AgentType, InstallMode, Skill};
@@ -43,7 +43,7 @@ fn lossy(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-// TS injects platform via vi.mock('os'); the Rust stub has no platform seam.
+// upstream injects platform via vi.mock('os'); the Rust stub has no platform seam.
 // The non-Windows branch is asserted on every non-Windows host (linux and
 // darwin share it); Windows-only branches are cfg(windows), not simulated.
 #[cfg(not(windows))]

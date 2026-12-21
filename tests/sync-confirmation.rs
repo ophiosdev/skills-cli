@@ -1,12 +1,12 @@
-//! Ported from referenences/vendor/skills/tests/sync-confirmation.test.ts
+//! Ported from referenences/vendor/skills/tests/sync-confirmation.test
 //!
-//! Deviation: the TS tests mock `confirm` and mutate files inside the mock
+//! Deviation: the upstream tests mock `confirm` and mutate files inside the mock
 //! while the prompt is open. `run_cli_with_input` pre-buffers all input, so
 //! it cannot interleave a mutation between the prompt appearing and the
 //! answer being consumed. `run_sync_with_confirm` below therefore spawns
 //! the CLI using the harness helpers from `common` (`cli_bin`, env builders,
 //! `strip_ansi`), waits until the prompt text appears, runs the same
-//! mutation/assertions the TS mock performed, and only then sends the same
+//! mutation/assertions the upstream mock performed, and only then sends the same
 //! keystrokes (`y`/`n` plus newline) the mock's boolean return represents.
 //! `expect(confirm).toHaveBeenCalledOnce()` is approximated by observing
 //! the prompt before sending the single answer.
@@ -97,7 +97,7 @@ fn prompt_seen(stdout_buf: &[u8], stderr_buf: &[u8]) -> bool {
         || strip_ansi(&String::from_utf8_lossy(stderr_buf)).contains("Proceed with sync?")
 }
 
-/// Spawn `sync`, wait for the confirmation prompt, run `during` (the TS
+/// Spawn `sync`, wait for the confirmation prompt, run `during` (the upstream
 /// mocked-`confirm` body), then send `answer` (`"y"` or `"n"`).
 /// Returns the CLI result and whether the prompt was seen before answering.
 fn run_sync_with_confirm<F: FnOnce()>(
@@ -216,7 +216,7 @@ fn assert_prompt_and_exit(result: &CliResult, prompt_seen: bool) {
     );
 }
 
-// TS `it.each([true, false])` body, run by the two tests below.
+// upstream `it.each([true, false])` body, run by the two tests below.
 fn declined_keeps_stale_skills(has_work: bool) {
     let (_root, project, note, lock_path) = setup_project();
     write_file(

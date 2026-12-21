@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/pi-agent.test.ts
+//! Ported from referenences/vendor/skills/tests/pi-agent.test
 use skills::agents::definitions::{get_agent, is_universal_agent};
 use skills::types::AgentType;
 use std::ffi::OsString;

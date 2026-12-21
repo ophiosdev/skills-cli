@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/remove-global-lockfile.test.ts
+//! Ported from referenences/vendor/skills/tests/remove-global-lockfile.test
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};

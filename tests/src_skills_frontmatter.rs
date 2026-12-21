@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/src/skills/frontmatter.test.ts - step 1: tests only, lib is todo!() stubs.
+//! Ported from referenences/vendor/skills/src/skills/frontmatter.test - step 1: tests only, lib is todo!() stubs.
 use serde_json::json;
 use skills::skills::frontmatter::{parse_frontmatter, set_frontmatter_name};
 use skills::skills::frontmatter_fast::{parse_frontmatter_async, try_fast_parse_simple_yaml};
@@ -18,10 +18,10 @@ fn reads_yaml_lf_crlf_and_bom() {
     }
 }
 #[test]
-fn leaves_javascript_frontmatter_unsupported() {
+fn leaves_unknown_frontmatter_unsupported() {
     for p in ["", "\u{feff}"] {
         let raw = format!(
-            "{p}---js\n({{ name: \"example\", description: \"Example skill\" }})\n---\n# Body"
+            "{p}---zz\n({{ name: \"example\", description: \"Example skill\" }})\n---\n# Body"
         );
         let got = parse_frontmatter(&raw).unwrap();
         assert!(got.data.is_empty());
@@ -176,13 +176,9 @@ fn delegates_invalid_yaml_errors() {
 #[test]
 fn handles_unicode_and_embedded_line_separators_in_yaml() {
     for sep in ["\r", "\u{2028}", "\u{2029}"] {
-        let body = format!("name: {}evil", " ".repeat(4_000));
+        let body = format!("name: {}{}evil", " ".repeat(4_000), sep);
         assert!(try_fast_parse_simple_yaml(&body).is_none());
-        let raw = format!(
-            "---\nname: {}{}evil\ndescription: ok\n---\n# Body\n",
-            " ".repeat(4_000),
-            sep
-        );
+        let raw = format!("---\n{body}\ndescription: ok\n---\n# Body\n");
         let start = std::time::Instant::now();
         let _ = parse_frontmatter_async(&raw);
         assert!(start.elapsed().as_millis() < 500);

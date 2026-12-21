@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/pack-pointers.test.ts
+//! Ported from referenences/vendor/skills/tests/pack-pointers.test
 mod common;
 use common::*;
 use serde_json::{json, Value};
@@ -8,7 +8,7 @@ use skills::sources::wellknown::{WellKnownFileContent, WellKnownSkill, WellKnown
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// TS `WellKnownSkill` carries description/content/installName/sourceUrl/
+/// upstream `WellKnownSkill` carries description/content/installName/sourceUrl/
 /// providerId/sourceIdentifier/files/indexEntry{...,files}. The Rust stub
 /// narrows it to name/files/executables/index_entry; the pointer API only
 /// reads `index_entry.source`, so fixtures set exactly that (plus the
@@ -120,7 +120,7 @@ fn reads_text_files_only_skipping_symlinks_and_excluded_dirs() {
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(base.join("kit/a.tsx"), base.join("link.tsx")).unwrap();
 
-    // TS collectSkillsShFiles returns {path, contents}; the Rust stub returns
+    // upstream collectSkillsShFiles returns {path, contents}; the Rust stub returns
     // paths only (Vec<PathBuf>). Assert the same literal relative path set.
     let files = collect_skills_sh_files(Path::new(base));
     let mut paths: Vec<String> = files

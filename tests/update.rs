@@ -1,14 +1,14 @@
-//! Ported from referenences/vendor/skills/tests/update.test.ts
+//! Ported from referenences/vendor/skills/tests/update.test
 //!
-//! TS has 71 plain `it` cases plus 2 `it.each` blocks (2 cases each) = 75
+//! upstream has 71 plain `it` cases plus 2 `it.each` blocks (2 cases each) = 75
 //! executable cases across describes updateProjectSkills (incl. flagged-audit
 //! nested describe), updateGlobalSkills (incl. cannot-be-checked nested
 //! describe), runUpdate exit status, check, tips for --prune/--discover,
 //! skillPath casing self-healing, and parseUpdateOptions.
 //!
-//! Mock-only TS areas with NO Rust seam in this subprocess harness — documented
+//! Mock-only upstream areas with NO Rust seam in this subprocess harness — documented
 //! here, deliberately NOT faked with placeholder assertions:
-//! - Security-audit flagged updates (project x5, global x1): TS mocks
+//! - Security-audit flagged updates (project x5, global x1): upstream mocks
 //!   `findFlaggedAudits` and answers the `p.confirm` "Install the update for
 //!   ... anyway?" prompt. There is no seam to inject a flagged audit into the
 //!   CLI subprocess, and the skills.sh audit endpoint is not a local fixture.
@@ -16,7 +16,7 @@
 //!   bypass-installs test are ported.
 //! - `p.confirm` TTY deletion prompts: prompt-to-remove (project), prompt-
 //!   to-remove (global), and the interactive prune-tip declined/confirmed
-//!   cases. `run_cli` stdin is a pipe (non-TTY), exactly like the TS
+//!   cases. `run_cli` stdin is a pipe (non-TTY), exactly like the upstream
 //!   isTTY=false cases, so only the non-interactive equivalents can run.
 //! - Hardcoded `api.github.com` GitHub Trees API mocks (`fetchRepoTree`):
 //!   plugin-skill-in-tree, per-ref trees, casing-heal tree assertions,
@@ -36,7 +36,7 @@
 //! Stub shapes assumed (see report for the central change list):
 //! `commands::update::source::build_*` return `Option<String>` (already the
 //! stub shape; those helpers are ported in tests/src_commands_update_source.rs
-//! and not duplicated here), `prune::PruneLockEntry` still lacks the TS
+//! and not duplicated here), `prune::PruneLockEntry` still lacks the upstream
 //! computedHash/commit/skillName fields, so the prune literals that require
 //! them (local source, missing source/path/commit, renamed) cannot be
 //! constructed purely yet — only the four literals reachable with the current
@@ -65,7 +65,7 @@ use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Local GitHub API stub: 404 for every path, so a GitHub-source update falls
-// back to cloning (the TS "authenticated API access unavailable" case).
+// back to cloning (the upstream "authenticated API access unavailable" case).
 // ---------------------------------------------------------------------------
 
 struct Api404 {
@@ -151,7 +151,6 @@ fn combined(r: &CliResult) -> String {
 
 struct Fx {
     _root: tempfile::TempDir,
-    root_path: PathBuf,
     project: PathBuf,
     home: PathBuf,
     repo: PathBuf,
@@ -171,7 +170,6 @@ impl Fx {
         let fx = Self {
             url: file_url(&repo),
             _root: root,
-            root_path,
             project,
             home,
             repo,
@@ -334,15 +332,6 @@ impl Fx {
         );
     }
 
-    fn remove_project_installed(&self, name: &str) {
-        for base in [".claude/skills", ".agents/skills"] {
-            let dir = self.project.join(base).join(name);
-            if dir.exists() {
-                fs::remove_dir_all(dir).unwrap();
-            }
-        }
-    }
-
     fn remove_global_installed(&self, name: &str) {
         for base in [".agents/skills", ".claude/skills"] {
             let dir = self.home.join(base).join(name);
@@ -363,7 +352,10 @@ impl Fx {
     }
 
     fn global_installed(&self, name: &str) -> String {
-        fs::read_to_string(self.home.join(".agents/skills").join(name).join("SKILL.md")).unwrap()
+        // `add -g -a claude-code` installs a copy in the agent dir (no canonical
+        // copy, same as upstream copy mode); crafted canonical installs live in
+        // ~/.agents/skills. Accept either location, canonical first.
+        self.global_installed_any(name)
     }
 
     fn global_installed_any(&self, name: &str) -> String {
@@ -420,7 +412,7 @@ fn g_entry(
 }
 
 // ---------------------------------------------------------------------------
-// Pure helpers: parseUpdateOptions (TS describe parseUpdateOptions + flags)
+// Pure helpers: parseUpdateOptions (upstream describe parseUpdateOptions + flags)
 // ---------------------------------------------------------------------------
 
 fn args(v: &[&str]) -> Vec<String> {
@@ -441,7 +433,7 @@ fn parse_rejects_unknown_short_option() {
 
 #[test]
 fn parse_accepts_documented_scope_flags_and_skill_names_literal() {
-    // TS literal: parseUpdateOptions(['-g', '-y', 'alpha'])
+    // upstream literal: parseUpdateOptions(['-g', '-y', 'alpha'])
     assert_eq!(
         parse_update_options(&args(&["-g", "-y", "alpha"])).unwrap(),
         UpdateCheckOptions {
@@ -464,7 +456,6 @@ fn parse_accepts_all_documented_long_flags() {
             "--discover",
             "--bypass-audit",
             "--audit",
-            "--no-telemetry",
             "--no-config",
             "--source",
             "owner/repo",
@@ -480,7 +471,6 @@ fn parse_accepts_all_documented_long_flags() {
             discover: true,
             bypass_audit: true,
             audit: true,
-            no_telemetry: true,
             no_config: true,
             source: Some("owner/repo".into()),
             skills: vec!["alpha".into(), "beta".into()],
@@ -493,7 +483,6 @@ fn parse_accepts_all_documented_long_flags() {
         ("--discover", "discover"),
         ("--bypass-audit", "bypass_audit"),
         ("--audit", "audit"),
-        ("--no-telemetry", "no_telemetry"),
         ("--no-config", "no_config"),
     ] {
         let o = parse_update_options(&args(&[flag])).unwrap();
@@ -505,7 +494,6 @@ fn parse_accepts_all_documented_long_flags() {
             o.discover,
             o.bypass_audit,
             o.audit,
-            o.no_telemetry,
             o.no_config,
         ]
         .iter()
@@ -754,7 +742,7 @@ fn skipped(source_url: &str, source_type: &str, r#ref: Option<&str>) -> SkippedS
 
 #[test]
 fn get_install_source_returns_full_url_and_ref() {
-    // TS returns the FULL sourceUrl, never an owner/repo shorthand.
+    // upstream returns the FULL sourceUrl, never an owner/repo shorthand.
     assert_eq!(
         get_install_source(&skipped(
             "https://github.com/owner/repo.git",
@@ -817,7 +805,7 @@ fn get_install_source_splits_well_known_url() {
 
 // ---------------------------------------------------------------------------
 // Pure helpers: pruneSkipReason literals reachable with the current stub
-// struct, and skipAgentsWithoutGlobalDir promptscript cases (TS it.each).
+// struct, and skipAgentsWithoutGlobalDir promptscript cases (upstream it.each).
 // The "Skipping ...: no global skills directory" notice count has no pure
 // seam (the Rust fn returns only the agent list); it is covered by CLI
 // tests in tests/global-agent-skip.rs / tests/update-global-agent.rs.
@@ -877,7 +865,7 @@ fn prune_skip_reason_without_trusted_hash_literal() {
 
 #[test]
 fn skip_agents_without_global_dir_promptscript_mixed_selection() {
-    // TS it.each: detected [claude-code, promptscript] -> [claude-code].
+    // upstream it.each: detected [claude-code, promptscript] -> [claude-code].
     assert_eq!(
         skip_agents_without_global_dir(
             &[AgentType::ClaudeCode, AgentType::Promptscript],
@@ -890,7 +878,7 @@ fn skip_agents_without_global_dir_promptscript_mixed_selection() {
 
 #[test]
 fn skip_agents_without_global_dir_promptscript_only_fallback() {
-    // TS it.each: detected [promptscript] -> [promptscript] (no agent in the
+    // upstream it.each: detected [promptscript] -> [promptscript] (no agent in the
     // selection supports a global install, so the selection is kept intact).
     assert_eq!(
         skip_agents_without_global_dir(&[AgentType::Promptscript], true, false),
@@ -913,7 +901,7 @@ fn skip_agents_without_global_dir_promptscript_only_fallback() {
 
 #[test]
 fn project_update_skips_deletion_non_interactive_and_prints_prune_tip() {
-    // TS: skip deletion in non-interactive mode (--yes) +
+    // upstream: skip deletion in non-interactive mode (--yes) +
     // tips: --prune tip when deleted project skills are skipped.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -928,7 +916,7 @@ fn project_update_skips_deletion_non_interactive_and_prints_prune_tip() {
     ok(&r);
     assert!(r.stdout.contains("deleted upstream"), "{}", r.stdout);
     assert!(
-        r.stdout.contains("npx skills update -p --prune"),
+        r.stdout.contains("skills update -p --prune"),
         "{}",
         r.stdout
     );
@@ -938,7 +926,7 @@ fn project_update_skips_deletion_non_interactive_and_prints_prune_tip() {
 
 #[test]
 fn project_update_skips_deletion_when_stdin_is_not_a_tty() {
-    // TS: skip deletion when isTTY is false (no --yes either). The harness
+    // upstream: skip deletion when isTTY is false (no --yes either). The harness
     // stdin is a pipe, so run_cli exercises the non-interactive branch.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -952,7 +940,7 @@ fn project_update_skips_deletion_when_stdin_is_not_a_tty() {
     let r = fx.cli(&["update", "-p"]);
     ok(&r);
     assert!(
-        r.stdout.contains("npx skills update -p --prune"),
+        r.stdout.contains("skills update -p --prune"),
         "{}",
         r.stdout
     );
@@ -962,7 +950,7 @@ fn project_update_skips_deletion_when_stdin_is_not_a_tty() {
 
 #[test]
 fn project_update_keeps_deep_skill_via_full_depth_discovery() {
-    // TS: uses full-depth discovery for project deletion checks — the deep
+    // upstream: uses full-depth discovery for project deletion checks — the deep
     // plugin skill is still there, so it is neither deleted nor reinstalled.
     let fx = Fx::new();
     let deep = "plugins/help-me-read/skills/help-me-read";
@@ -1009,7 +997,7 @@ fn project_update_reinstalls_relocated_skill_with_unchanged_content() {
 
 #[test]
 fn project_update_does_not_reinstall_unchanged_skill() {
-    // Also covers TS runUpdate exit status: success leaves exit code 0.
+    // Also covers upstream runUpdate exit status: success leaves exit code 0.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
     fx.commit("v1");
@@ -1057,7 +1045,7 @@ fn project_update_reinstalls_only_changed_skills() {
 
 #[test]
 fn project_update_bypass_audit_flag_installs_changed_skill() {
-    // Behavioural half of TS "skips security audit checks under --bypass-audit";
+    // Behavioural half of upstream "skips security audit checks under --bypass-audit";
     // the flagged-audit invocation itself has no Rust seam (see header).
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1141,7 +1129,7 @@ fn project_update_uses_locked_path_when_generic_git_mirror_exists() {
 
 #[test]
 fn run_update_sets_nonzero_exit_code_when_clone_fails() {
-    // TS: does not reinstall project skills when source discovery fails +
+    // upstream: does not reinstall project skills when source discovery fails +
     // runUpdate exit status: non-zero when requested updates fail.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1207,7 +1195,7 @@ fn project_update_normalizes_github_shorthand_and_keeps_deep_path() {
 
 #[test]
 fn project_update_reinstalls_eve_root_and_recorded_subagent() {
-    // TS: reinstalls into the Eve subagents recorded at install time
+    // upstream: reinstalls into the Eve subagents recorded at install time
     // (root '' plus 'research'). Pattern mirrors tests/update-global-agent.rs.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1263,7 +1251,7 @@ fn project_update_reinstalls_eve_root_and_recorded_subagent() {
 
 #[test]
 fn project_update_root_blob_compares_only_skill_file() {
-    // TS: compares root blob installs using only the installed skill file —
+    // upstream: compares root blob installs using only the installed skill file —
     // a README-only upstream change is not an update for a skill-file-scoped
     // lock entry.
     let fx = Fx::new();
@@ -1368,7 +1356,7 @@ fn project_update_rejects_generic_git_shorthand_without_source_url() {
 
 #[test]
 fn global_update_skips_deletion_non_interactive_without_prune_tip() {
-    // Non-interactive equivalent of TS global prompt-to-remove, plus tips:
+    // Non-interactive equivalent of upstream global prompt-to-remove, plus tips:
     // no --prune tip for global deleted skills.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1388,7 +1376,7 @@ fn global_update_skips_deletion_non_interactive_without_prune_tip() {
 
 #[test]
 fn global_update_with_prune_keeps_deleted_skill_it_cannot_verify() {
-    // TS: keeps global deleted skills when --prune cannot verify contents.
+    // upstream: keeps global deleted skills when --prune cannot verify contents.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
     fx.skill("skills/beta", "beta", "beta-v1");
@@ -1460,7 +1448,7 @@ fn global_update_reinstalls_relocated_skill_with_unchanged_content() {
 
 #[test]
 fn global_update_keeps_deep_github_plugin_skill_not_reported_deleted() {
-    // Clone-path equivalent of TS "does not report a locked plugin skill as
+    // Clone-path equivalent of upstream "does not report a locked plugin skill as
     // deleted when it exists in the GitHub tree".
     let fx = Fx::new();
     let deep = "plugins/help-me-read/skills/help-me-read";
@@ -1508,7 +1496,7 @@ fn global_update_uses_full_depth_for_non_github_deletion_checks() {
 
 #[test]
 fn global_update_checks_same_repo_refs_independently() {
-    // Clone-path equivalent of TS per-ref GitHub Trees grouping: skill-b on
+    // Clone-path equivalent of upstream per-ref GitHub Trees grouping: skill-b on
     // v2 must not be checked (and reported deleted) against v1's tree.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1556,7 +1544,7 @@ fn global_update_checks_same_repo_refs_independently() {
 
 #[test]
 fn global_update_falls_back_to_clone_when_github_api_unavailable() {
-    // TS: checks a private GitHub update by cloning when authenticated API
+    // upstream: checks a private GitHub update by cloning when authenticated API
     // access is unavailable. The 404 API stub forces the same fallback.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1752,18 +1740,20 @@ fn global_update_keeps_locked_ref_when_refetching() {
     fx.skill("skills/alpha", "alpha", "v2ref");
     fx.commit("v2ref");
     fx.git(&["checkout", "-b", "pinned"]);
-    let pinned_hash = fx.folder_hash("skills/alpha");
     fx.git(&["checkout", "-"]);
     fx.skill("skills/alpha", "alpha", "v3main");
     fx.commit("v3main");
 
     fx.craft_global_installed("alpha", "alpha", "v1old");
+    // Lock hash predates the pinned tip (upstream: 'old-hash' vs tree 'new-hash'), so
+    // the pinned ref is refetched and its v2ref content wins over main's v3main.
+    let old_hash = compute_skill_folder_hash(&fx.home.join(".agents/skills/alpha")).unwrap();
     let mut entry = g_entry(
         &fx.url.clone(),
         Some(&fx.url.clone()),
         "git",
         "skills/alpha/SKILL.md",
-        &pinned_hash,
+        &old_hash,
     );
     entry["ref"] = serde_json::json!("pinned");
     fx.write_global_lock(&serde_json::json!({"version": 3, "skills": {"alpha": entry}}));
@@ -1845,7 +1835,7 @@ fn global_update_reinstalls_copied_skill_as_copy() {
 
 #[test]
 fn global_update_updates_multiple_changed_skills_in_one_run() {
-    // Behavioural half of TS "fetches every global update before installing
+    // Behavioural half of upstream "fetches every global update before installing
     // any" (batching/audit ordering internals have no subprocess seam).
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -1969,7 +1959,7 @@ fn global_skipped_listing_replaces_all_up_to_date_message() {
     );
     assert!(
         r.stdout
-            .contains("npx skills add https://github.com/other/repo.git -g -y"),
+            .contains("skills add https://github.com/other/repo.git -g -y"),
         "{}",
         r.stdout
     );
@@ -2094,7 +2084,7 @@ fn check_global_reports_update_without_installing() {
 }
 
 // ---------------------------------------------------------------------------
-// CLI: --discover tips (clone-path equivalents of the TS tree tips)
+// CLI: --discover tips (clone-path equivalents of the upstream tree tips)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -2111,7 +2101,7 @@ fn discover_tip_printed_for_new_global_skill() {
     assert!(r.stdout.contains("1 new skill available"), "{}", r.stdout);
     assert!(r.stdout.contains("beta"), "{}", r.stdout);
     assert!(
-        r.stdout.contains("npx skills update -g --discover"),
+        r.stdout.contains("skills update -g --discover"),
         "{}",
         r.stdout
     );
@@ -2139,7 +2129,7 @@ fn discover_tip_truncates_long_new_skill_list() {
         r.stdout
     );
     assert!(
-        r.stdout.contains("npx skills update -g --discover"),
+        r.stdout.contains("skills update -g --discover"),
         "{}",
         r.stdout
     );
@@ -2147,7 +2137,7 @@ fn discover_tip_truncates_long_new_skill_list() {
 
 #[test]
 fn discover_tip_ignores_locked_mirror() {
-    // Clone-path half of TS "ignores repo-installed project skills and locked
+    // Clone-path half of upstream "ignores repo-installed project skills and locked
     // mirrors in GitHub tree --discover tips" (the tree-filter half needs the
     // hardcoded Trees seam; see header).
     let fx = Fx::new();
@@ -2177,7 +2167,7 @@ fn discover_tip_printed_for_new_project_skill() {
     assert!(r.stdout.contains("1 new skill available"), "{}", r.stdout);
     assert!(r.stdout.contains("beta"), "{}", r.stdout);
     assert!(
-        r.stdout.contains("npx skills update -p --discover"),
+        r.stdout.contains("skills update -p --discover"),
         "{}",
         r.stdout
     );
@@ -2199,7 +2189,7 @@ fn pin_project_commit(fx: &Fx) {
 
 #[test]
 fn project_update_pinned_commit_up_to_date_without_changes() {
-    // TS: skips cloning when getRemoteHeadCommit matches all pinned commits.
+    // upstream: skips cloning when getRemoteHeadCommit matches all pinned commits.
     // Observable behaviour: an unchanged, pinned, tracked skill is simply
     // up to date with exit 0.
     let fx = Fx::new();
@@ -2219,7 +2209,7 @@ fn project_update_pinned_commit_up_to_date_without_changes() {
 
 #[test]
 fn project_update_clones_when_locked_hash_differs_despite_pinned_commit() {
-    // TS: clones when locked computedHash differs from installed files even
+    // upstream: clones when locked computedHash differs from installed files even
     // if the pinned commit still matches HEAD. A stale zero hash forces the
     // clone path, which reinstalls and records the real folder hash.
     let fx = Fx::new();
@@ -2243,7 +2233,7 @@ fn project_update_clones_when_locked_hash_differs_despite_pinned_commit() {
 
 #[test]
 fn project_update_still_discovers_new_skills_with_pinned_commit_when_discover_flag() {
-    // TS: still clones when --discover is passed even if the remote HEAD
+    // upstream: still clones when --discover is passed even if the remote HEAD
     // matches the pin — observable because the new skill gets installed.
     let fx = Fx::new();
     fx.skill("skills/alpha", "alpha", "alpha-v1");
@@ -2265,7 +2255,7 @@ fn project_update_still_discovers_new_skills_with_pinned_commit_when_discover_fl
 }
 
 // ---------------------------------------------------------------------------
-// CLI: skillPath casing self-healing (clone-path equivalents of the TS
+// CLI: skillPath casing self-healing (clone-path equivalents of the upstream
 // GitHub Trees cases; tree-internal assertions have no seam — see header)
 // ---------------------------------------------------------------------------
 
@@ -2329,7 +2319,7 @@ fn global_check_does_not_heal_casing_but_update_does() {
 
 #[test]
 fn global_update_skips_ambiguous_case_variant_paths() {
-    // TS: falls back to clone when multiple case-variant paths exist in the
+    // upstream: falls back to clone when multiple case-variant paths exist in the
     // tree. Observable clone outcome: ambiguous skills are skipped, neither
     // deleted nor migrated to either variant.
     let fx = Fx::new();

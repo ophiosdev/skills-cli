@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/invalid-local-lock.test.ts
+//! Ported from referenences/vendor/skills/tests/invalid-local-lock.test
 mod common;
 use common::*;
 use std::fs;

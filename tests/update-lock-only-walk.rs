@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/update-lock-only-walk.test.ts
+//! Ported from referenences/vendor/skills/tests/update-lock-only-walk.test
 mod common;
 use common::*;
 use std::fs;
@@ -246,7 +246,7 @@ fn reports_a_locked_skill_that_is_gone_upstream() {
     assert!(result
         .stdout
         .contains("appear to have been deleted upstream"));
-    assert!(result.stdout.contains("npx skills update -p --prune"));
+    assert!(result.stdout.contains("skills update -p --prune"));
     assert!(!result.stdout.contains("Updated alpha"));
     assert_eq!(
         fx.lock_skills()["alpha"]["skillPath"].as_str(),
@@ -261,7 +261,7 @@ fn prunes_an_unchanged_deleted_skill_only_when_prune_is_requested() {
     fx.remove_upstream_skills();
     let result = fx.prune();
     assert_eq!(result.exit_code, 0);
-    assert!(!result.stdout.contains("npx skills update -p --prune"));
+    assert!(!result.stdout.contains("skills update -p --prune"));
     assert!(!fx.project.join(".claude/skills/alpha").exists());
     assert!(!fx.project.join(".agents/skills/alpha").exists());
     assert!(fx.lock_skills().get("alpha").is_none());
@@ -271,7 +271,7 @@ fn prunes_an_unchanged_deleted_skill_only_when_prune_is_requested() {
 #[test]
 fn keeps_the_lock_and_canonical_copy_when_an_agent_path_cannot_be_removed() {
     if is_root() {
-        return; // TS: it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)
+        return; // upstream: it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)
     }
     let fx = Fx::new();
     let installed = run_cli(

@@ -1,4 +1,4 @@
-//! Ported from referenences/vendor/skills/tests/root-level-lock-hash.test.ts
+//! Ported from referenences/vendor/skills/tests/root-level-lock-hash.test
 mod common;
 use common::*;
 use std::fs;
@@ -38,7 +38,7 @@ fn supporting_file_change_changes_computed_lock_hash() {
     let second_project = dir.path().join("pb");
     fs::create_dir_all(&first_project).unwrap();
     fs::create_dir_all(&second_project).unwrap();
-    // TS mocks cloneRepo per install; the CLI equivalent clones each local
+    // upstream mocks cloneRepo per install; the CLI equivalent clones each local
     // git repo through its file:// URL.
     for (repo, project) in [
         (&first_repo, &first_project),

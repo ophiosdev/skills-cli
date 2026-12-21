@@ -1,8 +1,8 @@
-//! Ported from referenences/vendor/skills/src/sources/git.test.ts
+//! Ported from referenences/vendor/skills/src/sources/git.test
 //!
-//! TS mocks `simple-git` and `child_process.execFile`. Rust has no
+//! upstream mocks `simple-git` and `child_process.execFile`. Rust has no
 //! simple-git seam, so mock-only assertions are mapped to observable
-//! outcomes against real local repos (and, where TS asserted the exact
+//! outcomes against real local repos (and, where upstream asserted the exact
 //! argv/env handed to a child process, a fake `git`/`gh` executable on
 //! PATH that logs argv+env and delegates to the real git):
 //!
@@ -29,11 +29,11 @@
 //!   `--template`, `--upload-pack`, or `alias.` config (repo-supplied
 //!   template/hook payloads are covered in `git-caller-env.rs`).
 //! - client construction counts -> fake `git`/`gh` invocation logs.
-//! - `getGitTreeHash`: TS mock returned `'a'.repeat(40)`; the real
-//!   oracle is `git rev-parse HEAD:skills/private-skill` in the fixture.
+//! - `getGitTreeHash`: upstream mock returned `'a'.repeat(40)`; the real
+//!   reference is `git rev-parse HEAD:skills/private-skill` in the fixture.
 //!
 //! Env mutation is serialized on `ENV_LOCK` and restored on drop; every
-//! clone test isolates `GIT_CONFIG_GLOBAL` to an empty file first (TS
+//! clone test isolates `GIT_CONFIG_GLOBAL` to an empty file first (upstream
 //! `beforeEach` stubs every inherited `GIT_*` var away).
 use skills::sources::git::{
     cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, is_commit_sha,
@@ -52,7 +52,7 @@ const FULL_SHA: &str = "6c6076a293e7ffeb108bad2a231cbd855890d3b5";
 const SSH_URL: &str = "git@github.com:Giphy/giphy-codex-skills.git";
 
 const SAML_STDERR: &str = "remote: The 'Giphy' organization has enabled or enforced SAML SSO.\nfatal: unable to access 'https://github.com/Giphy/giphy-codex-skills.git/': The requested URL returned error: 403";
-const SAML_MESSAGE: &str = "GitHub blocked HTTPS access to https://github.com/Giphy/giphy-codex-skills.git because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: npx skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Verify access with: gh auth status -h github.com or ssh -T git@github.com";
+const SAML_MESSAGE: &str = "GitHub blocked HTTPS access to https://github.com/Giphy/giphy-codex-skills.git because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Verify access with: gh auth status -h github.com or ssh -T git@github.com";
 
 // ---------------------------------------------------------------------
 // Env guard
@@ -423,7 +423,7 @@ fn clone_expect(url: &str, reference: Option<&str>) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------
-// Pure helpers (TS literal rows)
+// Pure helpers (upstream literal rows)
 // ---------------------------------------------------------------------
 
 #[test]
@@ -613,7 +613,7 @@ fn allows_hard_coded_lfs_filter_overrides_required_for_clone() {
     )
     .expect("write global config");
 
-    // Env that TS's simple-git mock asserts is forwarded (EDITOR,
+    // Env that upstream's simple-git mock asserts is forwarded (EDITOR,
     // GIT_ASKPASS, PAGER) plus cloneRepo's own GIT_TERMINAL_PROMPT /
     // GIT_LFS_SKIP_SMUDGE overrides: no Rust seam observes the list, so
     // the observable equivalent is a successful clone whose LFS-tracked
@@ -682,7 +682,7 @@ fn excludes_the_file_protocol_from_submodule_initialization() {
     env.isolate(&root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
 
-    // TS asserts subprocess env GIT_ALLOW_PROTOCOL=https:http:ssh:git;
+    // upstream asserts subprocess env GIT_ALLOW_PROTOCOL=https:http:ssh:git;
     // observable equivalent: the file: submodule is not cloned.
     let dir = clone_expect(&parent_url, None);
     assert!(!dir.join("vendor").join("secret.txt").exists());
@@ -760,7 +760,7 @@ fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
     env.isolate(&root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
 
-    // TS spies console.warn with the literal below; in-process there is
+    // upstream spies console.warn with the literal below; in-process there is
     // no console seam. Observable equivalent: the clone completes, the
     // parent skill is present, and the failed submodule is absent. The
     // literal is asserted on CLI stderr in git-transport-allowlist.rs:
@@ -885,7 +885,7 @@ fn falls_back_to_ssh_when_gh_clone_is_unavailable_or_fails() {
         git_log.contains("git@github.com:Giphy/giphy-codex-skills.git"),
         "{git_log:?}"
     );
-    // TS asserts the SSH client env carries this exact default.
+    // upstream asserts the SSH client env carries this exact default.
     assert!(
         git_log.contains("GIT_SSH_COMMAND=ssh -o BatchMode=yes"),
         "{git_log:?}"
@@ -996,7 +996,7 @@ fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
         err.message,
         "Authentication failed for https://gitea.example.com/acme/skills.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitea.example.com'\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
     );
-    // TS: primary clone ran exactly once; gh was never invoked.
+    // upstream: primary clone ran exactly once; gh was never invoked.
     let git_log = log_of(&git_log);
     let clone_invocations = git_log
         .lines()
@@ -1065,7 +1065,7 @@ fn does_not_try_gh_fallback_for_github_ssh_clone_urls() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for git@github.com:Giphy/giphy-codex-skills.git.\n  - For private repos, ensure you have access\n  - Retry with SSH: npx skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
+        "Authentication failed for git@github.com:Giphy/giphy-codex-skills.git.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
     );
     assert_eq!(log_of(&gh_log), "");
 }
@@ -1083,9 +1083,9 @@ fn reads_a_locked_skill_folder_tree_hash_from_an_authenticated_clone() {
             "---\nname: private-skill\ndescription: x\n---\n",
         )],
     );
-    // TS mock: execFile returns 'a'.repeat(40) and asserts argv
+    // upstream mock: execFile returns 'a'.repeat(40) and asserts argv
     // `git -C /tmp/private-repo rev-parse --verify --end-of-options
-    // HEAD:skills/private-skill`. Real oracle: the fixture's own
+    // HEAD:skills/private-skill`. Real reference: the fixture's own
     // rev-parse of the same revision.
     let expected = git_ok(&root, &dir, &["rev-parse", "HEAD:skills/private-skill"]);
     assert_eq!(expected.len(), 40);
@@ -1180,7 +1180,7 @@ fn does_not_enable_high_risk_unsafe_git_options() {
     let (bin_dir, git_log) = fake_git(&root, &[], &[], &[]);
     prepend_path(&env, &bin_dir);
 
-    // TS asserts simple-git's allowUnsafePack/Exec/TemplateDir/Submodule/
+    // upstream asserts simple-git's allowUnsafePack/Exec/TemplateDir/Submodule/
     // Alias flags are absent from the client options. Rust has no
     // simple-git flag surface; the observable equivalent is that the
     // git argv for a plain clone carries none of those capabilities.
@@ -1203,7 +1203,7 @@ fn resolves_relative_path_bearing_git_env_vars_against_the_caller_cwd() {
     env.set("GIT_CONFIG_GLOBAL", ".gitconfig");
     env.set("GIT_CONFIG_SYSTEM", "");
 
-    // TS asserts the env object handed to both the clone client and the
+    // upstream asserts the env object handed to both the clone client and the
     // submodule client; Rust exposes the same rebased map directly.
     let cwd = std::env::current_dir().expect("cwd");
     let expected_exec = cwd.join(".githooks").to_string_lossy().into_owned();
@@ -1261,7 +1261,7 @@ fn overrides_a_translated_user_locale_with_lc_all_c_for_every_git_client() {
     let (bin_dir, git_log) = fake_git(&root, &[], &[], &[]);
     prepend_path(&env, &bin_dir);
 
-    // TS asserts both clients received LC_ALL=C; the fake git logs the
+    // upstream asserts both clients received LC_ALL=C; the fake git logs the
     // env of every delegated invocation (clone + SHA fetch clients).
     let dir = clone_expect(&fixture_url, Some(&fixture_head));
     assert_eq!(
@@ -1292,7 +1292,7 @@ fn enables_core_longpaths_on_the_commit_sha_fetch_and_checkout() {
         get_head_commit(&dir).expect("head"),
         Some(fixture_head.clone())
     );
-    // TS asserts the second simple-git client carried the config; the
+    // upstream asserts the second simple-git client carried the config; the
     // fake git log captures argv (-c) and GIT_CONFIG_PARAMETERS alike.
     let git_log = log_of(&git_log);
     assert!(git_log.contains("core.longpaths=true"), "{git_log:?}");
@@ -1325,7 +1325,7 @@ fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
             .contains("Remote branch deadbeef not found in upstream origin"),
         "{err:?}"
     );
-    // TS: only the primary --branch client is constructed (no SHA-fetch
+    // upstream: only the primary --branch client is constructed (no SHA-fetch
     // client); observable equivalent: no `fetch` invocation was logged.
     let git_log = log_of(&git_log);
     assert!(!git_log.contains(" fetch "), "{git_log:?}");
