@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/git-caller-env.test
 //!
 //! 20 expanded cases: 3 env-clone rows, 2 `GIT_DIR` refs, hooks, relative
 //! `GIT_EXEC_PATH`, 2 env-rebasing unit cases, 8 malformed-parameter rows,

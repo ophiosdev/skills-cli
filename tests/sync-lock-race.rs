@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/sync-lock-race.test
 //!
 //! Seam contract (step-2 `sync` must honour): when `SKILLS_SYNC_PAUSE_DIR`
 //! is set, sync — after its initial lock read and before its final lock

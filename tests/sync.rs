@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/sync.test
 mod common;
 use common::*;
 use serde_json::{json, Map, Value};

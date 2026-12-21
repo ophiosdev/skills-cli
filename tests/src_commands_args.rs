@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/args.test.
 //! Adapted to central stub: OptionSpec{name,ty,short,value,single},
 //! ParsedCliArgs{values,positionals,unknown,errors},
 //! verify_cli_args(args,specs,options), parse_add_options infallible.

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/plugin-grouping.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::plugin_manifest::get_plugin_groupings;
 use std::fs;
 #[test]
@@ -32,6 +31,31 @@ fn handles_nested_plugin_sources() {
         Some(&"nested-plugin".to_string())
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn keeps_drive_root_when_normalizing_plugin_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("repo");
+    fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+    fs::write(
+        root.join(".claude-plugin/marketplace.json"),
+        r#"{"plugins":[{"name":"outside","source":"./../../../../../../outside","skills":["./skill"]}]}"#,
+    )
+    .unwrap();
+    assert!(get_plugin_groupings(&root).is_empty());
+
+    fs::write(
+        root.join(".claude-plugin/marketplace.json"),
+        r#"{"plugins":[{"name":"mixed","source":"./nested/..\\..\\outside","skills":["./skill"]}]}"#,
+    )
+    .unwrap();
+    assert!(get_plugin_groupings(&root).is_empty());
+
+    let verbatim_root = fs::canonicalize(&root).unwrap();
+    assert!(get_plugin_groupings(&verbatim_root).is_empty());
+}
+
 #[test]
 fn sanitizes_manifest_names_and_long_unterminated_escapes() {
     let d = tempfile::tempdir().unwrap();

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/update-notice.test
 //!
 //! upstream mocks `readSkillLock` / `readLocalLock` and global `fetch` (GitHub
 //! Trees API). The Rust `src` stub has no lock or fetch injection seam:

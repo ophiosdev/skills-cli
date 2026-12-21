@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/use-security-audits.test
 mod common;
 use common::*;
 use skills::commands::add::add::parse_add_options;

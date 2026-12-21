@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/nested-container-discovery.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use std::fs;

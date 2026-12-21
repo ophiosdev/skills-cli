@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/sanitize-name.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::sanitize::sanitize_name;
 
 #[test]

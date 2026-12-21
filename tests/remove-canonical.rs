@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/remove-canonical.test
 mod common;
 use common::*;
 use std::path::Path;

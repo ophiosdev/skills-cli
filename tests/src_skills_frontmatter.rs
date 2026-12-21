@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/skills/frontmatter.test - step 1: tests only, lib is todo!() stubs.
 use serde_json::json;
 use skills::skills::frontmatter::{parse_frontmatter, set_frontmatter_name};
 use skills::skills::frontmatter_fast::{parse_frontmatter_async, try_fast_parse_simple_yaml};

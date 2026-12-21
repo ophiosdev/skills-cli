@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/git-lfs-clone.test
 //!
 //! Faithful upstream arrangement: a source repo tracking `*.bin` with the LFS
 //! filter, a global config whose LFS filter executable deliberately does

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-fetch-tree-auth.test
 //!
 //! upstream mocks `fetch` with queued responses and `execFile` for `gh api`, and
 //! passes token-resolver callbacks (`getToken`) plus an explicit host to

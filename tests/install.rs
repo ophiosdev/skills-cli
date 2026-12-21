@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/install.test
 mod common;
 use common::*;
 

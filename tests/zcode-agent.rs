@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/zcode-agent.test
 use skills::agents::definitions::is_zcode_installed;
 
 #[test]

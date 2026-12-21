@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/update.test
 //!
 //! upstream has 71 plain `it` cases plus 2 `it.each` blocks (2 cases each) = 75
 //! executable cases across describes updateProjectSkills (incl. flagged-audit

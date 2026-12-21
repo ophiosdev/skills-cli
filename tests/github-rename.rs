@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/github-rename.test
 mod common;
 use common::*;
 use skills::sources::git::parse_github_repo_url;

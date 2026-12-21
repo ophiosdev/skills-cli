@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-integrity.test
 //!
 //! upstream stubs global `fetch` and asserts the integrity error is never
 //! downgraded to the unverified v1 index. Rust has no fetch seam, so each

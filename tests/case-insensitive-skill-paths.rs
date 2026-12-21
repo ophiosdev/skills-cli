@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/case-insensitive-skill-paths.test - step 1: tests only, lib is todo!() stubs.
 use skills::commands::update::relocation::{
     resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
 };

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/skill-path.test - step 1: tests only, lib is todo!() stubs.
 fn calculate_relative_path(temp_dir: Option<&str>, skill_path: &str, sep: &str) -> Option<String> {
     let base = temp_dir?;
     if skill_path == base {

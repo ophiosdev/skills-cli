@@ -278,6 +278,21 @@ pub fn write_file(path: &Path, content: &str) {
     std::fs::write(path, content).expect("write file");
 }
 
+pub fn set_file_readonly(path: &Path, readonly: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if readonly { 0o444 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+}
+
 /// Create `<dir>/SKILL.md` with frontmatter name+description.
 pub fn make_skill(dir: &Path, name: &str, description: &str) -> PathBuf {
     std::fs::create_dir_all(dir).expect("mkdir skill dir");

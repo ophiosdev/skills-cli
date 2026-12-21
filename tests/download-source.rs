@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/download-source.test
 //!
 //! upstream stubs `fetch` with canned file bytes; here a real localhost HTTP
 //! server (TcpListener) answers the Rust `download_source` GET. Tar/tgz

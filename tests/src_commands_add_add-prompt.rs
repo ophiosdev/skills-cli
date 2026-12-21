@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/add/add-prompt.test
 //!
 //! upstream cases: 14 (6 `promptForAgents`, 2 project-prompt `it.each`,
 //! Antigravity-in-global, remembered-Antigravity, detected preselection,

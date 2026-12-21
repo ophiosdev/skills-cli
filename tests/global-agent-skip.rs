@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/global-agent-skip.test
 mod common;
 use skills::agents::definitions::get_agent;
 use skills::commands::add::targets::skip_agents_without_global_dir;

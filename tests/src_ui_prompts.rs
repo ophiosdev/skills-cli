@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/ui/prompts.test
 //!
 //! upstream drives clack `select`/`multiselect`/`confirm` with a fake
 //! PassThrough stream and asserts the Ctrl+N/Ctrl+P/arrow keybinding

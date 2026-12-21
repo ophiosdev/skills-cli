@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/flagged-audits.test
 mod common;
 use serde_json::json;
 use skills::security::audit::{find_flagged_audits, FlaggedSkillAudit};

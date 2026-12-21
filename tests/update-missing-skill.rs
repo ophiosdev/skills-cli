@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/update-missing-skill.test
 mod common;
 use common::*;
 use std::fs;

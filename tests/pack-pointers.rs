@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/pack-pointers.test
 mod common;
 use common::*;
 use serde_json::{json, Value};

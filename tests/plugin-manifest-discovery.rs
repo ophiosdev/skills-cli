@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/plugin-manifest-discovery.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::discover_skills;
 use std::fs;
 fn skill(root: &std::path::Path, dir: &str, name: &str, desc: &str) {

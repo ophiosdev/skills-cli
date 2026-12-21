@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/wellknown-update.test
 //!
 //! upstream stubs global `fetch`. Rust has no fetch seam in `src`, so HTTP cases
 //! run against a real `TcpListener` server below that records every

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/search-multiselect-render.test
 //!
 //! upstream spies on `process.stdout.write` and emits keypresses on
 //! `process.stdin` to assert frame behaviour: one write per redraw,

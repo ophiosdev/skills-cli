@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/full-depth-discovery.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use std::fs;
 fn write_skill(p: &std::path::Path, name: &str, desc: &str) {
@@ -80,6 +79,25 @@ fn finds_nested_without_root_regardless_of_option() {
         assert_eq!(got.len(), 2);
     }
 }
+
+#[test]
+fn discovers_skills_from_an_absolute_path() {
+    let d = tempfile::tempdir().unwrap();
+    let repo = d.path().join("source");
+    let skill = repo.join("skills/alpha");
+    write_skill(&skill, "alpha", "Alpha skill");
+
+    let found = discover_skills(&repo, None, &Default::default()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(std::path::Path::new(&found[0].path), skill);
+
+    let root = d.path().join("single");
+    write_skill(&root, "single", "Root skill");
+    let found = discover_skills(&root, None, &Default::default()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(std::path::Path::new(&found[0].path), root);
+}
+
 #[test]
 fn deduplicates_same_root_and_nested_name() {
     let d = tempfile::tempdir().unwrap();

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-skill-filename.test
 use skills::sources::blob::{
     find_skill_md_paths, get_skill_folder_hash_from_tree, RepoTree, TreeEntry,
 };

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/lock-commit-pin.test
 mod common;
 use common::*;
 use std::collections::HashMap;

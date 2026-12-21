@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/agents/definitions.test
 use skills::agents::definitions::*;
 use skills::types::AgentType;
 use std::sync::Mutex;

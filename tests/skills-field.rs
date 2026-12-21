@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/skills-field.test
 use serde_json::json;
 use skills::skills::package_field::{parse_skills_field, NpmSkillsEntry};
 use skills::types::SourceKind;

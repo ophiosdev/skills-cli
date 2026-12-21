@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/add/add-global-scope.test
 //!
 //! upstream cases: 8 (two `it.each` pairs, one `it.each` pair, named Eve, and
 //! globally-supported-only offerings).

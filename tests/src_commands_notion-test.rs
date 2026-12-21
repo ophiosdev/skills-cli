@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/notion-test.test
 //!
 //! Seam notes (upstream injects `runNtn`/`download` fakes; Rust stubs have no
 //! injection parameters):

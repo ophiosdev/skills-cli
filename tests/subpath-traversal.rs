@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/subpath-traversal.test
 use skills::diagnostics::Result;
 use skills::skills::discovery::is_subpath_safe;
 use skills::sources::parser::{parse_source, sanitize_subpath, ParseSourceOptions};
@@ -56,6 +55,27 @@ fn normalized_internal_traversal_can_stay_inside() {
     assert!(is_subpath_safe(Path::new("/tmp/repo"), "."));
     assert!(is_subpath_safe(Path::new("/tmp/repo"), "skills/.."));
 }
+
+#[cfg(windows)]
+#[test]
+fn rejects_windows_subpath_escapes() {
+    let base = Path::new(r"C:\repo");
+    for path in [
+        r"..\secret",
+        r"nested\..\..\secret",
+        "nested/../../secret",
+        r"D:\secret",
+        r"\secret",
+        r"\\server\share\secret",
+    ] {
+        assert!(!is_subpath_safe(base, path), "{path}");
+    }
+    assert!(is_subpath_safe(base, r"nested\..\other"));
+    let verbatim_base = Path::new(r"\\?\C:\repo");
+    assert!(!is_subpath_safe(verbatim_base, "nested/../../secret"));
+    assert!(is_subpath_safe(verbatim_base, "nested/../other"));
+}
+
 #[test]
 fn rejects_github_and_gitlab_tree_traversal() {
     for url in [

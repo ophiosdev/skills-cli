@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/blob-fallback-output.test
 //!
 //! upstream mocks `tryBlobInstall` (null, or a canned glob result, or a stub that
 //! reports `onFallback` reasons), `cloneRepo` (returns a fixture dir), and

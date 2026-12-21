@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/skill-hash.test - step 1: tests only, lib is todo!() stubs.
 use skills::skills::hash::{compute_skill_folder_hash, hash_skill_files, HashedFile};
 use std::fs;
 #[cfg(unix)]

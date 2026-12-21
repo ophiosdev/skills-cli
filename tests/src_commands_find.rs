@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/find.test
 //!
 //! Seam notes:
 //! - upstream stubs global `fetch`; Rust has no fetch seam. Library cases point

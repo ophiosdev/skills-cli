@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/local-lock.test
 mod common;
 use common::*;
 use skills::lock::local::{

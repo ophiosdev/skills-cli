@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/antigravity-global-install.test
 //!
 //! Deviations from upstream mock mechanics (not outcomes):
 //! - The upstream interactive cases mock `detectInstalledAgents`, the

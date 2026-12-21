@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/init.test.
 mod common;
 use common::*;
 use serde_json::json;

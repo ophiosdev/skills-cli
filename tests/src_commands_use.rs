@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/use.test
 //!
 //! Seam notes (stub shapes in /work/src differ from upstream):
 //! - upstream `UseSkill` is a blob/well-known/disk union with `files`/`executables`;

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/cross-platform-paths.test - step 1: tests only, lib is todo!() stubs.
 use std::path::MAIN_SEPARATOR;
 fn shorten_path(full: &str, cwd: &str, home: &str, sep: &str) -> String {
     if full == home || full.starts_with(&format!("{home}{sep}")) {

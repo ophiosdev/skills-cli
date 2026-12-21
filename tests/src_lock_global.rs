@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/lock/global.test
 use skills::lock::global::{
     add_skill_to_lock, dismiss_prompt, get_gitea_token, get_github_token,
     gitea_authorization_header, read_skill_lock, save_selected_agents, DismissedPrompts,

@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/tests/git-transport-allowlist.test
 //!
 //! Env mutation is serialized on `ENV_LOCK` and restored on drop (upstream saves
 //! and restores `GIT_ALLOW_PROTOCOL`, `GIT_CONFIG_GLOBAL`,

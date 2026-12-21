@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/sources/git.test
 //!
 //! upstream mocks `simple-git` and `child_process.execFile`. Rust has no
 //! simple-git seam, so mock-only assertions are mapped to observable

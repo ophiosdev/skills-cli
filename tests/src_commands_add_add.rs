@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/commands/add/add.test
 //!
 //! Deviations from upstream, forced by current Rust stub signatures:
 //! - `get_project_lock_source_url` returns `String`, not `Option<String>`:

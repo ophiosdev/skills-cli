@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/sources/blob.test
 //!
 //! upstream stubs `fetch` and asserts on the mock's recorded calls. Rust has no
 //! fetch injection in `fetch_gitea_repo_tree(origin, owner_repo, ref)`, so

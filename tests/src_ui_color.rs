@@ -1,4 +1,3 @@
-//! Ported from referenences/vendor/skills/src/ui/color.test
 //!
 //! upstream `runRaw` spawns the CLI with a pipe (never a TTY) and the raw,
 //! unstripped stdout. `common::run_cli` strips ANSI, so this file uses
