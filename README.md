@@ -158,7 +158,7 @@ Edit the generated `SKILL.md` with instructions for your agent.
 - Commands run as `skills …` directly (no `npx` prefix needed).
 
 Everything else — commands, flags, lockfile format, agent handling, and
-security-audit reporting — aims for parity with upstream v1.10.1. Alignment
+security-audit reporting — aims **always** for parity with upstream. Alignment
 against the vendored upstream snapshot is verified by an automated
 comparison harness; see [PROCESS.md](PROCESS.md).
 
