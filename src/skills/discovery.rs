@@ -174,22 +174,25 @@ fn lexical_join(base: &Path, parts: &[&str]) -> PathBuf {
         }
         s.push_str(part);
     }
+    // Verbatim Windows paths do not treat `/` as a separator.
+    #[cfg(windows)]
+    let s = s.replace('/', "\\");
     if s.is_empty() {
         PathBuf::from(".")
     } else {
-        PathBuf::from(normalize_joined(&s))
+        #[cfg(windows)]
+        {
+            crate::lock::local::normalize_path(Path::new(&s))
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from(normalize_joined(&s))
+        }
     }
 }
 
 fn resolve_path(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if s.starts_with('/') {
-        PathBuf::from(normalize_joined(&s))
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let joined = format!("{}/{}", cwd.to_string_lossy(), s);
-        PathBuf::from(normalize_joined(&joined))
-    }
+    crate::lock::local::normalize_path(path)
 }
 
 fn relative_path(base: &Path, target: &Path) -> String {
@@ -286,6 +289,15 @@ fn path_dirname(path: &str) -> String {
 }
 
 pub fn is_subpath_safe(base_path: &Path, subpath: &str) -> bool {
+    #[cfg(windows)]
+    if Path::new(subpath).components().any(|part| {
+        matches!(
+            part,
+            std::path::Component::Prefix(_) | std::path::Component::RootDir
+        )
+    }) {
+        return false;
+    }
     let normalized_base = resolve_path(base_path);
     let target = lexical_join(base_path, &[subpath]);
     let normalized_target = resolve_path(&target);

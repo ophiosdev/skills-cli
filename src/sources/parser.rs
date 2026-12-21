@@ -207,6 +207,13 @@ fn drive_of(s: &str) -> Option<&str> {
 /// resolved lexically on any OS (the ported tests encode Upstream-on-Windows
 /// behaviour for `C:\...` bases); POSIX paths split on `/` only.
 fn resolve_lexical(base: &str, input: &str) -> String {
+    #[cfg(windows)]
+    if base.is_empty() {
+        return crate::lock::local::normalize_path(std::path::Path::new(input))
+            .to_string_lossy()
+            .into_owned();
+    }
+
     fn push_segment(stack: &mut Vec<String>, seg: &str, absolute: bool) {
         match seg {
             "" | "." => {}
