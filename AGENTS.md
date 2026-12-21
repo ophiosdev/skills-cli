@@ -15,11 +15,12 @@ If GitHub MCP cannot provide logs, use the GitHub REST API. Do not ask the
 user to copy logs when the API is accessible. For an Actions URL of the form
 `https://github.com/OWNER/REPO/actions/runs/RUN_ID/job/JOB_ID`, extract the
 owner, repository, run ID, and job ID. A run URL without a job ID is enough:
-list its jobs and select a failed job.
+list every job and inspect every failed job.
 
-The following example uses the URL above as a template; replace the IDs and
-repository with those from the relevant run. It requires `curl` and `jq`;
-if `jq` is unavailable, omit the filters and inspect the JSON directly.
+The following example lists all pages and attempts and downloads each failed
+job's log. Replace the repository and run ID with those from the relevant
+URL. It requires `curl` and `jq`; if `jq` is unavailable, inspect the JSON
+and paginate and download the logs manually.
 
 ```bash
 set +x
@@ -28,7 +29,6 @@ set -euo pipefail
 owner=ophiosdev
 repo=skills-cli
 run_id=50866687828
-job_id=157002522008
 api="https://api.github.com/repos/$owner/$repo"
 
 github_api() {
@@ -40,27 +40,69 @@ github_api() {
       "$api/$1"
 }
 
-# Check the run's commit and identify all failed jobs and attempts.
+# Check the run's commit, status, and latest attempt.
 github_api "actions/runs/$run_id" |
   jq '{id, run_attempt, status, conclusion, head_sha}'
-github_api "actions/runs/$run_id/jobs?filter=all&per_page=100&page=1" |
-  jq '{total_count, jobs: [.jobs[] | {id, run_attempt, name, status, conclusion}]}'
 
-# Inspect a failed job and download its plain-text log.
-github_api "actions/jobs/$job_id" |
-  jq '{id, run_id, run_attempt, name, status, conclusion, failed_steps: [.steps[]? | select(.conclusion == "failure") | .name]}'
+# Collect every page of jobs, including prior attempts.
 log_dir=$(mktemp -d)
-log_file="$log_dir/job-$job_id.log"
-github_api "actions/jobs/$job_id/logs" > "$log_file"
-printf 'Job log: %s\n' "$log_file"
-grep -Ein -C 4 'error:|FAILED|panicked at|failures:' "$log_file" || true
+jobs_file="$log_dir/jobs.jsonl"
+: > "$jobs_file"
+page=1
+while :; do
+  response=$(github_api "actions/runs/$run_id/jobs?filter=all&per_page=100&page=$page")
+  count=$(jq -er '.jobs | if type == "array" then length else error("missing jobs array") end' <<< "$response")
+  jq -c '.jobs[] | {id, run_attempt, name, html_url, status, conclusion, failed_steps: [.steps[]? | select(.conclusion == "failure") | .name]}' <<< "$response" >> "$jobs_file"
+  if (( count < 100 )); then break; fi
+  page=$((page + 1))
+done
+
+# Show failures and other non-successful or unfinished jobs separately.
+jq -s '{total_jobs: length, failed: [.[] | select(.conclusion == "failure")], other: [.[] | select(.conclusion != "failure" and .conclusion != "success")]}' "$jobs_file"
+jq -r 'select(.conclusion == "failure") | .id' "$jobs_file" > "$log_dir/failed-jobs.txt"
+
+# Download every failed job, continuing if an individual log is unavailable.
+while IFS= read -r job_id; do
+  log_file="$log_dir/job-$job_id.log"
+  if github_api "actions/jobs/$job_id/logs" > "$log_file.part" && [ -s "$log_file.part" ]; then
+    mv "$log_file.part" "$log_file"
+    printf 'Job log: %s\n' "$log_file"
+  else
+    printf 'Log unavailable or empty for job %s\n' "$job_id" >&2
+  fi
+done < "$log_dir/failed-jobs.txt"
 ```
 
-If the job list is incomplete, increment `page` until all jobs are listed.
-For reruns, select the correct `run_attempt`; job IDs are attempt-specific.
-Inspect each failed target's full error context, compare the run's `head_sha`
-with the local revision, and use the evidence to diagnose the local code.
-Repeat the job request and log download for each relevant job ID.
+Use the run and job `run_attempt` values to distinguish current failures from
+older, superseded failures. Job IDs are attempt-specific. For a particular
+attempt, list `actions/runs/$run_id/attempts/ATTEMPT/jobs` with the same
+pagination. Do not assume an older failed job was rerun or fixed if no newer
+result identifies the same job. Report cancelled, timed-out, unfinished, or
+missing-log jobs separately; download their logs when useful. If the run has
+not completed, mark the report incomplete and inspect it again after completion.
+
+Inspect the full failure context in every downloaded log, not only the last
+error or a grep match. One job can contain multiple failures; later failures
+can be hidden behind an earlier compile or test failure. Compare failing test
+names, diagnostics, assertion details, and source locations across jobs.
+Group only failures with evidence of the same cause. Ignore cosmetic timestamp,
+color, and temporary-path differences, but preserve meaningful platform and
+error differences. Keep uncertain causes separate until verified.
+
+Before changing code, report a Markdown table with one row per distinct failure
+or unknown cause. Include the diagnostic or test, affected targets, job links
+or IDs and attempts, and status. Preserve all affected jobs when grouping
+duplicates. Mark historical failures, missing logs, and untested targets
+explicitly rather than claiming success.
+
+When code fixes are in scope, compare the run's `head_sha` with the local
+revision (`git log -1 --format=%H`) and check for existing changes. Work
+through the table one cause at a time: trace the relevant code and callers,
+fix the root cause locally, add or update a regression test, and run the
+relevant checks. Before any build or test, follow the tool checks below.
+Update the table with fixes, test results, and remaining blockers. Do not claim
+that another platform or CI passes without verification. Do not change git
+history or trigger a remote rerun without authorization.
 
 The job-log endpoint redirects to a short-lived download URL; `--location`
 follows it and returns text. For the whole run, use
