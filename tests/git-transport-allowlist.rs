@@ -10,12 +10,12 @@
 //! parent fixture; the in-process clone asserts the same outcomes the spy
 //! accompanied (SKILL.md present, `vendor/secret.txt` absent).
 mod common;
-use common::{env_of, run_cli};
+use common::{env_of, run_cli, write_file};
 use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -25,7 +25,19 @@ const ENV_KEYS: &[&str] = &[
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_PARAMETERS",
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
 ];
+
+struct SubmodulesPolicyReset;
+
+impl Drop for SubmodulesPolicyReset {
+    fn drop(&mut self) {
+        let _ =
+            skills::config::cli::load_cli_config(&["--no-config".to_string()], &Default::default());
+    }
+}
 
 struct EnvGuard {
     _lock: MutexGuard<'static, ()>,
@@ -242,7 +254,6 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
         &root_path.join("empty.gitconfig").to_string_lossy(),
     );
     env.set("GIT_CONFIG_NOSYSTEM", "1");
-
     let parent_url = format!("file://{}", parent.display());
 
     // The top-level file:// clone succeeds, but its file: submodule is skipped.
@@ -293,4 +304,226 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
         result.stdout,
         result.stderr
     );
+}
+
+#[test]
+fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodules() {
+    let env = EnvGuard::new();
+    let root = tempfile::tempdir().expect("temp root");
+    let root_path = root.path();
+    std::fs::create_dir_all(root_path.join("home")).unwrap();
+    std::fs::write(root_path.join("empty.gitconfig"), "").unwrap();
+    let mut git_env = fixture_env(root_path);
+    git_env.insert(
+        "GIT_CONFIG_GLOBAL".to_string(),
+        root_path.join("empty.gitconfig").display().to_string(),
+    );
+    let mut fixture_env = git_env.clone();
+    fixture_env.insert("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string());
+
+    let leaf = root_path.join("leaf");
+    let mid = root_path.join("mid");
+    let parent = root_path.join("parent");
+    for dir in [&leaf, &mid, &parent] {
+        std::fs::create_dir_all(dir).unwrap();
+        git_in(dir, &["init", "-q"], &git_env);
+    }
+
+    write_file(&leaf.join("leaf.txt"), "nested same-host data");
+    git_in(&leaf, &["add", "."], &git_env);
+    git_in(&leaf, &["commit", "-q", "-m", "leaf"], &git_env);
+    let leaf_sha = run_git(
+        &["-C", leaf.to_str().unwrap(), "rev-parse", "HEAD"],
+        &git_env,
+    );
+    let leaf_sha = leaf_sha.trim();
+
+    write_file(&mid.join("mid.txt"), "same-host data");
+    git_in(&mid, &["add", "."], &git_env);
+    git_in(&mid, &["commit", "-q", "-m", "mid"], &git_env);
+    let leaf_url = format!("file://{}", leaf.display());
+    git_in(
+        &mid,
+        &["submodule", "add", "-q", &leaf_url, "nested/leaf"],
+        &fixture_env,
+    );
+    git_in(
+        &mid,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.nested/leaf.url",
+            "../leaf",
+        ],
+        &git_env,
+    );
+    for (name, path) in [("nested/evil", "nested/evil")] {
+        git_in(
+            &mid,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                &format!("submodule.{name}.path"),
+                path,
+            ],
+            &git_env,
+        );
+        git_in(
+            &mid,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                &format!("submodule.{name}.url"),
+                "https://attacker.example/evil.git",
+            ],
+            &git_env,
+        );
+        git_in(
+            &mid,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{leaf_sha},{path}"),
+            ],
+            &git_env,
+        );
+    }
+    git_in(&mid, &["add", ".gitmodules"], &git_env);
+    git_in(&mid, &["commit", "-q", "-m", "nested submodules"], &git_env);
+
+    write_file(
+        &parent.join("SKILL.md"),
+        "---\nname: parent\ndescription: parent\n---\n",
+    );
+    git_in(&parent, &["add", "."], &git_env);
+    git_in(&parent, &["commit", "-q", "-m", "parent"], &git_env);
+    let mid_url = format!("file://{}", mid.display());
+    git_in(
+        &parent,
+        &["submodule", "add", "-q", &mid_url, "vendor/mid"],
+        &fixture_env,
+    );
+    git_in(
+        &parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.vendor/mid.url",
+            "../mid",
+        ],
+        &git_env,
+    );
+    git_in(&parent, &["add", ".gitmodules"], &git_env);
+    git_in(&parent, &["commit", "-q", "-m", "mid submodule"], &git_env);
+
+    std::fs::write(
+        root_path.join("global.gitconfig"),
+        "[submodule]\n  recurse = true\n  active = .\n",
+    )
+    .unwrap();
+    env.set(
+        "GIT_CONFIG_GLOBAL",
+        &root_path.join("global.gitconfig").display().to_string(),
+    );
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_CONFIG_PARAMETERS", "'protocol.file.allow=always'");
+    env.remove("GIT_ALLOW_PROTOCOL");
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let warning_sink = Arc::clone(&warnings);
+    let clone_dir = skills::diagnostics::with_warning_handler(
+        move |diagnostic| warning_sink.lock().unwrap().push(diagnostic.clone()),
+        || {
+            clone_repo(
+                &format!("file://{}", parent.display()),
+                None,
+                &CloneOptions::default(),
+            )
+        },
+    )
+    .unwrap();
+    assert!(
+        clone_dir.join("vendor/mid/mid.txt").exists(),
+        "warnings: {:?}",
+        warnings.lock().unwrap()
+    );
+    assert!(clone_dir.join("vendor/mid/nested/leaf/leaf.txt").exists());
+    assert!(!clone_dir.join("vendor/mid/nested/evil/leaf.txt").exists());
+    let warnings = warnings.lock().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "SKILLS_SUBMODULE_OTHER_HOST");
+    cleanup_temp_dir(&clone_dir).unwrap();
+}
+
+#[test]
+fn explicit_global_submodule_policy_all_allows_cross_host_url() {
+    let env = EnvGuard::new();
+    let root = tempfile::tempdir().expect("temp root");
+    let root_path = root.path();
+    std::fs::create_dir_all(root_path.join("home")).unwrap();
+    std::fs::write(root_path.join("empty.gitconfig"), "").unwrap();
+    let git_env = fixture_env(root_path);
+    let mut fixture_env = git_env.clone();
+    fixture_env.insert("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string());
+    let (_child, child_url, _) = {
+        let child = root_path.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        git_in(&child, &["init", "-q"], &git_env);
+        write_file(&child.join("secret.txt"), "cross-host data");
+        git_in(&child, &["add", "."], &git_env);
+        git_in(&child, &["commit", "-q", "-m", "child"], &git_env);
+        (
+            child.clone(),
+            format!("file://{}", child.display()),
+            String::new(),
+        )
+    };
+    let parent = root_path.join("parent");
+    std::fs::create_dir_all(&parent).unwrap();
+    git_in(&parent, &["init", "-q"], &git_env);
+    write_file(
+        &parent.join("SKILL.md"),
+        "---\nname: parent\ndescription: parent\n---\n",
+    );
+    git_in(&parent, &["add", "."], &git_env);
+    git_in(&parent, &["commit", "-q", "-m", "parent"], &git_env);
+    git_in(
+        &parent,
+        &["submodule", "add", "-q", &child_url, "vendor"],
+        &fixture_env,
+    );
+    git_in(&parent, &["commit", "-q", "-m", "submodule"], &git_env);
+
+    env.set(
+        "GIT_CONFIG_GLOBAL",
+        &root_path.join("empty.gitconfig").display().to_string(),
+    );
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_CONFIG_PARAMETERS", "'protocol.file.allow=always'");
+    env.set("HOME", &root_path.join("home").display().to_string());
+    env.set(
+        "XDG_CONFIG_HOME",
+        &root_path.join("home/.config").display().to_string(),
+    );
+    let _reset_policy = SubmodulesPolicyReset;
+    write_file(
+        &root_path.join("home/.config/skills/config.yaml"),
+        "git:\n  submodules: all\n",
+    );
+    skills::config::cli::load_cli_config(&[], &Default::default()).unwrap();
+    let clone_dir = clone_repo(
+        &format!("file://{}", parent.display()),
+        None,
+        &CloneOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(clone_dir.join("vendor/secret.txt")).unwrap(),
+        "cross-host data"
+    );
+    cleanup_temp_dir(&clone_dir).unwrap();
 }

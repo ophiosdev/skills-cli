@@ -1,10 +1,12 @@
 mod common;
 use common::*;
 use skills::utils::gitignore::{
-    add_paths_to_gitignore, find_git_root, find_managed_block, strip_managed_block,
-    update_managed_block, AddPathsToGitignoreOptions, SyncedSkillPath, UserGitignoreChecker,
+    add_paths_to_gitignore, find_git_root, find_managed_block, parse_gitignore_rules,
+    strip_managed_block, update_managed_block, AddPathsToGitignoreOptions, SyncedSkillPath,
+    UserGitignoreChecker,
 };
 use std::path::MAIN_SEPARATOR;
+use std::process::Command;
 
 #[test]
 fn returns_none_outside_git_repository() {
@@ -230,6 +232,78 @@ fn matches_user_gitignore_patterns() {
         );
     }
 }
+
+#[test]
+fn reads_bracket_expressions_like_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(init.success());
+
+    let cases = [
+        ("[]s]kip", "]kip", true),
+        ("[!]]kip", "skip", true),
+        ("[!]]kip", "]kip", false),
+        ("[[:alpha:]]kip", "skip", true),
+        ("[![:upper:][:digit:]]kip", "skip", true),
+        ("[[:digit:]_]kip", "skip", false),
+        ("[[:nope:]s]kip", "skip", false),
+        (r"[\d]kip", "dkip", true),
+        (r"[\d]kip", "1kip", false),
+        (r"[\w]kip", "skip", false),
+        ("[s-a]kip", "skip", true),
+        ("[s-a]kip", "bkip", false),
+        ("[[:alpha:]", "[a", false),
+        ("foo[bar", "foo[bar", false),
+    ];
+
+    for (rule, name, ignored) in cases {
+        write_file(&dir.path().join(".gitignore"), &format!("{rule}\n"));
+        let git = Command::new("git")
+            .args([
+                "-c",
+                "core.ignorecase=false",
+                "check-ignore",
+                "-q",
+                "--no-index",
+                name,
+            ])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            git.status.code(),
+            Some(if ignored { 0 } else { 1 }),
+            "{rule:?} {name:?}"
+        );
+
+        let checker =
+            UserGitignoreChecker::new(dir.path(), Some(dir.path()), Some(&format!("{rule}\n")));
+        assert_eq!(
+            checker.is_path_ignored(name, false),
+            ignored,
+            "{rule:?} {name:?}"
+        );
+    }
+}
+
+#[test]
+fn bracket_validation_scans_long_patterns_once() {
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let malformed = "[[:".repeat(8_000);
+    let malformed_named = "[[:a:]".repeat(4_000);
+    let valid = format!("{}x]", "[[:".repeat(8_000));
+    assert!(parse_gitignore_rules(&malformed).is_empty());
+    assert!(parse_gitignore_rules(&malformed_named).is_empty());
+    assert_eq!(parse_gitignore_rules(&valid).len(), 1);
+    assert!(start.elapsed().as_secs() < 2);
+}
+
 #[test]
 fn ignores_entries_inside_managed_block() {
     let dir = tempfile::tempdir().unwrap();

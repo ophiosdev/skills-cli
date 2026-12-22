@@ -230,6 +230,13 @@ const SETUPS = {
     fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "my-pkg", version: "1.0.0" }));
     fs.writeFileSync(path.join(ctx.proj, "package.json"), JSON.stringify({ name: "t", dependencies: { "my-pkg": "*" } }));
   },
+  syncpkgGitignoreBrackets(ctx) {
+    const pkg = path.join(ctx.proj, "node_modules", "my-pkg");
+    writeSkill(path.join(pkg, "skills", "helper"), "helper");
+    fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "my-pkg", version: "1.0.0" }));
+    fs.writeFileSync(path.join(ctx.proj, "package.json"), JSON.stringify({ name: "t", dependencies: { "my-pkg": "*" } }));
+    fs.writeFileSync(path.join(ctx.proj, ".gitignore"), ".agents/skills/[[:alpha:]]*\n");
+  },
   lockonly(ctx) {
     const lock = {
       version: 2,
@@ -297,6 +304,7 @@ const CASES = [
     steps: [["add", path.join("..", "fixture"), "-y"], ["remove", "--all"], ["list"]],
   },
   { name: "sync-fixture", setup: "syncpkg", steps: [["sync", "-y"]] },
+  { name: "sync-gitignore-bracket-parity", setup: "syncpkgGitignoreBrackets", steps: [["sync", "-y"]] },
   { name: "sync-lock-only", setup: "lockonly", steps: [["sync"]] },
   {
     name: "update-local",
@@ -348,7 +356,7 @@ function snapshot(proj, ctx) {
           // Deliberate divergence: excised telemetry key mention in the
           // template note, and TS template's trailing empty "{}" doc.
           let text = content.toString("utf8");
-          text = text.replace("global-only keys (scope, telemetry, audit)", "global-only keys (scope, audit)");
+          text = text.replace("global-only keys (scope, telemetry, audit, git)", "global-only keys (scope, audit, git)");
           text = stripEmptyYamlDocument(text);
           content = Buffer.from(text);
         }

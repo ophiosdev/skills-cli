@@ -81,6 +81,15 @@ fn config_init_set_get_list_unset_path_and_validate() {
         .exit_code,
         0
     );
+    let local_submodules = run(&["config", "set", "git.submodules", "all"]);
+    assert_eq!(local_submodules.exit_code, 1);
+    assert!(local_submodules
+        .stderr
+        .contains("SKILLS_CONFIG_KEY_GLOBAL_ONLY"));
+    assert_eq!(
+        run(&["config", "set", "-g", "git.submodules", "all"]).exit_code,
+        0
+    );
     assert_eq!(
         run(&["config", "set", "-g", "exclude", "global-skip"]).exit_code,
         0
@@ -116,6 +125,10 @@ fn config_init_set_get_list_unset_path_and_validate() {
     assert_eq!(
         parsed["effective"]["audit.exclude"],
         serde_json::json!({"value": ["acme-org/internal-skills"], "source": "global"})
+    );
+    assert_eq!(
+        parsed["effective"]["git.submodules"],
+        serde_json::json!({"value": "all", "source": "global"})
     );
     let validate = run(&["config", "validate"]);
     assert_eq!(validate.exit_code, 0);

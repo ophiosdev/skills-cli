@@ -151,6 +151,72 @@ fn merges_global_local_and_curated_env_with_per_subkey_merging() {
 }
 
 #[test]
+fn allows_global_git_submodule_policy_and_ignores_project_override() {
+    let f = fixture();
+    std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
+    write_file(
+        &f.xdg_config_home.join("skills/config.yaml"),
+        "git:\n  submodules: all\n",
+    );
+    write_file(
+        &f.cwd.join("skills.config.yaml"),
+        "git:\n  submodules: same-host\n",
+    );
+
+    let loaded = load(&f);
+    assert_eq!(
+        get_effective_config_value(&loaded.config, "git.submodules"),
+        Some(json!("all"))
+    );
+    assert_eq!(loaded.origins["git.submodules"], "global");
+    assert!(has_code(&loaded, "SKILLS_CONFIG_LOCAL_KEY_IGNORED"));
+}
+
+#[test]
+fn validates_git_submodule_policy_and_rejects_local_writes() {
+    let f = fixture();
+    write_file(
+        &f.cwd.join("skills.config.yaml"),
+        "git:\n  submodules: all\n",
+    );
+    let loaded = load(&f);
+    assert_eq!(
+        get_effective_config_value(&loaded.config, "git.submodules"),
+        Some(json!("same-host"))
+    );
+    assert!(has_code(&loaded, "SKILLS_CONFIG_LOCAL_KEY_IGNORED"));
+
+    let path = f.cwd.join("skills.config.yaml");
+    let err = set_config_value(
+        &path,
+        "git.submodules",
+        &["all".to_string()],
+        ConfigScope::Local,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "SKILLS_CONFIG_KEY_GLOBAL_ONLY");
+
+    let global = get_global_config_path(Some(&f.env));
+    set_config_value(
+        &global,
+        "git.submodules",
+        &["all".to_string()],
+        ConfigScope::Global,
+    )
+    .unwrap();
+    assert_eq!(load(&f).config.extra["git"]["submodules"], json!("all"));
+
+    let err = set_config_value(
+        &global,
+        "git.submodules",
+        &["always".to_string()],
+        ConfigScope::Global,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "SKILLS_INVALID_OPTION_VALUE");
+}
+
+#[test]
 fn allows_exclude_in_both_layers_and_lets_local_override_global_per_key() {
     let f = fixture();
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();

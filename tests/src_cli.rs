@@ -46,6 +46,16 @@ fn version_is_semver() {
 }
 
 #[test]
+fn version_matches_package_version() {
+    let version = run_cli_output(&["--version"], None);
+    let package: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string("referenences/vendor/skills/package.json").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(version.trim(), package["version"].as_str().unwrap());
+}
+
+#[test]
 fn no_arguments_shows_banner_examples() {
     let result = run_cli(&[], None, None, None, None);
     let output = strip_logo(&result.stdout);

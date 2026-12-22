@@ -35,9 +35,10 @@
 //! clone test isolates `GIT_CONFIG_GLOBAL` to an empty file first (upstream
 //! `beforeEach` stubs every inherited `GIT_*` var away).
 use skills::sources::git::{
-    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, is_commit_sha,
-    is_github_https_clone_url, is_github_sso_auth_error, is_missing_ref_error,
-    normalize_sparse_subpath, parse_github_repo_url, CloneOptions, GitHubRepoUrl,
+    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, git_remote_host,
+    is_commit_sha, is_github_https_clone_url, is_github_sso_auth_error, is_missing_ref_error,
+    is_same_host_submodule_url, normalize_sparse_subpath, parse_github_repo_url, CloneOptions,
+    GitHubRepoUrl,
 };
 use skills::sources::git_env::git_env_for_other_repo;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
@@ -489,6 +490,39 @@ fn only_enables_automatic_auth_fallback_for_github_https_clone_urls() {
     assert!(!is_github_https_clone_url(
         "https://gitlab.com/Giphy/giphy-codex-skills.git"
     ));
+}
+
+#[test]
+fn identifies_git_remote_hosts_without_accepting_ambiguous_urls() {
+    for (url, host) in [
+        ("https://github.com/acme/lib.git", Some("github.com")),
+        ("git@github.com:acme/lib.git", Some("github.com")),
+        ("ssh://git@example.com:22/acme/lib.git", Some("example.com")),
+        ("https://github.com./acme/lib.git", Some("github.com")),
+        ("git@[::1]:acme/lib.git", Some("[::1]")),
+        ("/tmp/local-repo", Some("")),
+        ("file:///tmp/local-repo", Some("")),
+        ("file://localhost/share/repo", Some("")),
+        ("file://github.com/share/repo", None),
+        ("https://github.com\\@attacker.example/repo", None),
+        (
+            "https://github.com.attacker.example/repo",
+            Some("github.com.attacker.example"),
+        ),
+        ("https://[invalid/repo", None),
+        ("helper::address", None),
+    ] {
+        assert_eq!(git_remote_host(url).as_deref(), host, "{url:?}");
+    }
+    assert!(is_same_host_submodule_url(
+        "https://github.com/acme/lib.git",
+        Some("github.com")
+    ));
+    assert!(!is_same_host_submodule_url(
+        "https://github.com.attacker.example/repo",
+        Some("github.com")
+    ));
+    assert!(!is_same_host_submodule_url("/tmp/local-repo", None));
 }
 
 #[test]
