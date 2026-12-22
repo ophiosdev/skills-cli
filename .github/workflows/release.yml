@@ -57,22 +57,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            native: true
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            native: false
           - os: macos-latest
             target: aarch64-apple-darwin
-            native: true
           - os: macos-latest
             target: x86_64-apple-darwin
-            native: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            native: true
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
-            native: true
 
     runs-on: ${{ matrix.os }}
     permissions:
@@ -102,10 +96,11 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: cargo build --profile release-lto --locked --target ${{ matrix.target }}
 
-      - name: Smoke test native binary
-        if: matrix.native
+      - name: Smoke test binary
         run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            arch -x86_64 "./target/${{ matrix.target }}/release-lto/skills" --version
+          elif [ "${{ runner.os }}" = "Windows" ]; then
             "./target/${{ matrix.target }}/release-lto/skills.exe" --version
           else
             "./target/${{ matrix.target }}/release-lto/skills" --version
