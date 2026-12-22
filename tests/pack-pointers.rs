@@ -5,7 +5,7 @@ use skills::commands::add::well_known::{get_pack_skill_pointer, PackSkillPointer
 use skills::sources::skills_sh::{collect_skills_sh_files, compute_skills_sh_tree_hash};
 use skills::sources::wellknown::{WellKnownFileContent, WellKnownSkill, WellKnownSkillEntry};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 
 /// upstream `WellKnownSkill` carries description/content/installName/sourceUrl/
 /// providerId/sourceIdentifier/files/indexEntry{...,files}. The Rust stub
@@ -111,13 +111,27 @@ fn reads_text_files_only_skipping_symlinks_and_excluded_dirs() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path();
     write_file(&base.join("SKILL.md"), "---\nname: demo\n---\n");
-    write_file(&base.join("kit/a.tsx"), "export const a = 1;");
+    write_file(
+        &base.join(format!("kit{MAIN_SEPARATOR}a.tsx")),
+        "export const a = 1;",
+    );
     std::fs::write(base.join("logo.png"), [0x89u8, 0x50]).unwrap();
-    write_file(&base.join("node_modules/x.js"), "ignored");
+    write_file(
+        &base.join(format!("node_modules{MAIN_SEPARATOR}x.js")),
+        "ignored",
+    );
     #[cfg(unix)]
-    std::os::unix::fs::symlink(base.join("kit/a.tsx"), base.join("link.tsx")).unwrap();
+    std::os::unix::fs::symlink(
+        base.join(format!("kit{MAIN_SEPARATOR}a.tsx")),
+        base.join("link.tsx"),
+    )
+    .unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(base.join("kit/a.tsx"), base.join("link.tsx")).unwrap();
+    std::os::windows::fs::symlink_file(
+        base.join(format!("kit{MAIN_SEPARATOR}a.tsx")),
+        base.join("link.tsx"),
+    )
+    .unwrap();
 
     // upstream collectSkillsShFiles returns {path, contents}; the Rust stub returns
     // paths only (Vec<PathBuf>). Assert the same literal relative path set.
@@ -128,13 +142,13 @@ fn reads_text_files_only_skipping_symlinks_and_excluded_dirs() {
             p.strip_prefix(base)
                 .unwrap_or(p.as_path())
                 .to_string_lossy()
-                .replace('\\', "/")
+                .into_owned()
         })
         .collect();
     paths.sort();
     assert_eq!(
         paths,
-        vec!["SKILL.md".to_string(), "kit/a.tsx".to_string()],
+        vec!["SKILL.md".to_string(), format!("kit{MAIN_SEPARATOR}a.tsx")],
         "files={files:?}"
     );
 }

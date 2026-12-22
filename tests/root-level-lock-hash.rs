@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn git(repo: &Path, args: &[&str]) {
@@ -19,8 +19,14 @@ fn root_skill(dir: &Path, script: &str) {
         &dir.join("SKILL.md"),
         "---\nname: myrootskill\ndescription: root level skill\n---\n",
     );
-    write_file(&dir.join("scripts/check-deps.mjs"), script);
-    write_file(&dir.join("references/guide.md"), "# guide\n");
+    write_file(
+        &dir.join(format!("scripts{MAIN_SEPARATOR}check-deps.mjs")),
+        script,
+    );
+    write_file(
+        &dir.join(format!("references{MAIN_SEPARATOR}guide.md")),
+        "# guide\n",
+    );
     git(dir, &["init", "-q"]);
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "v1"]);

@@ -10,7 +10,7 @@ use skills::sources::wellknown::{WellKnownFileContent, WellKnownSkill, WellKnown
 use skills::types::{AgentType, InstallMode, Skill};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 const NESTED: [&str; 3] = ["arxiv", "polymarket", "duckduckgo-search"];
@@ -187,7 +187,9 @@ type InstallFn = fn(&Fixture, &str, bool, InstallMode, bool) -> Result<PathBuf, 
 
 fn refuses_global_install_over_hermes_category(install: InstallFn, mode: InstallMode) {
     let fx = fixture();
-    let category = fx.home.join(".hermes/skills/research");
+    let category = fx.home.join(format!(
+        ".hermes{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
+    ));
     make_category(&category);
 
     let err = install(&fx, "research", true, mode, false).expect_err("install must be refused");
@@ -236,9 +238,13 @@ fn blob_refuses_a_global_symlink_install_over_a_hermes_category() {
 
 fn refused_symlink_install_writes_no_canonical_copy(install: InstallFn) {
     let fx = fixture();
-    let category = fx.home.join(".hermes/skills/research");
+    let category = fx.home.join(format!(
+        ".hermes{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
+    ));
     make_category(&category);
-    let canonical = fx.home.join(".agents/skills/research");
+    let canonical = fx.home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
+    ));
 
     let err = install(&fx, "research", true, InstallMode::Symlink, false)
         .expect_err("install must be refused");
@@ -268,7 +274,9 @@ fn blob_refused_symlink_install_writes_no_canonical_copy() {
 #[test]
 fn refuses_a_project_copy_install_over_a_category() {
     let fx = fixture();
-    let category = fx.root.join(".hermes/skills/research");
+    let category = fx.root.join(format!(
+        ".hermes{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
+    ));
     make_category(&category);
 
     install_local(&fx, "research", false, InstallMode::Copy, false)
@@ -280,7 +288,9 @@ fn refuses_a_project_copy_install_over_a_category() {
 #[test]
 fn refuses_when_the_category_sits_at_the_canonical_path() {
     let fx = fixture();
-    let category = fx.home.join(".agents/skills/research");
+    let category = fx.home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
+    ));
     make_category(&category);
 
     install_local(&fx, "research", true, InstallMode::Symlink, false)
@@ -310,8 +320,11 @@ fn reinstalls_skill_bundling_helper(install: InstallFn, mode: InstallMode, fx: &
     let second = install(fx, "bundle", true, mode, true).expect("second install succeeds");
     assert!(second.exists());
 
-    let dir = fx.home.join(".hermes/skills/bundle");
-    let content = fs::read_to_string(dir.join("helper/SKILL.md")).expect("read helper SKILL.md");
+    let dir = fx.home.join(format!(
+        ".hermes{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}bundle"
+    ));
+    let content = fs::read_to_string(dir.join(format!("helper{MAIN_SEPARATOR}SKILL.md")))
+        .expect("read helper SKILL.md");
     assert!(content.contains("name: helper"));
 }
 

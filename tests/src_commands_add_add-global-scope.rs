@@ -29,7 +29,7 @@ mod common;
 use common::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -152,7 +152,7 @@ impl Fixture {
     /// upstream `getCanonicalPath(name, { global: true })` under the isolated HOME.
     fn installed_skill_md(&self) -> PathBuf {
         self.home
-            .join(".agents/skills")
+            .join(format!(".agents{MAIN_SEPARATOR}skills"))
             .join(SKILL_NAME)
             .join("SKILL.md")
     }
@@ -467,7 +467,10 @@ fn reports_final_well_known_targets_after_choosing_global_with_the_agent_wildcar
 // ---------------------------------------------------------------------------
 
 fn create_eve_subagents(project: &Path) {
-    std::fs::create_dir_all(project.join("agent/subagents/research")).unwrap();
+    std::fs::create_dir_all(project.join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+    )))
+    .unwrap();
 }
 
 #[test]
@@ -515,7 +518,11 @@ fn skips_the_automatic_eve_subagent_prompt_when_global_is_selected_by_flag() {
         std::fs::read_to_string(f.installed_skill_md()).unwrap(),
         CONTENT
     );
-    assert!(!f.project.join("agent/skills").join(SKILL_NAME).exists());
+    assert!(!f
+        .project
+        .join(format!("agent{MAIN_SEPARATOR}skills"))
+        .join(SKILL_NAME)
+        .exists());
 }
 
 #[test]
@@ -564,7 +571,11 @@ fn skips_the_automatic_eve_subagent_prompt_when_global_is_selected_by_the_scope_
         std::fs::read_to_string(f.installed_skill_md()).unwrap(),
         CONTENT
     );
-    assert!(!f.project.join("agent/skills").join(SKILL_NAME).exists());
+    assert!(!f
+        .project
+        .join(format!("agent{MAIN_SEPARATOR}skills"))
+        .join(SKILL_NAME)
+        .exists());
 }
 
 // ---------------------------------------------------------------------------

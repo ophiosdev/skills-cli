@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -324,19 +324,25 @@ fn prompt_inlines_skill_md_without_support_directory() {
 fn prompt_includes_support_directory_when_supporting_files_exist() {
     let prompt = build_use_prompt(&BuildUsePromptInput {
         skill_md: "# Skill".into(),
-        support_dir: Some(PathBuf::from("/tmp/skills-use-abc/my-skill")),
+        support_dir: Some(PathBuf::from(format!(
+            "{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skills-use-abc{MAIN_SEPARATOR}my-skill"
+        ))),
         has_supporting_files: true,
     });
     assert_eq!(
         prompt,
-        "You are being given a Skill to execute for the user's next request.\n\n\
+        format!(
+            "You are being given a Skill to execute for the user's next request.\n\n\
          Use the following SKILL.md as your instructions:\n\n\
          <SKILL.md>\n# Skill\n</SKILL.md>\n\n\
          Supporting files for this skill were downloaded to:\n\
-         /tmp/skills-use-abc/my-skill\n\n\
+         {MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skills-use-abc{MAIN_SEPARATOR}my-skill\n\n\
          When the SKILL.md references relative paths, read them from that directory.\n"
+        )
     );
-    assert!(prompt.contains("/tmp/skills-use-abc/my-skill"));
+    assert!(prompt.contains(&format!(
+        "{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skills-use-abc{MAIN_SEPARATOR}my-skill"
+    )));
     assert!(prompt.contains("When the SKILL.md references relative paths"));
 }
 
@@ -361,7 +367,10 @@ fn prompt_omits_support_section_when_support_dir_is_none_even_if_flagged() {
 fn materializes_blob_shaped_files_to_skills_use_temp_directory() {
     let src = tempfile::tempdir().unwrap();
     write_file(&src.path().join("SKILL.md"), "# Blob Skill");
-    write_file(&src.path().join("scripts/run.sh"), "echo hi");
+    write_file(
+        &src.path().join(format!("scripts{MAIN_SEPARATOR}run.sh")),
+        "echo hi",
+    );
     let skill = UseSkill {
         name: "Blob Skill".into(),
         skill_md: "# Blob Skill".into(),
@@ -388,7 +397,12 @@ fn materializes_blob_shaped_files_to_skills_use_temp_directory() {
         "blob-skill"
     );
     assert_eq!(
-        std::fs::read_to_string(materialized.skill_dir.join("scripts/run.sh")).unwrap(),
+        std::fs::read_to_string(
+            materialized
+                .skill_dir
+                .join(format!("scripts{MAIN_SEPARATOR}run.sh"))
+        )
+        .unwrap(),
         "echo hi"
     );
     assert_eq!(
@@ -405,8 +419,11 @@ fn materializes_well_known_shaped_files_and_preserves_executable_bit() {
     let src = tempfile::tempdir().unwrap();
     write_file(&src.path().join("SKILL.md"), "# Well Known Skill");
     write_file(&src.path().join("reference.md"), "Reference");
-    write_file(&src.path().join("scripts/run.sh"), "#!/bin/sh");
-    chmod_755(&src.path().join("scripts/run.sh"));
+    write_file(
+        &src.path().join(format!("scripts{MAIN_SEPARATOR}run.sh")),
+        "#!/bin/sh",
+    );
+    chmod_755(&src.path().join(format!("scripts{MAIN_SEPARATOR}run.sh")));
     let skill = UseSkill {
         name: "Well Known Skill".into(),
         skill_md: "# Well Known Skill".into(),
@@ -430,10 +447,14 @@ fn materializes_well_known_shaped_files_and_preserves_executable_bit() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let run_mode = std::fs::metadata(materialized.skill_dir.join("scripts/run.sh"))
-            .unwrap()
-            .permissions()
-            .mode();
+        let run_mode = std::fs::metadata(
+            materialized
+                .skill_dir
+                .join(format!("scripts{MAIN_SEPARATOR}run.sh")),
+        )
+        .unwrap()
+        .permissions()
+        .mode();
         let ref_mode = std::fs::metadata(materialized.skill_dir.join("reference.md"))
             .unwrap()
             .permissions()
@@ -790,11 +811,16 @@ fn cli_prints_only_generated_prompt_for_single_local_skill() {
 fn cli_includes_temp_directory_only_when_supporting_files_exist() {
     let test_dir = tempfile::tempdir().unwrap();
     let skill_dir = write_skill(
-        &test_dir.path().join("skills/with-files"),
+        &test_dir
+            .path()
+            .join(format!("skills{MAIN_SEPARATOR}with-files")),
         "with-files",
         "Use script.",
     );
-    write_file(&skill_dir.join("scripts/run.sh"), "echo with-files");
+    write_file(
+        &skill_dir.join(format!("scripts{MAIN_SEPARATOR}run.sh")),
+        "echo with-files",
+    );
     let src = test_dir.path().to_string_lossy().into_owned();
     let result = run_cli(
         &["use", &src, "--skill", "with-files"],
@@ -810,7 +836,10 @@ fn cli_includes_temp_directory_only_when_supporting_files_exist() {
     );
     let support_dir = extract_support_dir(&result.stdout).expect("support dir printed");
     assert_eq!(
-        std::fs::read_to_string(Path::new(&support_dir).join("scripts/run.sh")).unwrap(),
+        std::fs::read_to_string(
+            Path::new(&support_dir).join(format!("scripts{MAIN_SEPARATOR}run.sh"))
+        )
+        .unwrap(),
         "echo with-files"
     );
     std::fs::remove_dir_all(Path::new(&support_dir).parent().unwrap()).ok();
@@ -843,8 +872,16 @@ fn cli_omits_temp_directory_section_for_skill_with_only_skill_md() {
 #[test]
 fn cli_fails_with_available_names_when_multiple_skills_have_no_selector() {
     let test_dir = tempfile::tempdir().unwrap();
-    write_skill(&test_dir.path().join("skills/one"), "one", "One.");
-    write_skill(&test_dir.path().join("skills/two"), "two", "Two.");
+    write_skill(
+        &test_dir.path().join(format!("skills{MAIN_SEPARATOR}one")),
+        "one",
+        "One.",
+    );
+    write_skill(
+        &test_dir.path().join(format!("skills{MAIN_SEPARATOR}two")),
+        "two",
+        "Two.",
+    );
     let src = test_dir.path().to_string_lossy().into_owned();
     let result = run_cli(&["use", &src], Some(test_dir.path()), None, None, None);
     assert_eq!(
@@ -867,8 +904,16 @@ fn cli_fails_with_available_names_when_multiple_skills_have_no_selector() {
 #[test]
 fn cli_selects_local_skill_with_skill_flag() {
     let test_dir = tempfile::tempdir().unwrap();
-    write_skill(&test_dir.path().join("skills/one"), "one", "One.");
-    write_skill(&test_dir.path().join("skills/two"), "two", "Two.");
+    write_skill(
+        &test_dir.path().join(format!("skills{MAIN_SEPARATOR}one")),
+        "one",
+        "One.",
+    );
+    write_skill(
+        &test_dir.path().join(format!("skills{MAIN_SEPARATOR}two")),
+        "two",
+        "Two.",
+    );
     let src = test_dir.path().to_string_lossy().into_owned();
     let result = run_cli(
         &["use", &src, "--skill", "two"],
@@ -918,7 +963,9 @@ fn cli_uses_full_depth_to_discover_nested_skills_skipped_by_normal_discovery() {
     let test_dir = tempfile::tempdir().unwrap();
     write_skill(test_dir.path(), "root-skill", "Root.");
     write_skill(
-        &test_dir.path().join("nested/target"),
+        &test_dir
+            .path()
+            .join(format!("nested{MAIN_SEPARATOR}target")),
         "target",
         "Nested target.",
     );

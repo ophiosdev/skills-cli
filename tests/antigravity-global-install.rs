@@ -31,7 +31,7 @@ use skills::types::AgentType;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,7 +53,9 @@ fn install(
     for (path, content) in home_files {
         write_file(&home.join(path), content);
     }
-    let source = root.path().join("source/probe-skill");
+    let source = root
+        .path()
+        .join(format!("source{MAIN_SEPARATOR}probe-skill"));
     write_file(&source.join("SKILL.md"), SKILL_CONTENT);
     let mut args = vec!["add", source.to_str().expect("source path"), "-g", "-y"];
     if !agent_args.is_empty() {
@@ -80,7 +82,9 @@ fn antigravity_does_not_read_canonical_dir_globally() {
 fn copies_to_gemini_config_when_installed_alone() {
     let (_root, home, result) = install(&["antigravity-cli"], &[], &[]);
     assert_eq!(result.exit_code, 0);
-    let target = home.join(".gemini/config/skills/probe-skill");
+    let target = home.join(format!(
+        ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+    ));
     assert!(target.join("SKILL.md").exists());
     assert!(!fs::symlink_metadata(&target)
         .unwrap()
@@ -92,8 +96,12 @@ fn copies_to_gemini_config_when_installed_alone() {
 fn links_gemini_config_to_canonical_copy_beside_other_agents() {
     let (_root, home, result) = install(&["antigravity", "codex", "claude-code"], &[], &[]);
     assert_eq!(result.exit_code, 0);
-    let canonical = home.join(".agents/skills/probe-skill");
-    let target = home.join(".gemini/config/skills/probe-skill");
+    let canonical = home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+    ));
+    let target = home.join(format!(
+        ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+    ));
     assert!(canonical.join("SKILL.md").exists());
     assert!(fs::symlink_metadata(&target)
         .unwrap()
@@ -109,8 +117,12 @@ fn links_gemini_config_to_canonical_copy_beside_other_agents() {
 fn links_gemini_config_when_other_agent_reads_agents_skills() {
     let (_root, home, result) = install(&["antigravity", "codex"], &[], &[]);
     assert_eq!(result.exit_code, 0);
-    let canonical = home.join(".agents/skills/probe-skill");
-    let target = home.join(".gemini/config/skills/probe-skill");
+    let canonical = home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+    ));
+    let target = home.join(format!(
+        ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+    ));
     assert!(canonical.join("SKILL.md").exists());
     assert!(fs::symlink_metadata(&target)
         .unwrap()
@@ -125,60 +137,117 @@ fn links_gemini_config_when_other_agent_reads_agents_skills() {
 #[test]
 fn does_not_install_antigravity_when_not_requested_or_detected() {
     let (_root, home, _) = install(&[], &[".claude"], &[]);
-    assert!(home.join(".agents/skills/probe-skill/SKILL.md").exists());
-    assert!(home.join(".claude/skills/probe-skill").exists());
-    assert!(!home.join(".gemini/config/skills").exists());
+    assert!(home
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
+    assert!(home
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+        ))
+        .exists());
+    assert!(!home
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        ))
+        .exists());
 }
 
 #[test]
 fn installs_antigravity_when_detected() {
-    let (_root, home, _) = install(&[], &[".claude", ".gemini/antigravity"], &[]);
+    let (_root, home, _) = install(
+        &[],
+        &[".claude", &format!(".gemini{MAIN_SEPARATOR}antigravity")],
+        &[],
+    );
     assert!(home
-        .join(".gemini/config/skills/probe-skill/SKILL.md")
+        .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
 }
 
 #[test]
 fn installs_when_antigravity_ide_marker_exists() {
-    let (_root, home, result) = install(&[], &[".claude", ".gemini/antigravity-ide"], &[]);
+    let (_root, home, result) = install(
+        &[],
+        &[
+            ".claude",
+            &format!(".gemini{MAIN_SEPARATOR}antigravity-ide"),
+        ],
+        &[],
+    );
     assert_eq!(result.exit_code, 0);
     assert!(home
-        .join(".gemini/config/skills/probe-skill/SKILL.md")
+        .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
 }
 
 #[test]
 fn installs_when_gemini_config_skills_directory_exists() {
-    let (_root, home, result) = install(&[], &[".claude", ".gemini/config/skills"], &[]);
+    let (_root, home, result) = install(
+        &[],
+        &[
+            ".claude",
+            &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"),
+        ],
+        &[],
+    );
     assert_eq!(result.exit_code, 0);
     assert!(home
-        .join(".gemini/config/skills/probe-skill/SKILL.md")
+        .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
 }
 
 #[test]
 fn installs_when_gemini_config_file_exists() {
-    let (_root, home, result) = install(&[], &[".claude"], &[(".gemini/config/config.json", "{}")]);
+    let (_root, home, result) = install(
+        &[],
+        &[".claude"],
+        &[(
+            &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}config.json"),
+            "{}",
+        )],
+    );
     assert_eq!(result.exit_code, 0);
     assert!(home
-        .join(".gemini/config/skills/probe-skill/SKILL.md")
+        .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
 }
 
 #[test]
 fn does_not_detect_antigravity_from_gemini_cli_skills_only() {
-    let (_root, home, result) = install(&[], &[".claude", ".gemini/skills"], &[]);
+    let (_root, home, result) = install(
+        &[],
+        &[".claude", &format!(".gemini{MAIN_SEPARATOR}skills")],
+        &[],
+    );
     assert_eq!(result.exit_code, 0);
-    assert!(home.join(".agents/skills/probe-skill/SKILL.md").exists());
-    assert!(!home.join(".gemini/config/skills").exists());
+    assert!(home
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
+    assert!(!home
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        ))
+        .exists());
 }
 
 #[test]
 fn keeps_universal_agent_in_canonical_directory() {
     let (_root, home, result) = install(&["github-copilot"], &[], &[]);
     assert_eq!(result.exit_code, 0);
-    assert!(home.join(".agents/skills/probe-skill/SKILL.md").exists());
-    assert!(!home.join(".copilot/skills/probe-skill").exists());
+    assert!(home
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
+    assert!(!home
+        .join(format!(
+            ".copilot{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+        ))
+        .exists());
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +272,9 @@ impl InteractiveFixture {
         let root = tempfile::tempdir().expect("temp root");
         let home = root.path().join("home");
         let project = root.path().join("project");
-        let source = root.path().join("source/probe-skill");
+        let source = root
+            .path()
+            .join(format!("source{MAIN_SEPARATOR}probe-skill"));
         fs::create_dir_all(&home).expect("home directory");
         fs::create_dir_all(&project).expect("project directory");
         write_file(&source.join("SKILL.md"), SKILL_CONTENT);
@@ -221,7 +292,10 @@ impl InteractiveFixture {
             ("USERPROFILE", self.home.to_str().unwrap()),
             (
                 "XDG_STATE_HOME",
-                self.home.join(".local/state").to_str().unwrap(),
+                self.home
+                    .join(format!(".local{MAIN_SEPARATOR}state"))
+                    .to_str()
+                    .unwrap(),
             ),
         ])
     }
@@ -244,11 +318,15 @@ impl InteractiveFixture {
     }
 
     fn global_canonical_skill_md(&self) -> PathBuf {
-        self.home.join(".agents/skills/probe-skill/SKILL.md")
+        self.home.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
     }
 
     fn gemini_skill(&self) -> PathBuf {
-        self.home.join(".gemini/config/skills/probe-skill")
+        self.home.join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+        ))
     }
 }
 
@@ -335,7 +413,10 @@ fn interactive_global_add_lets_detected_claude_and_codex_pick_antigravity() {
         .is_symlink());
     assert_eq!(
         fs::canonicalize(f.gemini_skill()).unwrap(),
-        fs::canonicalize(f.home.join(".agents/skills/probe-skill")).unwrap()
+        fs::canonicalize(f.home.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+        )))
+        .unwrap()
     );
     assert_eq!(
         fs::read_to_string(f.gemini_skill().join("SKILL.md")).unwrap(),
@@ -559,13 +640,18 @@ fn interactive_project_add_keeps_project_agent_prompt_without_antigravity() {
     );
     assert!(f
         .project
-        .join(".agents/skills/probe-skill/SKILL.md")
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
         .exists());
     assert!(!f.home.join(".gemini").exists());
     // Project scope installs nothing into the home canonical directory.
     assert!(!f.global_canonical_skill_md().exists());
     assert_eq!(
-        fs::read_to_string(f.project.join(".agents/skills/probe-skill/SKILL.md")).unwrap(),
+        fs::read_to_string(f.project.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        )))
+        .unwrap(),
         SKILL_CONTENT
     );
 }

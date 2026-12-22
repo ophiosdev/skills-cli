@@ -1,6 +1,7 @@
 mod common;
 use common::*;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 
 const CONFLICTED_LOCK: &str = "<<<<<<< HEAD\n{ \"version\": 2, \"skills\": {} }\n=======\n{ \"version\": 2, \"skills\": {} }\n>>>>>>> feature-branch\n";
 
@@ -22,7 +23,9 @@ fn setup() -> (
         );
     }
     make_skill(
-        &project.join(".agents/skills/alpha"),
+        &project.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        )),
         "alpha",
         "alpha description",
     );
@@ -47,7 +50,9 @@ fn add_refuses_project_install_and_installs_nothing() {
     assert!(result
         .stdout
         .contains(&format!("Invalid {}", lock.display())));
-    assert!(!project.join(".agents/skills/beta").exists());
+    assert!(!project
+        .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"))
+        .exists());
     assert_eq!(fs::read_to_string(lock).unwrap(), CONFLICTED_LOCK);
 }
 
@@ -77,7 +82,11 @@ fn global_add_ignores_project_lock() {
         None,
     );
     assert_eq!(result.exit_code, 0);
-    assert!(home.join(".claude/skills/beta/SKILL.md").exists());
+    assert!(home
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
 }
 
 #[test]
@@ -88,7 +97,11 @@ fn remove_refuses_and_keeps_skill_on_disk() {
     assert!(result
         .stderr
         .contains(&format!("Invalid {}", lock.display())));
-    assert!(project.join(".agents/skills/alpha/SKILL.md").exists());
+    assert!(project
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     assert_eq!(fs::read_to_string(lock).unwrap(), CONFLICTED_LOCK);
 }
 
@@ -143,5 +156,9 @@ fn add_treats_invalid_source_repo_lock_as_empty() {
         None,
     );
     assert_eq!(result.exit_code, 0);
-    assert!(project.join(".agents/skills/beta/SKILL.md").exists());
+    assert!(project
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
 }

@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 fn assert_overwrites(stdout: &str, agent_display: &str) {
     let idx = stdout
@@ -20,7 +20,7 @@ fn setup(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     write_file(
-        &source.join("demo/SKILL.md"),
+        &source.join(format!("demo{MAIN_SEPARATOR}SKILL.md")),
         "---\nname: demo\ndescription: Demo skill\n---\n\n# Demo\n",
     );
     (home, project, source)
@@ -49,7 +49,11 @@ fn warns_before_global_reinstall_for_universal_agent() {
         "stdout={} stderr={}",
         first.stdout, first.stderr
     );
-    assert!(home.join(".agents/skills/demo/SKILL.md").exists());
+    assert!(home
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     assert!(
         !first.stdout.contains("overwrites:"),
         "stdout={}",

@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use serde_json::json;
 use skills::skills::frontmatter::parse_frontmatter;
+use std::path::MAIN_SEPARATOR;
 
 #[test]
 fn init_creates_skill_with_expected_output_and_template() {
@@ -10,7 +11,11 @@ fn init_creates_skill_with_expected_output_and_template() {
     let output = strip_logo(&result);
     let expected_output = "Initialized skill: my-test-skill\n\nCreated:\n  my-test-skill/SKILL.md\n\nNext steps:\n  1. Edit my-test-skill/SKILL.md to define your skill instructions\n  2. Update the name and description in the frontmatter\n\nPublishing:\n  GitHub:  Push to a repo, then skills add <owner>/<repo>\n  URL:     Host the file, then skills add https://example.com/my-test-skill/SKILL.md\n\nBrowse existing skills for inspiration at https://skills.sh/\n";
     assert_eq!(output, format!("{expected_output}\n"));
-    let content = std::fs::read_to_string(dir.path().join("my-test-skill/SKILL.md")).unwrap();
+    let content = std::fs::read_to_string(
+        dir.path()
+            .join(format!("my-test-skill{MAIN_SEPARATOR}SKILL.md")),
+    )
+    .unwrap();
     let expected_content = "\
 ---\n\
 name: my-test-skill\n\
@@ -76,11 +81,21 @@ fn init_allows_multiple_skills_in_same_directory() {
     let dir = tempfile::tempdir().unwrap();
     run_cli_output(&["init", "hydration-fix"], Some(dir.path()));
     run_cli_output(&["init", "waterfall-data-fetching"], Some(dir.path()));
-    assert!(dir.path().join("hydration-fix/SKILL.md").exists());
-    assert!(dir.path().join("waterfall-data-fetching/SKILL.md").exists());
+    assert!(dir
+        .path()
+        .join(format!("hydration-fix{MAIN_SEPARATOR}SKILL.md"))
+        .exists());
+    assert!(dir
+        .path()
+        .join(format!("waterfall-data-fetching{MAIN_SEPARATOR}SKILL.md"))
+        .exists());
     assert_eq!(
         parse_frontmatter(
-            &std::fs::read_to_string(dir.path().join("hydration-fix/SKILL.md")).unwrap()
+            &std::fs::read_to_string(
+                dir.path()
+                    .join(format!("hydration-fix{MAIN_SEPARATOR}SKILL.md"))
+            )
+            .unwrap()
         )
         .unwrap()
         .data["name"],
@@ -126,7 +141,11 @@ fn init_reports_existing_skill() {
     ));
     assert_eq!(output, "Skill already exists at existing-skill/SKILL.md\n");
     // Second init must not clobber first file.
-    let content = std::fs::read_to_string(dir.path().join("existing-skill/SKILL.md")).unwrap();
+    let content = std::fs::read_to_string(
+        dir.path()
+            .join(format!("existing-skill{MAIN_SEPARATOR}SKILL.md")),
+    )
+    .unwrap();
     assert_eq!(
         parse_frontmatter(&content).unwrap().data["name"],
         json!("existing-skill")

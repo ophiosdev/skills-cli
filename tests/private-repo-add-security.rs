@@ -6,7 +6,7 @@ use skills::sources::parser::{parse_source, ParseSourceOptions};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -221,7 +221,9 @@ fn run_add(fx: &Fixture, source: &str, env: &HashMap<String, String>) -> CliResu
         "add {source} stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    let installed = fx.project.join(".agents/skills/private-skill/SKILL.md");
+    let installed = fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}private-skill{MAIN_SEPARATOR}SKILL.md"
+    ));
     let content = std::fs::read_to_string(&installed)
         .unwrap_or_else(|e| panic!("installed skill missing after add {source}: {e}"));
     assert!(

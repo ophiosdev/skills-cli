@@ -3,6 +3,7 @@ use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use skills::types::AgentType;
 use std::ffi::OsString;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -48,7 +49,10 @@ fn uses_grok_project_and_global_skills_paths() {
     let agent = get_agent(AgentType::Grok).unwrap();
     assert_eq!(agent.name, "grok");
     assert_eq!(agent.display_name, "Grok Build");
-    assert_eq!(agent.skills_dir, ".grok/skills");
+    assert_eq!(
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".grok{MAIN_SEPARATOR}skills"))
+    );
     assert_eq!(
         agent.global_skills_dir,
         Some(
@@ -86,14 +90,16 @@ fn returns_false_when_resolved_grok_home_missing() {
 #[test]
 fn discovers_grouped_project_skills_under_grok_directory() {
     let project = tempfile::tempdir().unwrap();
-    let skill = project.path().join(".grok/skills/team/review/SKILL.md");
+    let skill = project.path().join(format!(".grok{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}team{MAIN_SEPARATOR}review{MAIN_SEPARATOR}SKILL.md"));
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
     std::fs::write(
         &skill,
         "---\nname: review\ndescription: Review code changes.\n---\n\n# Review\n",
     )
     .unwrap();
-    let source = project.path().join("skills/source/SKILL.md");
+    let source = project.path().join(format!(
+        "skills{MAIN_SEPARATOR}source{MAIN_SEPARATOR}SKILL.md"
+    ));
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(
         &source,

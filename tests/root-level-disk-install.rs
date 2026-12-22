@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn git(repo: &Path, args: &[&str]) {
@@ -24,10 +24,13 @@ fn installs_full_root_skill_directory_with_supporting_files() {
         "---\nname: myrootskill\ndescription: root level skill\n---\n",
     );
     write_file(
-        &fixture.join("scripts/check-deps.mjs"),
+        &fixture.join(format!("scripts{MAIN_SEPARATOR}check-deps.mjs")),
         "console.log(\"x\")\n",
     );
-    write_file(&fixture.join("references/guide.md"), "# guide\n");
+    write_file(
+        &fixture.join(format!("references{MAIN_SEPARATOR}guide.md")),
+        "# guide\n",
+    );
     git(&fixture, &["init", "-q"]);
     git(&fixture, &["add", "."]);
     git(&fixture, &["commit", "-q", "-m", "v1"]);
@@ -43,16 +46,19 @@ fn installs_full_root_skill_directory_with_supporting_files() {
         None,
     );
     assert_eq!(result.exit_code, 0, "{}{}", result.stdout, result.stderr);
-    let installed = project.join(".agents/skills/myrootskill");
+    let installed = project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}myrootskill"
+    ));
     assert!(fs::read_to_string(installed.join("SKILL.md"))
         .unwrap()
         .contains("myrootskill"));
     assert_eq!(
-        fs::read_to_string(installed.join("scripts/check-deps.mjs")).unwrap(),
+        fs::read_to_string(installed.join(format!("scripts{MAIN_SEPARATOR}check-deps.mjs")))
+            .unwrap(),
         "console.log(\"x\")\n"
     );
     assert_eq!(
-        fs::read_to_string(installed.join("references/guide.md")).unwrap(),
+        fs::read_to_string(installed.join(format!("references{MAIN_SEPARATOR}guide.md"))).unwrap(),
         "# guide\n"
     );
 }

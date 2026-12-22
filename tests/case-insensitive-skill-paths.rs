@@ -41,7 +41,11 @@ fn discovers_capitalized_and_lowercase_container_paths() {
         let d = tempfile::tempdir().unwrap();
         write_skill(d.path(), c, n);
         if c == "Skills" {
-            write_skill(d.path(), ".claude/skills", "other-skill");
+            write_skill(
+                d.path(),
+                &format!(".claude{MAIN_SEPARATOR}skills"),
+                "other-skill",
+            );
         }
         let got = discover_skills(d.path(), None, &Default::default()).unwrap();
         let s = got.iter().find(|s| s.name == n).unwrap();
@@ -57,13 +61,15 @@ fn known_skill_dirs_resolve_on_disk_case() {
         None,
         &DiscoverSkillsOptions {
             full_depth: true,
-            known_skill_dirs: vec!["skills/capitalised-container".into()],
+            known_skill_dirs: vec![format!("skills{MAIN_SEPARATOR}capitalised-container")],
             ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(got[0].name, "capitalised-container");
-    assert!(got[0].path.ends_with(&format!("Skills{MAIN_SEPARATOR}capitalised-container")));
+    assert!(got[0]
+        .path
+        .ends_with(&format!("Skills{MAIN_SEPARATOR}capitalised-container")));
 }
 #[test]
 fn rejects_capitalized_container_symlink_escape_unless_windows() {

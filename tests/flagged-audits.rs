@@ -6,6 +6,7 @@ use skills::types::{ParsedSource, Skill, SourceKind};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::MAIN_SEPARATOR;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -212,7 +213,7 @@ fn skill(name: &str) -> Skill {
     Skill {
         name: name.to_string(),
         description: name.to_string(),
-        path: format!("/skills/{name}"),
+        path: format!("{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}{name}"),
         ..Default::default()
     }
 }
@@ -489,7 +490,7 @@ fn skips_sources_without_audits_and_runs_with_tracking_opt_out_env() {
     );
     audit_env(&saved, &base);
 
-    let local = parse("./local-skills");
+    let local = parse(&format!(".{MAIN_SEPARATOR}local-skills"));
     assert_eq!(local.kind, SourceKind::Local);
     let gitlab = parse("https://gitlab.com/acme/skills");
     assert_eq!(gitlab.kind, SourceKind::Gitlab);

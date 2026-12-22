@@ -3,7 +3,7 @@ use common::*;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn file_url(path: &Path) -> String {
@@ -37,19 +37,24 @@ impl Fx {
         let project = root_path.join("project");
         let repo = root_path.join("repo");
         write_file(&repo.join(REAL_DIR).join("SKILL.md"), SKILL_MD);
-        write_file(&repo.join(REAL_DIR).join("references/a.md"), "a\n");
+        write_file(
+            &repo
+                .join(REAL_DIR)
+                .join(format!("references{MAIN_SEPARATOR}a.md")),
+            "a\n",
+        );
         // Fixture Markdown uses LF on every platform.
         write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
         fs::create_dir_all(repo.join(ALIAS_DIR)).unwrap();
         #[cfg(unix)]
         {
             symlink(
-                "../../../plugins/x/skills/alpha/SKILL.md",
+                format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}plugins{MAIN_SEPARATOR}x{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"),
                 repo.join(ALIAS_DIR).join("SKILL.md"),
             )
             .unwrap();
             symlink(
-                "../../../plugins/x/skills/alpha/references",
+                format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}plugins{MAIN_SEPARATOR}x{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}references"),
                 repo.join(ALIAS_DIR).join("references"),
             )
             .unwrap();
@@ -83,7 +88,9 @@ impl Fx {
     }
 
     fn installed(&self) -> PathBuf {
-        self.project.join(".claude/skills/alpha")
+        self.project.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -101,7 +108,12 @@ impl Fx {
     /// What `add` leaves behind when given the real folder's URL.
     fn install_from_real_folder(&self, computed_hash: &str, source: &str) {
         write_file(&self.installed().join("SKILL.md"), SKILL_MD);
-        write_file(&self.installed().join("references/a.md"), "a\n");
+        write_file(
+            &self
+                .installed()
+                .join(format!("references{MAIN_SEPARATOR}a.md")),
+            "a\n",
+        );
         let entry = serde_json::json!({
             "source": source,
             "sourceUrl": source,
@@ -153,7 +165,13 @@ fn add_installs_the_link_folder_with_the_files_it_links_to() {
     );
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
     assert_eq!(read_text(&fx.installed().join("SKILL.md")), SKILL_MD);
-    assert_eq!(read_text(&fx.installed().join("references/a.md")), "a\n");
+    assert_eq!(
+        read_text(
+            &fx.installed()
+                .join(format!("references{MAIN_SEPARATOR}a.md"))
+        ),
+        "a\n"
+    );
     assert_eq!(fx.locked_skill_path(), format!("{ALIAS_DIR}/SKILL.md"));
 }
 
@@ -166,7 +184,13 @@ fn update_leaves_an_unchanged_skill_at_its_locked_real_folder() {
     assert_eq!(result.exit_code, 0);
     assert!(result.stdout.contains("All project skills are up to date"));
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
-    assert_eq!(read_text(&fx.installed().join("references/a.md")), "a\n");
+    assert_eq!(
+        read_text(
+            &fx.installed()
+                .join(format!("references{MAIN_SEPARATOR}a.md"))
+        ),
+        "a\n"
+    );
 }
 
 #[test]
@@ -179,7 +203,13 @@ fn update_reinstalls_a_changed_skill_from_its_locked_real_folder() {
     assert!(result.stdout.contains("Updated alpha"));
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
     assert_eq!(read_text(&fx.installed().join("SKILL.md")), SKILL_MD);
-    assert_eq!(read_text(&fx.installed().join("references/a.md")), "a\n");
+    assert_eq!(
+        read_text(
+            &fx.installed()
+                .join(format!("references{MAIN_SEPARATOR}a.md"))
+        ),
+        "a\n"
+    );
 }
 
 #[test]
@@ -191,7 +221,13 @@ fn generic_git_host_update_leaves_an_unchanged_skill_at_its_locked_real_folder()
     let result = run_cli(&["update", "-y"], Some(&fx.project), Some(&env), None, None);
     assert_eq!(result.exit_code, 0);
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
-    assert_eq!(read_text(&fx.installed().join("references/a.md")), "a\n");
+    assert_eq!(
+        read_text(
+            &fx.installed()
+                .join(format!("references{MAIN_SEPARATOR}a.md"))
+        ),
+        "a\n"
+    );
 }
 
 #[test]
@@ -204,19 +240,32 @@ fn generic_git_host_update_reinstalls_a_changed_skill_from_its_locked_real_folde
     assert!(result.stdout.contains("Updated alpha"));
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
     assert_eq!(read_text(&fx.installed().join("SKILL.md")), SKILL_MD);
-    assert_eq!(read_text(&fx.installed().join("references/a.md")), "a\n");
+    assert_eq!(
+        read_text(
+            &fx.installed()
+                .join(format!("references{MAIN_SEPARATOR}a.md"))
+        ),
+        "a\n"
+    );
 }
 
 #[test]
 fn global_update_leaves_an_unchanged_skill_at_its_locked_real_folder() {
     let fx = Fx::new();
     let home = fx.root_path.join("home");
-    let global_installed = home.join(".agents/skills/alpha");
-    let global_lock_path = home.join(".local/state/skills/.skill-lock.json");
+    let global_installed = home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
+    let global_lock_path = home.join(format!(
+        ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+    ));
     let hash = fx.real_hash();
     // What a global `add` leaves behind when given the real folder's URL.
     write_file(&global_installed.join("SKILL.md"), SKILL_MD);
-    write_file(&global_installed.join("references/a.md"), "a\n");
+    write_file(
+        &global_installed.join(format!("references{MAIN_SEPARATOR}a.md")),
+        "a\n",
+    );
     let now = "2026-01-01T00:00:00.000Z";
     let entry = serde_json::json!({
         "source": fx.repo_url,
@@ -253,5 +302,8 @@ fn global_update_leaves_an_unchanged_skill_at_its_locked_real_folder() {
             .unwrap()
             .to_string();
     assert_eq!(global_locked_path, format!("{REAL_DIR}/SKILL.md"));
-    assert_eq!(read_text(&global_installed.join("references/a.md")), "a\n");
+    assert_eq!(
+        read_text(&global_installed.join(format!("references{MAIN_SEPARATOR}a.md"))),
+        "a\n"
+    );
 }

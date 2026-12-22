@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -135,7 +135,7 @@ impl Fx {
             project,
             repo,
         };
-        fs::create_dir_all(fx.repo.join("skills/alpha")).unwrap();
+        fs::create_dir_all(fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha"))).unwrap();
         let out = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&fx.repo)
@@ -149,7 +149,9 @@ impl Fx {
 
     fn publish(&self, body: &str) {
         write_file(
-            &self.repo.join("skills/alpha/SKILL.md"),
+            &self.repo.join(format!(
+                "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+            )),
             &format!("---\nname: alpha\ndescription: alpha\n---\n{body}\n"),
         );
         for args in [&["add", "."][..], &["commit", "-q", "-m", body][..]] {
@@ -218,14 +220,23 @@ fn refreshes_the_shared_copy_without_linking_newly_detected_agents() {
     let fx = Fx::new();
     assert_eq!(fx.add(&[]).exit_code, 0);
     fx.update_after_new_agent();
-    assert!(!fx.project.join(".continue/skills/alpha").exists());
-    assert!(
-        fs::symlink_metadata(fx.project.join(".claude/skills/alpha"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(fs::symlink_metadata(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap()
+    .file_type()
+    .is_symlink());
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
 }
 
 #[test]
@@ -233,15 +244,28 @@ fn refreshes_only_the_agent_folders_that_hold_a_copy() {
     let fx = Fx::new();
     assert_eq!(fx.add(&["--copy"]).exit_code, 0);
     fx.update_after_new_agent();
-    assert!(!fx.project.join(".continue/skills/alpha").exists());
-    assert!(
-        !fs::symlink_metadata(fx.project.join(".claude/skills/alpha"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
-    assert!(fx.skill_md(".agents/skills/alpha").contains("v2"));
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fs::symlink_metadata(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap()
+    .file_type()
+    .is_symlink());
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
 }
 
 #[test]
@@ -249,8 +273,17 @@ fn finds_a_renamed_skill_under_its_installed_name() {
     let fx = Fx::new();
     assert_eq!(fx.add(&["--rename", "beta"]).exit_code, 0);
     fx.update_after_new_agent();
-    assert!(!fx.project.join(".continue/skills/beta").exists());
-    assert!(fx.skill_md(".claude/skills/beta").contains("v2"));
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
+        ))
+        .exists());
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
+        ))
+        .contains("v2"));
 }
 
 #[test]
@@ -273,21 +306,38 @@ fn refreshes_a_default_copy_single_agent_install_without_adding_newly_detected_a
     );
     assert_eq!(installed.exit_code, 0, "{}", installed.stderr);
     fx.update_after_new_agent();
-    assert!(!fx.project.join(".agents/skills/alpha").exists());
-    assert!(!fx.project.join(".continue/skills/alpha").exists());
-    assert!(
-        !fs::symlink_metadata(fx.project.join(".claude/skills/alpha"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
+    assert!(!fx
+        .project
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fs::symlink_metadata(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap()
+    .file_type()
+    .is_symlink());
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
 }
 
 #[test]
 fn refreshes_a_subagent_only_eve_copy_install_without_adding_other_agents() {
     let fx = Fx::new();
-    fs::create_dir_all(fx.project.join("agent/subagents/research")).unwrap();
+    fs::create_dir_all(fx.project.join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+    )))
+    .unwrap();
     write_file(
         &fx.project.join("package.json"),
         &serde_json::json!({"dependencies": {"eve": "1"}}).to_string(),
@@ -312,12 +362,30 @@ fn refreshes_a_subagent_only_eve_copy_install_without_adding_other_agents() {
     );
     assert_eq!(installed.exit_code, 0, "{}", installed.stderr);
     fx.update_after_new_agent();
-    assert!(!fx.project.join(".agents/skills/alpha").exists());
-    assert!(!fx.project.join(".claude/skills/alpha").exists());
-    assert!(!fx.project.join(".continue/skills/alpha").exists());
-    assert!(!fx.project.join("agent/skills/alpha").exists());
+    assert!(!fx
+        .project
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fx
+        .project
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fx
+        .project
+        .join(format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"))
+        .exists());
     assert!(fx
-        .skill_md("agent/subagents/research/skills/alpha")
+        .skill_md(&format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"))
         .contains("v2"));
 }
 
@@ -347,9 +415,20 @@ fn refreshes_a_root_only_eve_install_alongside_universal_without_adding_other_ag
     );
     assert_eq!(installed.exit_code, 0, "{}", installed.stderr);
     fx.update_after_new_agent();
-    assert!(!fx.project.join(".continue/skills/alpha").exists());
-    assert!(fx.skill_md(".agents/skills/alpha").contains("v2"));
-    assert!(fx.skill_md("agent/skills/alpha").contains("v2"));
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(fx
+        .skill_md(&format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
+    assert!(fx
+        .skill_md(&format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"))
+        .contains("v2"));
 }
 
 #[test]
@@ -383,15 +462,28 @@ fn refreshes_independent_copies_for_well_known_copy_installs() {
     let updated = run_cli_async(&["update", "-p", "-y"], Some(&fx.project), None, None);
     assert_eq!(updated.exit_code, 0, "{}{}", updated.stdout, updated.stderr);
 
-    assert!(!fx.project.join(".continue/skills/alpha").exists());
-    assert!(
-        !fs::symlink_metadata(fx.project.join(".claude/skills/alpha"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
-    assert!(fx.skill_md(".agents/skills/alpha").contains("v2"));
+    assert!(!fx
+        .project
+        .join(format!(
+            ".continue{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
+    assert!(!fs::symlink_metadata(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap()
+    .file_type()
+    .is_symlink());
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
 }
 
 #[cfg(unix)]
@@ -404,8 +496,16 @@ fn ignores_a_symlinked_undetected_agent_parent(with_skill_md: bool) {
     let updated = run_cli(&["update", "-p", "-y"], Some(&fx.project), None, None, None);
     assert_eq!(updated.exit_code, 0, "{}{}", updated.stdout, updated.stderr);
 
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
-    assert!(fx.skill_md(".agents/skills/alpha").contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
     assert_eq!(
         fs::read_to_string(external_skill.join("sentinel.txt")).unwrap(),
         "keep me\n"
@@ -452,7 +552,9 @@ fn does_not_select_an_escaped_symlinked_agent_copy_even_when_no_other_copy_exist
         None,
     );
     assert_eq!(installed.exit_code, 0, "{}", installed.stderr);
-    let _ = fs::remove_dir_all(fx.project.join(".claude/skills/alpha"));
+    let _ = fs::remove_dir_all(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )));
     let (_outside, external_skill) = fx.link_outside_skills_dir(".aider-desk", true);
 
     fx.publish("v2");
@@ -473,17 +575,25 @@ fn does_not_overwrite_arbitrary_non_skill_files_or_directories_in_undetected_age
     let fx = Fx::new();
     assert_eq!(fx.add(&["--copy"]).exit_code, 0);
 
-    let non_skill_dir = fx.project.join(".aider-desk/skills/alpha");
+    let non_skill_dir = fx.project.join(format!(
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
     write_file(&non_skill_dir.join("notes.txt"), "not a skill\n");
 
-    let regular_file = fx.project.join(".goose/skills/alpha");
+    let regular_file = fx
+        .project
+        .join(format!(".goose{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"));
     write_file(&regular_file, "plain file\n");
 
     fx.publish("v2");
     let updated = run_cli(&["update", "-p", "-y"], Some(&fx.project), None, None, None);
     assert_eq!(updated.exit_code, 0, "{}{}", updated.stdout, updated.stderr);
 
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
     assert_eq!(
         fs::read_to_string(non_skill_dir.join("notes.txt")).unwrap(),
         "not a skill\n"
@@ -505,7 +615,11 @@ fn does_not_follow_a_symlinked_eve_skills_parent_outside_the_project() {
     let updated = run_cli(&["update", "-p", "-y"], Some(&fx.project), None, None, None);
     assert_eq!(updated.exit_code, 0, "{}{}", updated.stdout, updated.stderr);
 
-    assert!(fx.skill_md(".agents/skills/alpha").contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
     assert_eq!(
         fs::read_to_string(external_skill.join("sentinel.txt")).unwrap(),
         "keep me\n"
@@ -545,7 +659,11 @@ fn does_not_follow_a_symlinked_canonical_skills_parent_outside_the_project() {
     let updated = run_cli(&["update", "-p", "-y"], Some(&fx.project), None, None, None);
     assert_eq!(updated.exit_code, 0, "{}{}", updated.stdout, updated.stderr);
 
-    assert!(fx.skill_md(".claude/skills/alpha").contains("v2"));
+    assert!(fx
+        .skill_md(&format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .contains("v2"));
     assert_eq!(
         fs::read_to_string(external_skill.join("sentinel.txt")).unwrap(),
         "keep me\n"

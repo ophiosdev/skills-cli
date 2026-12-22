@@ -21,6 +21,7 @@ use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::download::{download_source, DownloadSourceOptions, DownloadedSource};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::MAIN_SEPARATOR;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -538,7 +539,7 @@ fn keeps_the_executable_bit_of_zip_archive_entries() {
     let (run_mode, skill_mode) = {
         use std::os::unix::fs::PermissionsExt;
         (
-            std::fs::metadata(root.join("scripts/run.sh"))
+            std::fs::metadata(root.join(format!("scripts{MAIN_SEPARATOR}run.sh")))
                 .unwrap()
                 .permissions()
                 .mode()

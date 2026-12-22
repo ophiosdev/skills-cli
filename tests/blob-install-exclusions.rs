@@ -4,7 +4,7 @@ use skills::agents::installer::{
 use skills::sources::blob::{BlobSkill, SkillSnapshotFile};
 use skills::types::{AgentType, InstallMode, Skill};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -26,8 +26,16 @@ const FILES: &[(&str, &str)] = &[
     ("__pypackages__/lib/x.py", "x = 1\n"),
     (".git/HEAD", "ref: refs/heads/main\n"),
 ];
-const EXPECTED: &[&str] = &["AGENTS.md", "SKILL.md", "rules/a.md", "scripts/run.py"];
 const EXECUTABLE: &str = "scripts/run.py";
+
+fn expected_files() -> [String; 4] {
+    [
+        "AGENTS.md".to_string(),
+        "SKILL.md".to_string(),
+        format!("rules{MAIN_SEPARATOR}a.md"),
+        format!("scripts{MAIN_SEPARATOR}run.py"),
+    ]
+}
 
 fn list_files(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -44,7 +52,7 @@ fn list_files(dir: &Path) -> Vec<String> {
                     path.strip_prefix(base)
                         .expect("under dir")
                         .to_string_lossy()
-                        .replace('\\', "/"),
+                        .into_owned(),
                 );
             }
         }
@@ -90,7 +98,9 @@ fn install_both(
     PathBuf,
 ) {
     let root = tempfile::tempdir().expect("temp root");
-    let source_dir = root.path().join("source/parity-skill");
+    let source_dir = root
+        .path()
+        .join(format!("source{MAIN_SEPARATOR}parity-skill"));
     for (path, contents) in FILES {
         let full = source_dir.join(path);
         if let Some(parent) = full.parent() {
@@ -153,8 +163,12 @@ fn install_both(
         blob_result.err()
     );
 
-    let clone_dir = clone_project.join(".agents/skills/parity-skill");
-    let blob_dir = blob_project.join(".agents/skills/parity-skill");
+    let clone_dir = clone_project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}parity-skill"
+    ));
+    let blob_dir = blob_project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}parity-skill"
+    ));
     let clone_files = list_files(&clone_dir);
     let blob_files = list_files(&blob_dir);
     (root, clone_files, blob_files, clone_dir, blob_dir)
@@ -164,8 +178,8 @@ fn install_both(
 #[test]
 fn copy_install_writes_the_same_files_as_a_clone_install() {
     let (_root, clone, blob, clone_dir, blob_dir) = install_both(InstallMode::Copy);
-    assert_eq!(clone, EXPECTED);
-    assert_eq!(blob, EXPECTED);
+    assert_eq!(clone, expected_files());
+    assert_eq!(blob, expected_files());
     assert_eq!(
         blob, clone,
         "blob and clone installs must keep the same files"
@@ -176,8 +190,8 @@ fn copy_install_writes_the_same_files_as_a_clone_install() {
 #[test]
 fn symlink_install_writes_the_same_files_as_a_clone_install() {
     let (_root, clone, blob, clone_dir, blob_dir) = install_both(InstallMode::Symlink);
-    assert_eq!(clone, EXPECTED);
-    assert_eq!(blob, EXPECTED);
+    assert_eq!(clone, expected_files());
+    assert_eq!(blob, expected_files());
     assert_eq!(
         blob, clone,
         "blob and clone installs must keep the same files"

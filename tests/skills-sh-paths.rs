@@ -23,7 +23,7 @@ use skills::sources::blob::{
 use skills::sources::skills_sh::parse_skills_sh_paths;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -120,8 +120,15 @@ fn parse_returns_empty_for_invalid_json_or_missing_invalid_paths_field() {
 #[test]
 fn discover_finds_skills_in_declared_paths_alongside_standard_locations() {
     let dir = tempfile::tempdir().unwrap();
-    write_skill(&dir.path().join("skills/standard"), "standard");
-    write_skill(&dir.path().join("tools/skills/opt-in"), "opt-in");
+    write_skill(
+        &dir.path().join(format!("skills{MAIN_SEPARATOR}standard")),
+        "standard",
+    );
+    write_skill(
+        &dir.path()
+            .join(format!("tools{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}opt-in")),
+        "opt-in",
+    );
     write_config(dir.path(), r#"{"paths":["./tools/skills"],"groupings":[]}"#);
 
     let mut names = discovered_names(dir.path());
@@ -132,8 +139,15 @@ fn discover_finds_skills_in_declared_paths_alongside_standard_locations() {
 #[test]
 fn discover_skips_skills_outside_standard_locations_without_the_config() {
     let dir = tempfile::tempdir().unwrap();
-    write_skill(&dir.path().join("skills/standard"), "standard");
-    write_skill(&dir.path().join("tools/skills/opt-in"), "opt-in");
+    write_skill(
+        &dir.path().join(format!("skills{MAIN_SEPARATOR}standard")),
+        "standard",
+    );
+    write_skill(
+        &dir.path()
+            .join(format!("tools{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}opt-in")),
+        "opt-in",
+    );
 
     assert_eq!(discovered_names(dir.path()), ["standard"]);
 }
@@ -141,8 +155,16 @@ fn discover_skips_skills_outside_standard_locations_without_the_config() {
 #[test]
 fn discover_walks_declared_paths_with_container_depth() {
     let dir = tempfile::tempdir().unwrap();
-    write_skill(&dir.path().join("tools/skills/category/nested"), "nested");
-    write_skill(&dir.path().join("skills/standard"), "standard");
+    write_skill(
+        &dir.path().join(format!(
+            "tools{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}category{MAIN_SEPARATOR}nested"
+        )),
+        "nested",
+    );
+    write_skill(
+        &dir.path().join(format!("skills{MAIN_SEPARATOR}standard")),
+        "standard",
+    );
     write_config(dir.path(), r#"{"paths":["./tools/skills"]}"#);
 
     let mut names = discovered_names(dir.path());
@@ -153,8 +175,15 @@ fn discover_walks_declared_paths_with_container_depth() {
 #[test]
 fn discover_deduplicates_skills_by_name_across_standard_and_declared_paths() {
     let dir = tempfile::tempdir().unwrap();
-    write_skill(&dir.path().join("skills/shared"), "shared");
-    write_skill(&dir.path().join("tools/skills/shared"), "shared");
+    write_skill(
+        &dir.path().join(format!("skills{MAIN_SEPARATOR}shared")),
+        "shared",
+    );
+    write_skill(
+        &dir.path()
+            .join(format!("tools{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}shared")),
+        "shared",
+    );
     write_config(dir.path(), r#"{"paths":["./tools/skills"]}"#);
 
     let skills = discover_skills(dir.path(), None, &DiscoverSkillsOptions::default()).unwrap();
@@ -173,8 +202,14 @@ fn discover_deduplicates_skills_by_name_across_standard_and_declared_paths() {
 #[test]
 fn discover_does_not_treat_skill_md_directly_inside_a_declared_container_as_a_skill() {
     let dir = tempfile::tempdir().unwrap();
-    write_skill(&dir.path().join("skills/standard"), "standard");
-    write_skill(&dir.path().join("tools/skills"), "container-root");
+    write_skill(
+        &dir.path().join(format!("skills{MAIN_SEPARATOR}standard")),
+        "standard",
+    );
+    write_skill(
+        &dir.path().join(format!("tools{MAIN_SEPARATOR}skills")),
+        "container-root",
+    );
     write_config(dir.path(), r#"{"paths":["./tools/skills"]}"#);
 
     assert_eq!(discovered_names(dir.path()), ["standard"]);
@@ -184,8 +219,14 @@ fn discover_does_not_treat_skill_md_directly_inside_a_declared_container_as_a_sk
 fn discover_ignores_declared_paths_that_escape_the_repo() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
-    write_skill(&repo.join("skills/standard"), "standard");
-    write_skill(&dir.path().join("outside/escaped"), "escaped");
+    write_skill(
+        &repo.join(format!("skills{MAIN_SEPARATOR}standard")),
+        "standard",
+    );
+    write_skill(
+        &dir.path().join(format!("outside{MAIN_SEPARATOR}escaped")),
+        "escaped",
+    );
     write_config(&repo, r#"{"paths":["./../outside","../outside"]}"#);
 
     assert_eq!(discovered_names(&repo), ["standard"]);
@@ -194,8 +235,15 @@ fn discover_ignores_declared_paths_that_escape_the_repo() {
 #[test]
 fn discover_keeps_default_behavior_when_the_config_is_invalid() {
     let dir = tempfile::tempdir().unwrap();
-    write_skill(&dir.path().join("skills/standard"), "standard");
-    write_skill(&dir.path().join("tools/skills/opt-in"), "opt-in");
+    write_skill(
+        &dir.path().join(format!("skills{MAIN_SEPARATOR}standard")),
+        "standard",
+    );
+    write_skill(
+        &dir.path()
+            .join(format!("tools{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}opt-in")),
+        "opt-in",
+    );
     write_config(dir.path(), r#"{ "paths": ["#);
 
     assert_eq!(discovered_names(dir.path()), ["standard"]);

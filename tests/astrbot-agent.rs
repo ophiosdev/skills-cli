@@ -1,5 +1,5 @@
 use skills::agents::definitions::{is_astrbot_installed, is_astrbot_project_installed};
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -42,7 +42,7 @@ fn isolated<T>(astrbot_root: Option<&str>, run: impl FnOnce(&Path, &Path) -> T) 
 fn does_not_treat_bare_project_data_directory_as_astrbot() {
     isolated(None, |cwd, _home| {
         std::fs::create_dir_all(cwd.join("data")).unwrap();
-        std::fs::write(cwd.join("data/.gitkeep"), "").unwrap();
+        std::fs::write(cwd.join(format!("data{MAIN_SEPARATOR}.gitkeep")), "").unwrap();
         assert!(!is_astrbot_installed(Some(cwd)));
     });
 }
@@ -50,16 +50,19 @@ fn does_not_treat_bare_project_data_directory_as_astrbot() {
 #[test]
 fn does_not_treat_data_skills_alone_as_astrbot() {
     isolated(None, |cwd, _home| {
-        std::fs::create_dir_all(cwd.join("data/skills")).unwrap();
+        std::fs::create_dir_all(cwd.join(format!("data{MAIN_SEPARATOR}skills"))).unwrap();
         assert!(!is_astrbot_installed(Some(cwd)));
     });
 }
 
 #[test]
 fn detects_astrbot_from_astrbot_root() {
-    isolated(Some("/opt/astrbot"), |cwd, _home| {
-        assert!(is_astrbot_installed(Some(cwd)));
-    });
+    isolated(
+        Some(&format!("{MAIN_SEPARATOR}opt{MAIN_SEPARATOR}astrbot")),
+        |cwd, _home| {
+            assert!(is_astrbot_installed(Some(cwd)));
+        },
+    );
 }
 
 #[test]
@@ -101,7 +104,7 @@ fn detects_astrbot_from_cwd_astrbot() {
 #[test]
 fn detects_astrbot_from_data_plugins() {
     isolated(None, |cwd, _home| {
-        std::fs::create_dir_all(cwd.join("data/plugins")).unwrap();
+        std::fs::create_dir_all(cwd.join(format!("data{MAIN_SEPARATOR}plugins"))).unwrap();
         assert!(is_astrbot_installed(Some(cwd)));
     });
 }
@@ -116,9 +119,12 @@ fn does_not_treat_bare_data_as_project_marker() {
 
 #[test]
 fn does_not_treat_astrbot_root_as_project_marker() {
-    isolated(Some("/opt/astrbot"), |cwd, _home| {
-        assert!(!is_astrbot_project_installed(Some(cwd)));
-    });
+    isolated(
+        Some(&format!("{MAIN_SEPARATOR}opt{MAIN_SEPARATOR}astrbot")),
+        |cwd, _home| {
+            assert!(!is_astrbot_project_installed(Some(cwd)));
+        },
+    );
 }
 
 #[test]
@@ -140,7 +146,7 @@ fn detects_cwd_astrbot_as_project_marker() {
 #[test]
 fn detects_data_plugins_as_project_marker() {
     isolated(None, |cwd, _home| {
-        std::fs::create_dir_all(cwd.join("data/plugins")).unwrap();
+        std::fs::create_dir_all(cwd.join(format!("data{MAIN_SEPARATOR}plugins"))).unwrap();
         assert!(is_astrbot_project_installed(Some(cwd)));
     });
 }

@@ -3,6 +3,7 @@ use skills::agents::definitions::{
 };
 use skills::types::AgentType;
 use std::ffi::OsString;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -48,16 +49,13 @@ fn installs_into_universal_agents_skills_directory() {
         ("XDG_CONFIG_HOME", None),
     ]);
     let agent = get_agent(AgentType::Zencoder).unwrap();
-    assert_eq!(agent.skills_dir, ".agents/skills");
     assert_eq!(
-        agent.global_skills_dir,
-        Some(
-            home.path()
-                .join(".agents")
-                .join("skills")
-                .to_string_lossy()
-                .into_owned()
-        )
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
+    );
+    assert_eq!(
+        agent.global_skills_dir.as_deref().map(Path::new),
+        Some(home.path().join(".agents").join("skills")).as_deref()
     );
     assert!(is_universal_agent(AgentType::Zencoder));
     assert!(reads_canonical_globally(AgentType::Zencoder));

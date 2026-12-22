@@ -4,6 +4,8 @@ use skills::types::{AgentType, InstallMode, Skill};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(unix)]
+use std::path::MAIN_SEPARATOR;
 use std::path::{Path, PathBuf};
 
 const SECRET: &str = "PRIVATE-HOST-KEY-MATERIAL";
@@ -16,11 +18,12 @@ fn make_fixture(root: &Path) -> PathBuf {
     let outside = root.join("outside");
     fs::create_dir_all(outside.join("dir")).expect("mkdir outside/dir");
     fs::write(outside.join("id_ed25519"), SECRET).expect("write secret key");
-    fs::write(outside.join("dir/config"), SECRET).expect("write secret config");
+    fs::write(outside.join(format!("dir{MAIN_SEPARATOR}config")), SECRET)
+        .expect("write secret config");
 
     let skill = root.join("skill");
     fs::create_dir_all(skill.join("internal")).expect("mkdir internal");
-    fs::create_dir_all(skill.join("docs/deep")).expect("mkdir docs/deep");
+    fs::create_dir_all(skill.join(format!("docs{MAIN_SEPARATOR}deep"))).expect("mkdir docs/deep");
     fs::create_dir_all(skill.join("loop")).expect("mkdir loop");
     fs::write(
         skill.join("SKILL.md"),
@@ -29,20 +32,44 @@ fn make_fixture(root: &Path) -> PathBuf {
     .expect("write SKILL.md");
 
     // (a) internal dir alias whose target contains links that escape the skill
-    fs::write(skill.join("internal/readme.md"), "internal readme").expect("write readme");
-    symlink(outside.join("id_ed25519"), skill.join("internal/leak")).expect("symlink leak");
-    symlink("../../outside/dir", skill.join("internal/leakdir")).expect("symlink leakdir");
+    fs::write(
+        skill.join(format!("internal{MAIN_SEPARATOR}readme.md")),
+        "internal readme",
+    )
+    .expect("write readme");
+    symlink(
+        outside.join("id_ed25519"),
+        skill.join(format!("internal{MAIN_SEPARATOR}leak")),
+    )
+    .expect("symlink leak");
+    symlink(
+        format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}outside{MAIN_SEPARATOR}dir"),
+        skill.join(format!("internal{MAIN_SEPARATOR}leakdir")),
+    )
+    .expect("symlink leakdir");
     symlink("internal", skill.join("alias")).expect("symlink alias");
 
     // (b) symlink cycles back to the skill root and to the containing directory
-    symlink("..", skill.join("loop/root")).expect("symlink loop root");
-    symlink("../loop", skill.join("loop/self")).expect("symlink loop self");
+    symlink("..", skill.join(format!("loop{MAIN_SEPARATOR}root"))).expect("symlink loop root");
+    symlink(
+        format!("..{MAIN_SEPARATOR}loop"),
+        skill.join(format!("loop{MAIN_SEPARATOR}self")),
+    )
+    .expect("symlink loop self");
 
     // (c) legitimate internal directory and file links
-    fs::write(skill.join("docs/guide.md"), "guide").expect("write guide");
-    fs::write(skill.join("docs/deep/nested.md"), "nested").expect("write nested");
+    fs::write(skill.join(format!("docs{MAIN_SEPARATOR}guide.md")), "guide").expect("write guide");
+    fs::write(
+        skill.join(format!("docs{MAIN_SEPARATOR}deep{MAIN_SEPARATOR}nested.md")),
+        "nested",
+    )
+    .expect("write nested");
     symlink("docs", skill.join("docs-link")).expect("symlink docs-link");
-    symlink("docs/guide.md", skill.join("guide-link.md")).expect("symlink guide-link");
+    symlink(
+        format!("docs{MAIN_SEPARATOR}guide.md"),
+        skill.join("guide-link.md"),
+    )
+    .expect("symlink guide-link");
 
     skill
 }
@@ -60,7 +87,7 @@ fn list_tree(dir: &Path, base: &Path) -> Vec<String> {
                 full.strip_prefix(base)
                     .expect("path under base")
                     .to_string_lossy()
-                    .replace('\\', "/"),
+                    .into_owned(),
             );
         }
     }
@@ -93,31 +120,31 @@ fn expect_confined_copy(installed: &Path) {
     }
 
     // Escaping links are dropped, both directly and through the alias.
-    assert!(!files.iter().any(|f| f == "internal/leak"));
-    assert!(!files.iter().any(|f| f == "alias/leak"));
+    assert!(!files.contains(&format!("internal{MAIN_SEPARATOR}leak")));
+    assert!(!files.contains(&format!("alias{MAIN_SEPARATOR}leak")));
     assert!(!files.iter().any(|f| f.contains("leakdir")));
 
     // Cycles are cut rather than expanded.
-    assert!(!files.iter().any(|f| f.starts_with("loop/")));
+    assert!(!files
+        .iter()
+        .any(|f| f.starts_with(&format!("loop{MAIN_SEPARATOR}"))));
 
     // Legitimate internal links are materialized.
     for expected in [
-        "SKILL.md",
-        "alias/readme.md",
-        "internal/readme.md",
-        "docs/guide.md",
-        "docs/deep/nested.md",
-        "docs-link/guide.md",
-        "docs-link/deep/nested.md",
-        "guide-link.md",
+        "SKILL.md".to_string(),
+        format!("alias{MAIN_SEPARATOR}readme.md"),
+        format!("internal{MAIN_SEPARATOR}readme.md"),
+        format!("docs{MAIN_SEPARATOR}guide.md"),
+        format!("docs{MAIN_SEPARATOR}deep{MAIN_SEPARATOR}nested.md"),
+        format!("docs-link{MAIN_SEPARATOR}guide.md"),
+        format!("docs-link{MAIN_SEPARATOR}deep{MAIN_SEPARATOR}nested.md"),
+        "guide-link.md".to_string(),
     ] {
-        assert!(
-            files.iter().any(|f| f == expected),
-            "missing {expected} in {files:?}"
-        );
+        assert!(files.contains(&expected), "missing {expected} in {files:?}");
     }
     assert_eq!(
-        fs::read_to_string(installed.join("alias/readme.md")).expect("read alias readme"),
+        fs::read_to_string(installed.join(format!("alias{MAIN_SEPARATOR}readme.md")))
+            .expect("read alias readme"),
         "internal readme"
     );
     assert_eq!(
@@ -157,7 +184,9 @@ fn copy_mode_does_not_materialize_files_behind_nested_links() {
     )
     .expect("install succeeds");
 
-    let installed = project.join(".agents/skills").join(SKILL_NAME);
+    let installed = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(SKILL_NAME);
     assert_eq!(result, installed);
     expect_confined_copy(&installed);
 }
@@ -185,15 +214,22 @@ fn symlink_mode_does_not_materialize_files_behind_nested_links_in_the_canonical_
     )
     .expect("install succeeds");
 
-    let installed = project.join(".agents/skills").join(SKILL_NAME);
-    assert_eq!(result, project.join(".claude/skills").join(SKILL_NAME));
+    let installed = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(SKILL_NAME);
+    assert_eq!(
+        result,
+        project
+            .join(format!(".claude{MAIN_SEPARATOR}skills"))
+            .join(SKILL_NAME)
+    );
     expect_confined_copy(&installed);
     assert_eq!(
         fs::read_to_string(
             project
-                .join(".claude/skills")
+                .join(format!(".claude{MAIN_SEPARATOR}skills"))
                 .join(SKILL_NAME)
-                .join("alias/readme.md")
+                .join(format!("alias{MAIN_SEPARATOR}readme.md"))
         )
         .expect("read readme via claude link"),
         "internal readme"

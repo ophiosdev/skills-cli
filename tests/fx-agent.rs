@@ -3,6 +3,7 @@ use skills::agents::definitions::{
 };
 use skills::types::AgentType;
 use std::ffi::OsString;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -48,16 +49,13 @@ fn uses_shared_project_and_global_roots_discovered_natively() {
         ("XDG_CONFIG_HOME", None),
     ]);
     let agent = skills::agents::definitions::get_agent(AgentType::Fx).unwrap();
-    assert_eq!(agent.skills_dir, ".agents/skills");
     assert_eq!(
-        agent.global_skills_dir,
-        Some(
-            home.path()
-                .join(".agents")
-                .join("skills")
-                .to_string_lossy()
-                .into_owned()
-        )
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
+    );
+    assert_eq!(
+        agent.global_skills_dir.as_deref().map(Path::new),
+        Some(home.path().join(".agents").join("skills")).as_deref()
     );
 }
 

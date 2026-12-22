@@ -2,7 +2,7 @@ mod common;
 use common::*;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
 // A file:// source cannot carry a #ref, so the fixture is reached through an
@@ -51,7 +51,7 @@ impl Fx {
         let root_path = root.path().to_path_buf();
         let project = root_path.join("project");
         let repo = root_path.join("repo");
-        fs::create_dir_all(repo.join("skills/alpha")).unwrap();
+        fs::create_dir_all(repo.join(format!("skills{MAIN_SEPARATOR}alpha"))).unwrap();
         fs::create_dir_all(&project).unwrap();
         assert!(Command::new("git")
             .args(["init", "-q", "-b", "main"])
@@ -146,7 +146,9 @@ impl Fx {
             "GIT_CONFIG_VALUE_0".into(),
             "https://github.com/example/skills.git".into(),
         );
-        let skill_dir = self.repo.join(".agents/skills/alpha");
+        let skill_dir = self.repo.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ));
         write_file(
             &skill_dir.join("SKILL.md"),
             "---\nname: alpha\ndescription: Alpha\n---\n",
@@ -246,7 +248,10 @@ fn restores_a_prefixed_gitea_repository_behind_a_proxy_at_its_locked_revision() 
             "commit": v1, "skillPath": "skills/alpha/SKILL.md"
         }),
     );
-    assert!(!fx.project.join(".agents/skills/beta").exists());
+    assert!(!fx
+        .project
+        .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"))
+        .exists());
     let before = fs::read_to_string(fx.lock_path()).unwrap();
 
     fx.publish("v2", &["alpha", "beta"]);
@@ -288,11 +293,11 @@ fn updates_a_proxy_hosted_gitea_tree_install_from_its_complete_locked_url() {
         &fx.global_entry(&home, "alpha"),
         &serde_json::json!({"source": source, "sourceUrl": source, "ref": "main", "commit": v2}),
     );
-    assert!(
-        fs::read_to_string(home.join(".agents/skills/alpha/SKILL.md"))
-            .unwrap()
-            .contains("v2")
-    );
+    assert!(fs::read_to_string(home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .unwrap()
+    .contains("v2"));
 }
 
 #[test]
@@ -344,14 +349,20 @@ fn install_records_missing_commits_only_for_matching_skills_and_is_idempotent() 
     delete_commits(&mut before_lock);
     write_file(&fx.lock_path(), &before_lock.to_string());
     let skill_dir = |name: &str| fx.project.join(".agents").join("skills").join(name);
-    let edited_copy = fx.project.join(".claude/skills/edited/SKILL.md");
+    let edited_copy = fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}edited{MAIN_SEPARATOR}SKILL.md"
+    ));
     let edit = fx
         .installed_body("edited")
         .replace("name: edited", "name: locally-renamed");
     write_file(&edited_copy, &edit);
     let _ = fs::remove_dir_all(skill_dir("missing"));
-    let _ = fs::remove_dir_all(fx.project.join(".claude/skills/missing"));
-    let _ = fs::remove_file(fx.project.join(".claude/skills/partial/SKILL.md"));
+    let _ = fs::remove_dir_all(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}missing"
+    )));
+    let _ = fs::remove_file(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}partial{MAIN_SEPARATOR}SKILL.md"
+    )));
     let before: Vec<String> = ["alpha", "outdated", "edited"]
         .iter()
         .map(|n| fx.installed_body(n))
@@ -391,7 +402,9 @@ fn pins_a_skill_the_frozen_restore_finds_through_full_depth_discovery() {
         "---\nname: root-skill\ndescription: Root skill\n---\n",
     );
     write_file(
-        &fx.repo.join("skills/alpha/reference.md"),
+        &fx.repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}reference.md"
+        )),
         "Reference content\n",
     );
     fx.git(&["add", "."]);
@@ -427,8 +440,22 @@ fn pins_a_skill_the_frozen_restore_finds_through_full_depth_discovery() {
     assert_eq!(restore.exit_code, 0, "{}{}", restore.stdout, restore.stderr);
     for path in ["SKILL.md", "reference.md"] {
         assert_eq!(
-            fs::read(clean.join(".agents/skills/alpha").join(path)).unwrap(),
-            fs::read(fx.project.join(".agents/skills/alpha").join(path)).unwrap()
+            fs::read(
+                clean
+                    .join(format!(
+                        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+                    ))
+                    .join(path)
+            )
+            .unwrap(),
+            fs::read(
+                fx.project
+                    .join(format!(
+                        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+                    ))
+                    .join(path)
+            )
+            .unwrap()
         );
     }
     assert_eq!(fs::read(clean.join("skills-lock.json")).unwrap(), pinned);
@@ -488,7 +515,9 @@ fn pins_installed_skills_and_preserves_other_lock_fields_as_written() {
 fn pins_an_explicitly_installed_internal_skill_only_while_a_clean_restore_can_select_it() {
     let fx = Fx::new();
     fx.publish1("v1");
-    let skill_md = fx.repo.join("skills/alpha/SKILL.md");
+    let skill_md = fx.repo.join(format!(
+        "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
     let internal = fs::read_to_string(&skill_md).unwrap().replace(
         "description: alpha",
         "description: alpha\nmetadata:\n  internal: true",

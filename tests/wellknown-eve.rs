@@ -26,7 +26,7 @@ use common::*;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -149,7 +149,10 @@ impl Fixture {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&project).unwrap();
         // upstream beforeEach: mkdir agent/subagents/research
-        std::fs::create_dir_all(project.join("agent/subagents/research")).unwrap();
+        std::fs::create_dir_all(project.join(format!(
+            "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+        )))
+        .unwrap();
         Self {
             _root: root,
             home,
@@ -167,10 +170,14 @@ impl Fixture {
 fn location(project: &Path, subagent: Option<&str>) -> PathBuf {
     match subagent {
         Some(name) => project
-            .join("agent/subagents")
+            .join(format!("agent{MAIN_SEPARATOR}subagents"))
             .join(name)
-            .join("skills/remote-eve/SKILL.md"),
-        None => project.join("agent/skills/remote-eve/SKILL.md"),
+            .join(format!(
+                "skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}SKILL.md"
+            )),
+        None => project.join(format!(
+            "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}SKILL.md"
+        )),
     }
 }
 fn lock_entry(project: &Path) -> Value {
@@ -241,7 +248,7 @@ fn writes_the_named_subagent_and_records_its_placement() {
     assert!(!location(&f.project, None).exists());
     let note = std::fs::read_to_string(
         f.project
-            .join("agent/subagents/research/skills/remote-eve/references/note.md"),
+            .join(format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}references{MAIN_SEPARATOR}note.md")),
     )
     .unwrap();
     assert_eq!(note, "Reference fixture\n");
@@ -337,8 +344,10 @@ fn adds_eve_when_a_subagent_is_requested_alongside_another_agent() {
     );
     let eve_body = std::fs::read_to_string(location(&f.project, Some("research"))).unwrap();
     assert!(eve_body.contains("# Remote fixture"));
-    let claude_body =
-        std::fs::read_to_string(f.project.join(".claude/skills/remote-eve/SKILL.md")).unwrap();
+    let claude_body = std::fs::read_to_string(f.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .unwrap();
     assert!(claude_body.contains("# Remote fixture"));
     assert!(!location(&f.project, None).exists());
 }
@@ -410,7 +419,7 @@ fn skips_the_eve_subagent_prompt_on_global_interactive_installs() {
 #[test]
 fn uses_the_actual_named_target_in_preview_and_overwrite_detection() {
     let f = Fixture::new();
-    std::fs::create_dir_all(f.project.join("agent/subagents/research/skills/remote-eve")).unwrap();
+    std::fs::create_dir_all(f.project.join(format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve"))).unwrap();
     write_file(
         &location(&f.project, Some("research")),
         "pre-existing marker\n",
@@ -466,8 +475,10 @@ fn routes_mixed_eve_and_ordinary_targets_copy() {
         );
         let eve_body = std::fs::read_to_string(location(&f.project, Some("research"))).unwrap();
         assert!(eve_body.contains("# Remote fixture"), "copy={copy}");
-        let claude_body =
-            std::fs::read_to_string(f.project.join(".claude/skills/remote-eve/SKILL.md")).unwrap();
+        let claude_body = std::fs::read_to_string(f.project.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}SKILL.md"
+        )))
+        .unwrap();
         assert!(claude_body.contains("# Remote fixture"), "copy={copy}");
         assert!(!location(&f.project, None).exists(), "copy={copy}");
     }
@@ -502,7 +513,10 @@ fn rejects_global_eve_subagents_without_writing_targets_or_a_lock() {
     assert!(!location(&f.project, None).exists());
     assert!(!location(&f.project, Some("research")).exists());
     assert!(!f.project.join("skills-lock.json").exists());
-    assert!(!f.home.join(".agents/.skill-lock.json").exists());
+    assert!(!f
+        .home
+        .join(format!(".agents{MAIN_SEPARATOR}.skill-lock.json"))
+        .exists());
 }
 
 #[test]
@@ -511,7 +525,9 @@ fn records_only_eve_targets_that_installed_successfully() {
     // upstream mocks the installer to fail for subagent `blocked`; here
     // agent/subagents/blocked is a regular file so installs under it fail.
     write_file(
-        &f.project.join("agent/subagents/blocked"),
+        &f.project.join(format!(
+            "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}blocked"
+        )),
         "not a directory\n",
     );
     let server = Server::start();
@@ -565,7 +581,9 @@ fn does_not_reject_ordinary_global_batch_targets() {
         if agent_arg.is_some() {
             // upstream: installSpy called and never with agent `eve`. The `*`
             // batch installs into the canonical global dir under HOME.
-            let installed = f.home.join(".agents/skills/remote-eve/SKILL.md");
+            let installed = f.home.join(format!(
+                ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}SKILL.md"
+            ));
             assert_eq!(std::fs::read_to_string(installed).unwrap(), CONTENT);
         }
     }
@@ -575,13 +593,20 @@ fn does_not_reject_ordinary_global_batch_targets() {
 fn does_not_create_a_lock_entry_when_every_named_target_fails() {
     let f = Fixture::new();
     // Both named targets fail for real: each subagent path is a file.
-    std::fs::remove_dir_all(f.project.join("agent/subagents/research")).unwrap();
+    std::fs::remove_dir_all(f.project.join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+    )))
+    .unwrap();
     write_file(
-        &f.project.join("agent/subagents/research"),
+        &f.project.join(format!(
+            "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+        )),
         "not a directory\n",
     );
     write_file(
-        &f.project.join("agent/subagents/writer"),
+        &f.project.join(format!(
+            "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}writer"
+        )),
         "not a directory\n",
     );
     let server = Server::start();

@@ -1,33 +1,40 @@
 use skills::skills::plugin_manifest::get_plugin_groupings;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 #[test]
 fn maps_skill_paths_to_plugin_names() {
     let d = tempfile::tempdir().unwrap();
     fs::create_dir_all(d.path().join(".claude-plugin")).unwrap();
-    fs::write(d.path().join(".claude-plugin/marketplace.json"),r#"{"plugins":[{"name":"document-skills","source":"./","skills":["./skills/xlsx","./skills/docx"]},{"name":"example-skills","source":"./","skills":["./skills/art"]}]}"#).unwrap();
+    fs::write(d.path().join(format!(".claude-plugin{MAIN_SEPARATOR}marketplace.json")),r#"{"plugins":[{"name":"document-skills","source":"./","skills":["./skills/xlsx","./skills/docx"]},{"name":"example-skills","source":"./","skills":["./skills/art"]}]}"#).unwrap();
     let groups = get_plugin_groupings(d.path());
     assert_eq!(
-        groups.get(&d.path().join("skills/xlsx")),
+        groups.get(&d.path().join(format!("skills{MAIN_SEPARATOR}xlsx"))),
         Some(&"document-skills".to_string())
     );
     assert_eq!(
-        groups.get(&d.path().join("skills/docx")),
+        groups.get(&d.path().join(format!("skills{MAIN_SEPARATOR}docx"))),
         Some(&"document-skills".to_string())
     );
     assert_eq!(
-        groups.get(&d.path().join("skills/art")),
+        groups.get(&d.path().join(format!("skills{MAIN_SEPARATOR}art"))),
         Some(&"example-skills".to_string())
     );
 }
 #[test]
 fn handles_nested_plugin_sources() {
     let d = tempfile::tempdir().unwrap();
-    fs::create_dir_all(d.path().join("nested/.claude-plugin")).unwrap();
-    fs::write(d.path().join("nested/.claude-plugin/marketplace.json"),r#"{"plugins":[{"name":"nested-plugin","source":"./plugins/my-plugin","skills":["./skills/deep"]}]}"#).unwrap();
+    fs::create_dir_all(
+        d.path()
+            .join(format!("nested{MAIN_SEPARATOR}.claude-plugin")),
+    )
+    .unwrap();
+    fs::write(d.path().join(format!("nested{MAIN_SEPARATOR}.claude-plugin{MAIN_SEPARATOR}marketplace.json")),r#"{"plugins":[{"name":"nested-plugin","source":"./plugins/my-plugin","skills":["./skills/deep"]}]}"#).unwrap();
     let base = d.path().join("nested");
     let groups = get_plugin_groupings(&base);
     assert_eq!(
-        groups.get(&base.join("plugins/my-plugin/skills/deep")),
+        groups.get(&base.join(format!(
+            "plugins{MAIN_SEPARATOR}my-plugin{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}deep"
+        ))),
         Some(&"nested-plugin".to_string())
     );
 }
@@ -39,14 +46,14 @@ fn keeps_drive_root_when_normalizing_plugin_paths() {
     let root = d.path().join("repo");
     fs::create_dir_all(root.join(".claude-plugin")).unwrap();
     fs::write(
-        root.join(".claude-plugin/marketplace.json"),
+        root.join(format!(".claude-plugin{MAIN_SEPARATOR}marketplace.json")),
         r#"{"plugins":[{"name":"outside","source":"./../../../../../../outside","skills":["./skill"]}]}"#,
     )
     .unwrap();
     assert!(get_plugin_groupings(&root).is_empty());
 
     fs::write(
-        root.join(".claude-plugin/marketplace.json"),
+        root.join(format!(".claude-plugin{MAIN_SEPARATOR}marketplace.json")),
         r#"{"plugins":[{"name":"mixed","source":"./nested/..\\..\\outside","skills":["./skill"]}]}"#,
     )
     .unwrap();
@@ -60,7 +67,11 @@ fn keeps_drive_root_when_normalizing_plugin_paths() {
 fn sanitizes_manifest_names_and_long_unterminated_escapes() {
     let d = tempfile::tempdir().unwrap();
     fs::create_dir_all(d.path().join(".claude-plugin")).unwrap();
-    for p in ["skills/x", "skills/y", "skills/z"] {
+    for p in [
+        format!("skills{MAIN_SEPARATOR}x"),
+        format!("skills{MAIN_SEPARATOR}y"),
+        format!("skills{MAIN_SEPARATOR}z"),
+    ] {
         fs::create_dir_all(d.path().join(p)).unwrap();
     }
     let manifest = serde_json::to_string(&serde_json::json!({
@@ -80,17 +91,22 @@ fn sanitizes_manifest_names_and_long_unterminated_escapes() {
         ]
     }))
     .unwrap();
-    fs::write(d.path().join(".claude-plugin/marketplace.json"), manifest).unwrap();
+    fs::write(
+        d.path()
+            .join(format!(".claude-plugin{MAIN_SEPARATOR}marketplace.json")),
+        manifest,
+    )
+    .unwrap();
     let start = std::time::Instant::now();
     let groups = get_plugin_groupings(d.path());
     let elapsed = start.elapsed().as_millis();
     assert_eq!(
-        groups.get(&d.path().join("skills/x")),
+        groups.get(&d.path().join(format!("skills{MAIN_SEPARATOR}x"))),
         Some(&"evilplugin".to_string())
     );
-    assert!(!groups.contains_key(&d.path().join("skills/y")));
+    assert!(!groups.contains_key(&d.path().join(format!("skills{MAIN_SEPARATOR}y"))));
     assert_eq!(
-        groups.get(&d.path().join("skills/z")),
+        groups.get(&d.path().join(format!("skills{MAIN_SEPARATOR}z"))),
         Some(&"long--plugin".to_string())
     );
     assert!(elapsed < 500);

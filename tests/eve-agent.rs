@@ -7,7 +7,7 @@ use skills::agents::installer::{
 };
 use skills::sources::blob::{BlobSkill, SkillSnapshotFile};
 use skills::types::{AgentType, InstallMode, Skill};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 fn make_eve_project() -> tempfile::TempDir {
     let project = tempfile::tempdir().unwrap();
@@ -21,7 +21,12 @@ fn make_eve_project() -> tempfile::TempDir {
 }
 
 fn add_subagent(project: &Path, name: &str) {
-    std::fs::create_dir_all(project.join("agent/subagents").join(name)).unwrap();
+    std::fs::create_dir_all(
+        project
+            .join(format!("agent{MAIN_SEPARATOR}subagents"))
+            .join(name),
+    )
+    .unwrap();
 }
 
 fn make_source_skill(root: &Path, name: &str) -> PathBuf {
@@ -66,11 +71,21 @@ fn installs_disk_skill_to_agent_skills_without_losing_frontmatter() {
         ..InstallOptions::default()
     };
     let installed = install_skill_for_agent(&skill, AgentType::Eve, &options).unwrap();
-    assert_eq!(installed, project.path().join("agent/skills/test-skill"));
+    assert_eq!(
+        installed,
+        project.path().join(format!(
+            "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}test-skill"
+        ))
+    );
     // upstream: result.canonicalPath == join(projectDir, 'agent/skills/test-skill')
     let canonical = get_canonical_path("test-skill", &options);
     assert_eq!(canonical, installed);
-    assert_eq!(canonical, project.path().join("agent/skills/test-skill"));
+    assert_eq!(
+        canonical,
+        project.path().join(format!(
+            "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}test-skill"
+        ))
+    );
     let content = std::fs::read_to_string(installed.join("SKILL.md")).unwrap();
     assert!(content.contains("description: Test skill"));
     assert!(content.contains("name: test-skill"));
@@ -92,7 +107,12 @@ fn installs_blob_skill_without_losing_frontmatter() {
         ..InstallOptions::default()
     };
     let installed = install_blob_skill_for_agent(&skill, AgentType::Eve, &options).unwrap();
-    assert_eq!(installed, project.path().join("agent/skills/blob-skill"));
+    assert_eq!(
+        installed,
+        project.path().join(format!(
+            "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}blob-skill"
+        ))
+    );
     let content = std::fs::read_to_string(installed.join("SKILL.md")).unwrap();
     assert!(content.contains("description: Blob skill"));
     assert!(content.contains("name: blob-skill"));
@@ -103,7 +123,13 @@ fn discovers_sorted_subagent_directories() {
     let project = make_eve_project();
     add_subagent(project.path(), "writer");
     add_subagent(project.path(), "research");
-    std::fs::write(project.path().join("agent/subagents/notes.txt"), "x").unwrap();
+    std::fs::write(
+        project.path().join(format!(
+            "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}notes.txt"
+        )),
+        "x",
+    )
+    .unwrap();
     assert_eq!(
         get_eve_subagents(Some(project.path())),
         vec!["research", "writer"]
@@ -118,21 +144,32 @@ fn returns_empty_when_subagent_directory_is_absent() {
 
 #[test]
 fn resolves_subagent_base_directory_or_root() {
-    let cwd = Path::new("/tmp/eve-project");
+    let project = tempfile::tempdir().unwrap();
+    let cwd = project.path();
     assert_eq!(
         get_agent_base_dir(AgentType::Eve, false, Some(cwd), Some("research")),
-        cwd.join("agent/subagents/research/skills")
+        cwd.join(format!(
+            "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills"
+        ))
     );
     assert_eq!(
         get_agent_base_dir(AgentType::Eve, false, Some(cwd), None),
-        cwd.join("agent/skills")
+        cwd.join(format!("agent{MAIN_SEPARATOR}skills"))
     );
 }
 
 #[test]
 fn sanitizes_subagent_name_to_prevent_path_traversal() {
-    let resolved = get_eve_subagent_skills_dir("../../etc", Some(Path::new("/tmp/eve-project")));
-    assert!(resolved.starts_with("/tmp/eve-project/agent/subagents"));
+    let project = tempfile::tempdir().unwrap();
+    let resolved = get_eve_subagent_skills_dir(
+        &format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}etc"),
+        Some(project.path()),
+    );
+    assert!(resolved.starts_with(
+        project
+            .path()
+            .join(format!("agent{MAIN_SEPARATOR}subagents"))
+    ));
     assert!(!resolved.to_string_lossy().contains(".."));
 }
 
@@ -159,12 +196,17 @@ fn installs_disk_skill_into_subagent_skills_directory() {
         installed,
         project
             .path()
-            .join("agent/subagents/research/skills/subagent-skill")
+            .join(format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}subagent-skill"))
     );
     assert!(std::fs::read_to_string(installed.join("SKILL.md"))
         .unwrap()
         .contains("description: subagent-skill skill"));
-    assert!(!project.path().join("agent/skills/subagent-skill").exists());
+    assert!(!project
+        .path()
+        .join(format!(
+            "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}subagent-skill"
+        ))
+        .exists());
 }
 
 #[test]
@@ -188,7 +230,7 @@ fn installs_blob_skill_into_subagent_skills_directory() {
         install_blob_skill_for_agent(&skill, AgentType::Eve, &options).unwrap(),
         project
             .path()
-            .join("agent/subagents/research/skills/blob-subagent")
+            .join(format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}blob-subagent"))
     );
 }
 

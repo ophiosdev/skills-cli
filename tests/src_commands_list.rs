@@ -2,7 +2,7 @@
 use skills::commands::list::{parse_list_options, ListOptions};
 use skills::skills::hash::compute_skill_folder_hash;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 
 mod common;
 use common::*;
@@ -213,7 +213,9 @@ fn global_provenance_supports_lock_key_different_from_folder() {
     let home = dir.path().join("home");
     skill(&home, "ce-review", "A tracked global plugin skill");
     write_file(
-        &home.join(".local/state/skills/.skill-lock.json"),
+        &home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        )),
         r#"{"version":3,"skills":{"ce:review":{"source":"everyinc/compound-engineering-plugin","sourceUrl":"https://github.com/everyinc/compound-engineering-plugin","sourceType":"github","skillFolderHash":"global-hash","installedAt":"2026-07-01T00:00:00.000Z","updatedAt":"2026-07-01T00:00:00.000Z"}}}"#,
     );
     let env = env_of(&[("HOME", home.to_str().unwrap())]);
@@ -241,7 +243,9 @@ fn global_plugin_name_constructor_is_grouped() {
     let home = dir.path().join("home");
     skill(&home, "beta", "A skill from a reserved plugin name");
     write_file(
-        &home.join(".local/state/skills/.skill-lock.json"),
+        &home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        )),
         r#"{"version":3,"skills":{"beta":{"source":"owner/repo","sourceUrl":"https://github.com/owner/repo","sourceType":"github","skillFolderHash":"hash","pluginName":"constructor","installedAt":"2026-07-01T00:00:00.000Z","updatedAt":"2026-07-01T00:00:00.000Z"}}}"#,
     );
     let env = env_of(&[("HOME", home.to_str().unwrap())]);
@@ -287,7 +291,9 @@ fn ignores_directories_without_skill_md() {
     let dir = tempfile::tempdir().unwrap();
     skill(dir.path(), "valid-skill", "Valid skill");
     write_file(
-        &dir.path().join(".agents/skills/invalid-skill/README.md"),
+        &dir.path().join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}invalid-skill{MAIN_SEPARATOR}README.md"
+        )),
         "# Not a skill",
     );
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
@@ -300,7 +306,9 @@ fn ignores_skill_file_with_missing_frontmatter() {
     let dir = tempfile::tempdir().unwrap();
     skill(dir.path(), "valid-skill", "Valid skill");
     write_file(
-        &dir.path().join(".agents/skills/invalid-skill/SKILL.md"),
+        &dir.path().join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}invalid-skill{MAIN_SEPARATOR}SKILL.md"
+        )),
         "# Invalid\nNo frontmatter here",
     );
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
@@ -314,8 +322,9 @@ fn human_output_shows_project_skill_path() {
     skill(dir.path(), "test-skill", "A test skill");
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
     assert!(
-        r.stdout.contains(".agents/skills/test-skill")
-            || r.stdout.contains(".agents\\skills\\test-skill"),
+        r.stdout.contains(&format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}test-skill"
+        )),
         "{}",
         r.stdout
     );
@@ -332,8 +341,11 @@ fn does_not_shorten_project_path_sharing_home_prefix() {
     let r = run_cli(&["list"], Some(&project), Some(&env), None, None);
     assert_eq!(r.exit_code, 0);
     assert!(!r.stdout.contains("~x"));
+    let expected = format!(".{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo");
     assert!(
-        r.stdout.contains("./.agents/skills/demo") || r.stdout.contains(".\\.agents\\skills\\demo"),
+        r.stdout
+            .split_whitespace()
+            .any(|path| Path::new(path) == Path::new(&expected)),
         "{}",
         r.stdout
     );

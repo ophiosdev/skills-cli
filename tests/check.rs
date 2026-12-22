@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::process::Command;
 
 const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\nv1\n";
@@ -27,7 +27,7 @@ fn fixture() -> (
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     let repo = root.path().join("repo");
-    fs::create_dir_all(repo.join("skills/alpha")).unwrap();
+    fs::create_dir_all(repo.join(format!("skills{MAIN_SEPARATOR}alpha"))).unwrap();
     // Make the initial checkout LF even when Git defaults to CRLF.
     write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
     assert!(Command::new("git")
@@ -36,7 +36,12 @@ fn fixture() -> (
         .status()
         .unwrap()
         .success());
-    write_file(&repo.join("skills/alpha/SKILL.md"), SKILL_MD);
+    write_file(
+        &repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
+        SKILL_MD,
+    );
     commit(&repo, "v1");
     fs::create_dir_all(project.join(".claude")).unwrap();
     let source = format!("file://{}", repo.display());
@@ -66,16 +71,18 @@ fn fixture() -> (
 fn reports_update_without_installing_it() {
     let (_root, project, repo, _) = fixture();
     write_file(
-        &repo.join("skills/alpha/SKILL.md"),
+        &repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
         "---\nname: alpha\ndescription: alpha\n---\nv2\n",
     );
     commit(&repo, "v2");
     let result = run_cli(&["check"], Some(&project), None, None, None);
-    assert!(
-        fs::read_to_string(project.join(".claude/skills/alpha/SKILL.md"))
-            .unwrap()
-            .contains("v1")
-    );
+    assert!(fs::read_to_string(project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .unwrap()
+    .contains("v1"));
     assert!(result.stdout.contains("alpha has an update"));
     assert_eq!(result.exit_code, 1);
 }
@@ -92,7 +99,9 @@ fn exits_zero_when_all_skills_are_current() {
 #[test]
 fn reports_installed_files_that_differ_from_lock() {
     let (_root, project, _, _) = fixture();
-    let path = project.join(".claude/skills/alpha/SKILL.md");
+    let path = project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
     let original = fs::read_to_string(&path).unwrap();
     write_file(&path, &(original + "edited\n"));
     let result = run_cli(&["check"], Some(&project), None, None, None);
@@ -105,7 +114,9 @@ fn reports_installed_files_that_differ_from_lock() {
 #[test]
 fn ignores_line_ending_changes() {
     let (_root, project, _, _) = fixture();
-    let path = project.join(".claude/skills/alpha/SKILL.md");
+    let path = project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
     assert_eq!(fs::read_to_string(&path).unwrap(), SKILL_MD);
     for content in [
         "---\r\nname: alpha\r\ndescription: alpha\r\n---\r\nv1\r\n",

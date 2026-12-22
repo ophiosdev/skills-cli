@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 fn create_skill(global_skills_dir: &Path, name: &str) -> PathBuf {
     let skill_dir = global_skills_dir.join(name);
@@ -52,8 +52,10 @@ fn setup() -> Fixture {
     let project = test_dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
     Fixture {
-        global_skills_dir: home.join(".agents/skills"),
-        lock_path: home.join(".local/state/skills/.skill-lock.json"),
+        global_skills_dir: home.join(format!(".agents{MAIN_SEPARATOR}skills")),
+        lock_path: home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        )),
         project,
         home,
         _root: root,

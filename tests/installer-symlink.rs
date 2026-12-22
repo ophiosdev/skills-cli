@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 fn make_skill_source(root: &Path, name: &str) -> PathBuf {
@@ -66,7 +66,10 @@ fn stub_astrbot_root() -> AstrbotEnvGuard {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let saved = std::env::var("ASTRBOT_ROOT").ok();
-    std::env::set_var("ASTRBOT_ROOT", "/opt/astrbot");
+    std::env::set_var(
+        "ASTRBOT_ROOT",
+        format!("{MAIN_SEPARATOR}opt{MAIN_SEPARATOR}astrbot"),
+    );
     AstrbotEnvGuard { _lock: lock, saved }
 }
 
@@ -94,7 +97,9 @@ fn does_not_create_self_loop_when_canonical_and_agent_paths_match() {
     )
     .expect("install succeeds");
 
-    let installed = project.join(".agents/skills").join(skill_name);
+    let installed = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, installed);
     let md = fs::symlink_metadata(&installed).expect("lstat installed");
     assert!(!md.file_type().is_symlink());
@@ -148,8 +153,11 @@ fn cleans_pre_existing_self_loop_symlink_in_canonical_dir() {
     fs::create_dir_all(&project).expect("mkdir project");
     let skill_name = "self-loop-skill";
     let skill_dir = make_skill_source(root.path(), skill_name);
-    let canonical = project.join(".agents/skills").join(skill_name);
-    fs::create_dir_all(project.join(".agents/skills")).expect("mkdir canonical base");
+    let canonical = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
+    fs::create_dir_all(project.join(format!(".agents{MAIN_SEPARATOR}skills")))
+        .expect("mkdir canonical base");
     symlink(skill_name, &canonical).expect("create self-loop");
     assert!(fs::symlink_metadata(&canonical)
         .expect("lstat pre")
@@ -177,7 +185,7 @@ fn handles_agent_skills_dir_being_a_symlink_to_canonical_dir() {
     let skill_name = "symlinked-dir-skill";
     let skill_dir = make_skill_source(root.path(), skill_name);
 
-    let canonical_base = project.join(".agents/skills");
+    let canonical_base = project.join(format!(".agents{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(&canonical_base).expect("mkdir canonical base");
     let claude_dir = project.join(".claude");
     fs::create_dir_all(&claude_dir).expect("mkdir .claude");
@@ -226,7 +234,11 @@ fn links_to_canonical_when_agent_skills_dir_is_a_symlink(real_segments: &[&str])
         real_skills.push(segment);
     }
     fs::create_dir_all(&real_skills).expect("mkdir real skills");
-    symlink(&real_skills, project.join(".claude/skills")).expect("symlink agent skills dir");
+    symlink(
+        &real_skills,
+        project.join(format!(".claude{MAIN_SEPARATOR}skills")),
+    )
+    .expect("symlink agent skills dir");
 
     let skill_name = "symlinked-agent-dir-skill";
     let skill_dir = make_skill_source(&root_path, skill_name);
@@ -238,8 +250,12 @@ fn links_to_canonical_when_agent_skills_dir_is_a_symlink(real_segments: &[&str])
     )
     .expect("install succeeds");
 
-    let claude_skill = project.join(".claude/skills").join(skill_name);
-    let canonical_skill = project.join(".agents/skills").join(skill_name);
+    let claude_skill = project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
+    let canonical_skill = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, claude_skill);
     assert!(fs::symlink_metadata(&claude_skill)
         .expect("lstat claude skill")
@@ -276,15 +292,25 @@ fn keeps_a_working_link_in_a_symlinked_skills_dir_when_the_skill_is_installed_ag
     let project = root_path.join("project");
     fs::create_dir_all(project.join(".claude")).expect("mkdir .claude");
 
-    let real_skills = root_path.join("dotfiles/config/claude/skills");
+    let real_skills = root_path.join(format!(
+        "dotfiles{MAIN_SEPARATOR}config{MAIN_SEPARATOR}claude{MAIN_SEPARATOR}skills"
+    ));
     fs::create_dir_all(&real_skills).expect("mkdir real skills");
-    symlink(&real_skills, project.join(".claude/skills")).expect("symlink agent skills dir");
+    symlink(
+        &real_skills,
+        project.join(format!(".claude{MAIN_SEPARATOR}skills")),
+    )
+    .expect("symlink agent skills dir");
 
     let skill_name = "reinstalled-skill";
     let skill_dir = make_skill_source(&root_path, skill_name);
     let skill = skill(skill_name, &skill_dir);
-    let claude_skill = project.join(".claude/skills").join(skill_name);
-    let canonical_skill = project.join(".agents/skills").join(skill_name);
+    let claude_skill = project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
+    let canonical_skill = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
 
     install_skill_for_agent(&skill, AgentType::ClaudeCode, &opts(&project, false))
         .expect("first install succeeds");
@@ -312,19 +338,26 @@ fn replaces_a_dangling_link_left_by_an_earlier_install_into_a_symlinked_skills_d
     let project = root_path.join("project");
     fs::create_dir_all(project.join(".claude")).expect("mkdir .claude");
 
-    let real_skills = root_path.join("dotfiles/config/claude/skills");
+    let real_skills = root_path.join(format!(
+        "dotfiles{MAIN_SEPARATOR}config{MAIN_SEPARATOR}claude{MAIN_SEPARATOR}skills"
+    ));
     fs::create_dir_all(&real_skills).expect("mkdir real skills");
-    let claude_skills = project.join(".claude/skills");
+    let claude_skills = project.join(format!(".claude{MAIN_SEPARATOR}skills"));
     symlink(&real_skills, &claude_skills).expect("symlink agent skills dir");
 
     let skill_name = "dangling-link-skill";
     let skill_dir = make_skill_source(&root_path, skill_name);
     let claude_skill = claude_skills.join(skill_name);
-    let canonical_skill = project.join(".agents/skills").join(skill_name);
+    let canonical_skill = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
 
     // The link earlier versions wrote: right from the symlink's path, dangling from the real one.
     symlink(
-        Path::new("../../.agents/skills").join(skill_name),
+        Path::new(&format!(
+            "..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills"
+        ))
+        .join(skill_name),
         &claude_skill,
     )
     .expect("create dangling link");
@@ -358,8 +391,12 @@ fn creates_project_local_claude_code_symlinks_when_claude_dir_does_not_exist() {
     )
     .expect("install succeeds");
 
-    let canonical_skill = project.join(".agents/skills").join(skill_name);
-    let claude_skill = project.join(".claude/skills").join(skill_name);
+    let canonical_skill = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
+    let claude_skill = project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, claude_skill);
     assert!(!should_skip_project_agent_dir(
         AgentType::ClaudeCode,
@@ -393,8 +430,12 @@ fn creates_project_local_claude_code_symlinks_for_blob_installs_when_claude_dir_
     )
     .expect("install succeeds");
 
-    let canonical_skill = project.join(".agents/skills").join(skill_name);
-    let claude_skill = project.join(".claude/skills").join(skill_name);
+    let canonical_skill = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
+    let claude_skill = project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, claude_skill);
     assert!(!should_skip_project_agent_dir(
         AgentType::ClaudeCode,
@@ -425,13 +466,20 @@ fn creates_a_blob_symlink_when_the_caller_allows_the_missing_agent_root() {
         install_blob_skill_for_agent(&blob(skill_name), AgentType::KiroCli, &opts(&project, true))
             .expect("install succeeds");
 
-    assert_eq!(result, project.join(".kiro/skills").join(skill_name));
-    assert!(
-        fs::symlink_metadata(project.join(".kiro/skills").join(skill_name))
-            .expect("lstat kiro skill")
-            .file_type()
-            .is_symlink()
+    assert_eq!(
+        result,
+        project
+            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
     );
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .expect("lstat kiro skill")
+    .file_type()
+    .is_symlink());
 }
 
 #[test]
@@ -465,7 +513,9 @@ fn skips_a_well_known_symlink_when_the_agent_project_directory_does_not_exist() 
         install_well_known_skill_for_agent(&well_known, AgentType::KiroCli, &opts(&project, false))
             .expect("install succeeds");
 
-    let canonical_skill = project.join(".agents/skills").join(skill_name);
+    let canonical_skill = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, canonical_skill);
     assert!(should_skip_project_agent_dir(
         AgentType::KiroCli,
@@ -487,13 +537,20 @@ fn skips_a_well_known_symlink_when_the_agent_project_directory_does_not_exist() 
         install_well_known_skill_for_agent(&well_known, AgentType::KiroCli, &opts(&project, true))
             .expect("explicit install succeeds");
 
-    assert_eq!(explicit, project.join(".kiro/skills").join(skill_name));
-    assert!(
-        fs::symlink_metadata(project.join(".kiro/skills").join(skill_name))
-            .expect("lstat kiro skill")
-            .file_type()
-            .is_symlink()
+    assert_eq!(
+        explicit,
+        project
+            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
     );
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .expect("lstat kiro skill")
+    .file_type()
+    .is_symlink());
 }
 
 #[test]
@@ -511,7 +568,9 @@ fn does_not_create_agent_specific_symlinks_for_universal_agents_on_global_instal
     )
     .expect("install succeeds");
 
-    let installed = project.join(".agents/skills").join(skill_name);
+    let installed = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, installed);
     let md = fs::symlink_metadata(&installed).expect("lstat installed");
     assert!(md.is_dir());
@@ -539,7 +598,12 @@ fn does_not_install_astrbot_skills_into_bare_data_without_astrbot_markers() {
         &project,
         false
     ));
-    assert!(fs::symlink_metadata(project.join("data/skills").join(skill_name)).is_err());
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!("data{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .is_err());
 }
 
 #[test]
@@ -564,7 +628,12 @@ fn still_skips_astrbot_project_install_when_only_global_astrbot_is_present() {
         &project,
         false
     ));
-    assert!(fs::symlink_metadata(project.join("data/skills").join(skill_name)).is_err());
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!("data{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .is_err());
 }
 
 #[test]
@@ -588,19 +657,22 @@ fn installs_astrbot_skills_when_cwd_astrbot_marks_an_astrbot_project() {
         &project,
         false
     ));
-    assert!(
-        fs::symlink_metadata(project.join("data/skills").join(skill_name))
-            .expect("lstat astrbot skill")
-            .file_type()
-            .is_symlink()
-    );
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!("data{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .expect("lstat astrbot skill")
+    .file_type()
+    .is_symlink());
 }
 
 #[test]
 fn installs_astrbot_skills_when_data_plugins_marks_an_astrbot_project() {
     let root = tempfile::tempdir().expect("temp root");
     let project = root.path().join("project");
-    fs::create_dir_all(project.join("data/plugins")).expect("mkdir data/plugins marker");
+    fs::create_dir_all(project.join(format!("data{MAIN_SEPARATOR}plugins")))
+        .expect("mkdir data/plugins marker");
     let skill_name = "astrbot-marked-project-skill";
     let skill_dir = make_skill_source(root.path(), skill_name);
 
@@ -617,12 +689,14 @@ fn installs_astrbot_skills_when_data_plugins_marks_an_astrbot_project() {
         &project,
         false
     ));
-    assert!(
-        fs::symlink_metadata(project.join("data/skills").join(skill_name))
-            .expect("lstat astrbot skill")
-            .file_type()
-            .is_symlink()
-    );
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!("data{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .expect("lstat astrbot skill")
+    .file_type()
+    .is_symlink());
 }
 
 #[test]
@@ -644,5 +718,10 @@ fn skips_astrbot_blob_install_into_bare_data_even_when_astrbot_root_is_set() {
         &project,
         false
     ));
-    assert!(fs::symlink_metadata(project.join("data/skills").join(skill_name)).is_err());
+    assert!(fs::symlink_metadata(
+        project
+            .join(format!("data{MAIN_SEPARATOR}skills"))
+            .join(skill_name)
+    )
+    .is_err());
 }

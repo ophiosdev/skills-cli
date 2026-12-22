@@ -2,6 +2,7 @@ use skills::skills::hash::{compute_skill_folder_hash, hash_skill_files, HashedFi
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+use std::path::MAIN_SEPARATOR;
 #[test]
 fn sorts_file_paths_by_utf8_bytes() {
     let files = [
@@ -36,13 +37,21 @@ fn hashes_symlinked_files_by_content() {
     fs::write(linked.join("SKILL.md"), "a\n").unwrap();
     fs::write(linked.join("b-source.md"), "b\n").unwrap();
     #[cfg(unix)]
-    symlink("../b-source.md", linked.join("docs/b.md")).unwrap();
+    symlink(
+        format!("..{MAIN_SEPARATOR}b-source.md"),
+        linked.join(format!("docs{MAIN_SEPARATOR}b.md")),
+    )
+    .unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file("../b-source.md", linked.join("docs/b.md")).unwrap();
+    std::os::windows::fs::symlink_file(
+        format!("..{MAIN_SEPARATOR}b-source.md"),
+        linked.join(format!("docs{MAIN_SEPARATOR}b.md")),
+    )
+    .unwrap();
     let plain = d.path().join("plain");
     fs::create_dir_all(plain.join("docs")).unwrap();
     fs::write(plain.join("SKILL.md"), "a\n").unwrap();
-    fs::write(plain.join("docs/b.md"), "b\n").unwrap();
+    fs::write(plain.join(format!("docs{MAIN_SEPARATOR}b.md")), "b\n").unwrap();
     fs::write(plain.join("b-source.md"), "b\n").unwrap();
     assert_eq!(
         compute_skill_folder_hash(&linked).unwrap(),
@@ -178,7 +187,7 @@ fn hashes_disk_folder_like_vectors() {
     let s = d.path().join("skill");
     fs::create_dir_all(s.join("docs")).unwrap();
     fs::write(s.join("SKILL.md"), "a\n").unwrap();
-    fs::write(s.join("docs/b.md"), "b\n").unwrap();
+    fs::write(s.join(format!("docs{MAIN_SEPARATOR}b.md")), "b\n").unwrap();
     assert_eq!(
         compute_skill_folder_hash(&s).unwrap(),
         "b22c4d22aa319d2924312fa18fcbfedc88fa89c74dbd8f298c683e1caf7b7f24"
@@ -190,12 +199,18 @@ fn installed_copy_hash_matches_and_ignores_excluded_files() {
     let s = d.path().join("skill");
     fs::create_dir_all(s.join("docs")).unwrap();
     fs::write(s.join("SKILL.md"), "a\n").unwrap();
-    fs::write(s.join("docs/b.md"), "b\n").unwrap();
+    fs::write(s.join(format!("docs{MAIN_SEPARATOR}b.md")), "b\n").unwrap();
     fs::write(s.join("metadata.json"), "{}").unwrap();
     fs::create_dir_all(s.join(".git")).unwrap();
-    fs::write(s.join(".git/HEAD"), "ref").unwrap();
-    fs::create_dir_all(s.join("node_modules/x")).unwrap();
-    fs::write(s.join("node_modules/x/index.js"), "x").unwrap();
+    fs::write(s.join(format!(".git{MAIN_SEPARATOR}HEAD")), "ref").unwrap();
+    fs::create_dir_all(s.join(format!("node_modules{MAIN_SEPARATOR}x"))).unwrap();
+    fs::write(
+        s.join(format!(
+            "node_modules{MAIN_SEPARATOR}x{MAIN_SEPARATOR}index.js"
+        )),
+        "x",
+    )
+    .unwrap();
     let copied = d.path().join("installed");
     skills::agents::installer::copy_directory(&s, &copied, None).unwrap();
     assert_eq!(
@@ -209,14 +224,14 @@ fn hashes_symlinked_files_skips_escape_and_cycles() {
     let s = d.path().join("skill");
     fs::create_dir_all(s.join("docs")).unwrap();
     fs::write(s.join("SKILL.md"), "a\n").unwrap();
-    fs::write(s.join("docs/b.md"), "b\n").unwrap();
+    fs::write(s.join(format!("docs{MAIN_SEPARATOR}b.md")), "b\n").unwrap();
     let before = compute_skill_folder_hash(&s).unwrap();
     fs::write(d.path().join("secret.txt"), "secret").unwrap();
     #[cfg(unix)]
     {
         symlink(d.path().join("secret.txt"), s.join("secret.txt")).unwrap();
         symlink(d.path(), s.join("parent")).unwrap();
-        symlink("..", s.join("docs/loop")).unwrap();
+        symlink("..", s.join(format!("docs{MAIN_SEPARATOR}loop"))).unwrap();
     }
     #[cfg(windows)]
     {
@@ -238,11 +253,15 @@ fn hashes_internal_symlinked_file_by_content() {
     fs::create_dir_all(linked.join("docs")).unwrap();
     fs::write(linked.join("SKILL.md"), "a\n").unwrap();
     fs::write(linked.join("b-source.md"), "b\n").unwrap();
-    symlink("../b-source.md", linked.join("docs/b.md")).unwrap();
+    symlink(
+        format!("..{MAIN_SEPARATOR}b-source.md"),
+        linked.join(format!("docs{MAIN_SEPARATOR}b.md")),
+    )
+    .unwrap();
     let plain = d.path().join("plain");
     fs::create_dir_all(plain.join("docs")).unwrap();
     fs::write(plain.join("SKILL.md"), "a\n").unwrap();
-    fs::write(plain.join("docs/b.md"), "b\n").unwrap();
+    fs::write(plain.join(format!("docs{MAIN_SEPARATOR}b.md")), "b\n").unwrap();
     fs::write(plain.join("b-source.md"), "b\n").unwrap();
     assert_eq!(
         compute_skill_folder_hash(&linked).unwrap(),
@@ -252,8 +271,12 @@ fn hashes_internal_symlinked_file_by_content() {
 #[test]
 fn migrates_v1_lock_in_memory_without_writing() {
     let d = tempfile::tempdir().unwrap();
-    let alpha = d.path().join(".agents/skills/alpha");
-    let gamma = d.path().join(".agents/skills/gamma");
+    let alpha = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
+    let gamma = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gamma"
+    ));
     fs::create_dir_all(&alpha).unwrap();
     fs::create_dir_all(&gamma).unwrap();
     fs::write(alpha.join("SKILL.md"), "a\n").unwrap();
@@ -280,8 +303,12 @@ fn migrates_v1_lock_in_memory_without_writing() {
 #[test]
 fn migrates_only_matching_installed_skill_hash() {
     let d = tempfile::tempdir().unwrap();
-    let alpha = d.path().join(".agents/skills/alpha");
-    let gamma = d.path().join(".agents/skills/gamma");
+    let alpha = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
+    let gamma = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gamma"
+    ));
     fs::create_dir_all(&alpha).unwrap();
     fs::create_dir_all(&gamma).unwrap();
     fs::write(alpha.join("SKILL.md"), "a\n").unwrap();
@@ -299,7 +326,9 @@ fn migrates_only_matching_installed_skill_hash() {
 #[test]
 fn persists_migrated_v1_lock_when_requested() {
     let d = tempfile::tempdir().unwrap();
-    let alpha = d.path().join(".agents/skills/alpha");
+    let alpha = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
     fs::create_dir_all(&alpha).unwrap();
     fs::write(alpha.join("SKILL.md"), "a\n").unwrap();
     let hash = skills::lock::local::compute_legacy_skill_folder_hash(&alpha).unwrap();
@@ -318,9 +347,15 @@ fn persists_migrated_v1_lock_when_requested() {
 #[test]
 fn reports_locked_skills_tracked_modified_or_missing() {
     let d = tempfile::tempdir().unwrap();
-    let alpha = d.path().join(".agents/skills/alpha");
-    let _beta = d.path().join(".agents/skills/beta");
-    let gamma = d.path().join(".agents/skills/gamma");
+    let alpha = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
+    let _beta = d
+        .path()
+        .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"));
+    let gamma = d.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gamma"
+    ));
     fs::create_dir_all(&alpha).unwrap();
     fs::create_dir_all(&gamma).unwrap();
     fs::write(alpha.join("SKILL.md"), "a\n").unwrap();

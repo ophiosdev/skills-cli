@@ -26,7 +26,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const keep = process.argv.includes("--keep");
 
 function readPin() {
@@ -263,19 +263,19 @@ const CASES = [
   {
     name: "add-local-all",
     setup: "fixture",
-    steps: [["add", "../fixture", "-y"], ["list"], { args: ["list", "--json"], json: true }],
+    steps: [["add", path.join("..", "fixture"), "-y"], ["list"], { args: ["list", "--json"], json: true }],
   },
   {
     name: "add-local-skill-copy",
     setup: "fixture",
-    steps: [["add", "../fixture", "--skill", "alpha", "--copy", "-y"], ["list"]],
+    steps: [["add", path.join("..", "fixture"), "--skill", "alpha", "--copy", "-y"], ["list"]],
   },
-  { name: "add-list-only", setup: "fixture", steps: [["add", "../fixture", "-l"]] },
+  { name: "add-list-only", setup: "fixture", steps: [["add", path.join("..", "fixture"), "-l"]] },
   {
     name: "install-restore",
     setup: "fixture",
     steps: [
-      ["add", "../fixture", "-y"],
+      ["add", path.join("..", "fixture"), "-y"],
       { mutate: (ctx) => fs.rmSync(path.join(ctx.proj, ".agents"), { recursive: true, force: true }) },
       ["install", "--dry-run"],
       ["install"],
@@ -284,17 +284,17 @@ const CASES = [
   {
     name: "install-dryrun-installed",
     setup: "fixture",
-    steps: [["add", "../fixture", "--skill", "alpha", "-y"], ["install", "--dry-run"]],
+    steps: [["add", path.join("..", "fixture"), "--skill", "alpha", "-y"], ["install", "--dry-run"]],
   },
   {
     name: "remove-named",
     setup: "fixture",
-    steps: [["add", "../fixture", "--skill", "alpha", "-y"], ["remove", "alpha", "-y"], ["list"]],
+    steps: [["add", path.join("..", "fixture"), "--skill", "alpha", "-y"], ["remove", "alpha", "-y"], ["list"]],
   },
   {
     name: "remove-all",
     setup: "fixture",
-    steps: [["add", "../fixture", "-y"], ["remove", "--all"], ["list"]],
+    steps: [["add", path.join("..", "fixture"), "-y"], ["remove", "--all"], ["list"]],
   },
   { name: "sync-fixture", setup: "syncpkg", steps: [["sync", "-y"]] },
   { name: "sync-lock-only", setup: "lockonly", steps: [["sync"]] },
@@ -302,7 +302,7 @@ const CASES = [
     name: "update-local",
     setup: "fixture",
     steps: [
-      ["add", "../fixture", "--skill", "alpha", "-y"],
+      ["add", path.join("..", "fixture"), "--skill", "alpha", "-y"],
       { mutate: (ctx) => writeSkill(path.join(ctx.root, "fixture", "skills", "alpha"), "alpha") },
       ["update", "alpha"],
       ["update"],
@@ -321,9 +321,9 @@ const CASES = [
     ],
   },
   { name: "errors-bogus-command", setup: "none", steps: [["bogus-command"]] },
-  { name: "errors-bad-path", setup: "none", steps: [["add", "../nonexistent", "-y"]] },
-  { name: "errors-bad-agent", setup: "fixture", steps: [["add", "../fixture", "--agent", "bogus-agent", "-y"]] },
-  { name: "errors-unknown-skill", setup: "fixture", steps: [["add", "../fixture", "--skill", "no-such-skill", "-y"]] },
+  { name: "errors-bad-path", setup: "none", steps: [["add", path.join("..", "nonexistent"), "-y"]] },
+  { name: "errors-bad-agent", setup: "fixture", steps: [["add", path.join("..", "fixture"), "--agent", "bogus-agent", "-y"]] },
+  { name: "errors-unknown-skill", setup: "fixture", steps: [["add", path.join("..", "fixture"), "--skill", "no-such-skill", "-y"]] },
   { name: "malformed-lock-list", setup: "malformed", steps: [["list"]] },
 ];
 

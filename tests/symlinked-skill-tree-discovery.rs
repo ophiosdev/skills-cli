@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_dir;
+use std::path::MAIN_SEPARATOR;
 fn write_skill(root: &std::path::Path, p: &str, name: &str) {
     let d = root.join(p);
     fs::create_dir_all(&d).unwrap();
@@ -16,7 +17,11 @@ fn write_skill(root: &std::path::Path, p: &str, name: &str) {
 #[test]
 fn reports_symlinked_tree_skill_once() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), ".agents/skills/demo-skill", "demo-skill");
+    write_skill(
+        d.path(),
+        &format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo-skill"),
+        "demo-skill",
+    );
     #[cfg(unix)]
     symlink(std::path::Path::new(".agents"), d.path().join(".claude")).unwrap();
     #[cfg(windows)]
@@ -35,14 +40,26 @@ fn reports_symlinked_tree_skill_once() {
     assert_eq!(got[0].name, "demo-skill");
     assert_eq!(
         got[0].path,
-        d.path().join(".agents/skills/demo-skill").to_string_lossy()
+        d.path()
+            .join(format!(
+                ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo-skill"
+            ))
+            .to_string_lossy()
     );
 }
 #[test]
 fn reports_separate_directories_twice() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), ".agents/skills/dup-skill", "dup-skill");
-    write_skill(d.path(), "skills/dup-skill", "dup-skill");
+    write_skill(
+        d.path(),
+        &format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}dup-skill"),
+        "dup-skill",
+    );
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}dup-skill"),
+        "dup-skill",
+    );
     let got = discover_skills(
         d.path(),
         None,

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -133,7 +133,8 @@ impl Fx {
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::create_dir_all(&project).unwrap();
         let external_grok_home = root_path.join("external-grok");
-        let external_grok_skill = external_grok_home.join("skills/scope-skill");
+        let external_grok_skill =
+            external_grok_home.join(format!("skills{MAIN_SEPARATOR}scope-skill"));
         write_file(&external_grok_skill.join("SKILL.md"), "external sentinel\n");
         let server = WkServer::start("scope-skill", "Update regression");
         Self {
@@ -195,7 +196,9 @@ fn updates_installed_files_without_unsupported_targets(detected: &str) {
     );
     assert_eq!(add.exit_code, 0, "{}{}", add.stdout, add.stderr);
 
-    let installed = fx.home.join(".agents/skills/scope-skill/SKILL.md");
+    let installed = fx.home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}scope-skill{MAIN_SEPARATOR}SKILL.md"
+    ));
     let lock = fx
         .home
         .join(".local")
@@ -207,7 +210,9 @@ fn updates_installed_files_without_unsupported_targets(detected: &str) {
     let original_digest = lock_value["skills"]["scope-skill"]["wellKnownDigest"].clone();
     assert!(fs::read_to_string(&installed).unwrap().contains("# v1"));
 
-    let _ = fs::remove_dir_all(fx.home.join(".agents/skills/scope-skill"));
+    let _ = fs::remove_dir_all(fx.home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}scope-skill"
+    )));
     fx.server.set_version("v2");
     let update = run_cli_async(
         &["update", "-g", "-y"],
@@ -271,8 +276,11 @@ fn preserves_project_updates_to_the_eve_root_and_recorded_subagent() {
     let repo = root_path.join("repo");
     let project = root_path.join("project");
     let home = root_path.join("home");
-    fs::create_dir_all(repo.join("skills/scope-skill")).unwrap();
-    fs::create_dir_all(project.join("agent/subagents/research")).unwrap();
+    fs::create_dir_all(repo.join(format!("skills{MAIN_SEPARATOR}scope-skill"))).unwrap();
+    fs::create_dir_all(project.join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+    )))
+    .unwrap();
     fs::create_dir_all(&home).unwrap();
     write_file(
         &project.join("package.json"),
@@ -293,7 +301,9 @@ fn preserves_project_updates_to_the_eve_root_and_recorded_subagent() {
     };
     let publish = |version: &str| {
         write_file(
-            &repo.join("skills/scope-skill/SKILL.md"),
+            &repo.join(format!(
+                "skills{MAIN_SEPARATOR}scope-skill{MAIN_SEPARATOR}SKILL.md"
+            )),
             &skill_content(version),
         );
         git(&["add", "."]);
@@ -321,8 +331,10 @@ fn preserves_project_updates_to_the_eve_root_and_recorded_subagent() {
         None,
     );
     assert_eq!(add.exit_code, 0, "{}{}", add.stdout, add.stderr);
-    let root_skill = project.join("agent/skills/scope-skill/SKILL.md");
-    let subagent_skill = project.join("agent/subagents/research/skills/scope-skill/SKILL.md");
+    let root_skill = project.join(format!(
+        "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}scope-skill{MAIN_SEPARATOR}SKILL.md"
+    ));
+    let subagent_skill = project.join(format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}scope-skill{MAIN_SEPARATOR}SKILL.md"));
     assert!(fs::read_to_string(&root_skill).unwrap().contains("# v1"));
     assert!(fs::read_to_string(&subagent_skill)
         .unwrap()

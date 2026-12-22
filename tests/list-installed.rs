@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 /// upstream stubs the test-home environment for the whole suite and mocks
@@ -73,7 +73,9 @@ fn list(fx: &Fixture, global: bool, agent_filter: Vec<AgentType>) -> Vec<Install
 }
 
 fn create_skill_dir(base: &Path, dir_name: &str, name: &str, description: &str) -> PathBuf {
-    let skill_dir = base.join(".agents/skills").join(dir_name);
+    let skill_dir = base
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(dir_name);
     fs::create_dir_all(&skill_dir).expect("mkdir skill dir");
     fs::write(
         skill_dir.join("SKILL.md"),
@@ -127,7 +129,9 @@ fn should_find_multiple_skills() {
 fn should_ignore_directories_without_skill_md() {
     let fx = fixture();
     create_skill_dir(&fx.project, "valid-skill", "valid-skill", "Valid skill");
-    let invalid = fx.project.join(".agents/skills/invalid-skill");
+    let invalid = fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}invalid-skill"
+    ));
     fs::create_dir_all(&invalid).expect("mkdir invalid dir");
     fs::write(invalid.join("other-file.txt"), "content").expect("write other file");
 
@@ -141,7 +145,9 @@ fn should_ignore_directories_without_skill_md() {
 fn should_handle_invalid_skill_md_gracefully() {
     let fx = fixture();
     create_skill_dir(&fx.project, "valid-skill", "valid-skill", "Valid skill");
-    let invalid = fx.project.join(".agents/skills/invalid-skill");
+    let invalid = fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}invalid-skill"
+    ));
     fs::create_dir_all(&invalid).expect("mkdir invalid dir");
     fs::write(invalid.join("SKILL.md"), "# Invalid\nNo frontmatter")
         .expect("write invalid SKILL.md");
@@ -181,10 +187,11 @@ fn should_handle_global_scope_option() {
 fn attributes_global_canonical_skills_to_universal_agents_with_native_global_dirs() {
     let fx = fixture();
     // upstream mocks detectInstalledAgents -> ['opencode']; create the real marker.
-    fs::create_dir_all(fx.home.join(".config/opencode")).expect("mkdir opencode marker");
-    let skill_dir = fx
-        .home
-        .join(".agents/skills/opencode-global-attribution-test");
+    fs::create_dir_all(fx.home.join(format!(".config{MAIN_SEPARATOR}opencode")))
+        .expect("mkdir opencode marker");
+    let skill_dir = fx.home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}opencode-global-attribution-test"
+    ));
     fs::create_dir_all(&skill_dir).expect("mkdir skill dir");
     fs::write(
         skill_dir.join("SKILL.md"),
@@ -234,11 +241,15 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
         (fx.project.clone(), fx.project.clone())
     };
     write_named_skill(
-        &claude_base.join(".claude/skills/claude-code-filter-test"),
+        &claude_base.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}claude-code-filter-test"
+        )),
         "claude-code-filter-test",
     );
     write_named_skill(
-        &augment_base.join(".augment/skills/augment-filter-test"),
+        &augment_base.join(format!(
+            ".augment{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}augment-filter-test"
+        )),
         "augment-filter-test",
     );
 
@@ -270,7 +281,8 @@ fn respects_agent_filters_for_undetected_agent_directories_global() {
 fn should_only_attribute_skills_to_installed_agents() {
     let fx = fixture();
     // upstream mocks detectInstalledAgents -> ['amp']; create the real marker.
-    fs::create_dir_all(fx.home.join(".config/amp")).expect("mkdir amp marker");
+    fs::create_dir_all(fx.home.join(format!(".config{MAIN_SEPARATOR}amp")))
+        .expect("mkdir amp marker");
     create_skill_dir(&fx.project, "test-skill", "test-skill", "Test skill");
 
     let skills = list(&fx, false, vec![]);
@@ -284,14 +296,16 @@ fn should_only_attribute_skills_to_installed_agents() {
 #[test]
 fn should_find_skill_when_the_skill_directory_is_a_symlink() {
     let fx = fixture();
-    let real_skill_dir = fx.project.join("shared/linked-skill");
+    let real_skill_dir = fx
+        .project
+        .join(format!("shared{MAIN_SEPARATOR}linked-skill"));
     fs::create_dir_all(&real_skill_dir).expect("mkdir real skill dir");
     fs::write(
         real_skill_dir.join("SKILL.md"),
         "---\nname: linked-skill\ndescription: Skill reached through a directory symlink\n---\n\n# linked-skill\n",
     )
     .expect("write SKILL.md");
-    let agent_skills = fx.project.join(".agents/skills");
+    let agent_skills = fx.project.join(format!(".agents{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(&agent_skills).expect("mkdir agent skills");
     symlink(&real_skill_dir, agent_skills.join("linked-skill")).expect("symlink skill dir");
 
@@ -305,7 +319,7 @@ fn should_find_skill_when_the_skill_directory_is_a_symlink() {
 #[test]
 fn should_ignore_dangling_symlinks_without_a_reachable_skill_md() {
     let fx = fixture();
-    let agent_skills = fx.project.join(".agents/skills");
+    let agent_skills = fx.project.join(format!(".agents{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(&agent_skills).expect("mkdir agent skills");
     symlink(
         fx.project.join("does-not-exist"),
@@ -324,7 +338,7 @@ fn should_ignore_symlinks_that_point_to_a_regular_file() {
     let fx = fixture();
     let file_path = fx.project.join("not-a-skill.md");
     fs::write(&file_path, "# not a skill").expect("write file");
-    let agent_skills = fx.project.join(".agents/skills");
+    let agent_skills = fx.project.join(format!(".agents{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(&agent_skills).expect("mkdir agent skills");
     symlink(&file_path, agent_skills.join("file-link")).expect("symlink file");
 
@@ -344,8 +358,8 @@ fn does_not_repeatedly_parse_the_same_real_skill_md_reached_through_multiple_age
         skill_name,
         "Skill shared through multiple agent links",
     );
-    let claude_skills = fx.project.join(".claude/skills");
-    let windsurf_skills = fx.project.join(".windsurf/skills");
+    let claude_skills = fx.project.join(format!(".claude{MAIN_SEPARATOR}skills"));
+    let windsurf_skills = fx.project.join(format!(".windsurf{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(&claude_skills).expect("mkdir claude skills");
     fs::create_dir_all(&windsurf_skills).expect("mkdir windsurf skills");
     symlink(&canonical_dir, claude_skills.join(skill_name)).expect("symlink claude skill");
@@ -369,12 +383,19 @@ fn deduplicates_scans_when_agent_skill_directories_link_to_the_same_physical_dir
         "shared-dir-skill",
         "Skill inside shared physical directory",
     );
-    let canonical_skills = fx.project.join(".agents/skills");
+    let canonical_skills = fx.project.join(format!(".agents{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(fx.project.join(".claude")).expect("mkdir .claude");
     fs::create_dir_all(fx.project.join(".windsurf")).expect("mkdir .windsurf");
-    symlink(&canonical_skills, fx.project.join(".claude/skills")).expect("symlink claude skills");
-    symlink(&canonical_skills, fx.project.join(".windsurf/skills"))
-        .expect("symlink windsurf skills");
+    symlink(
+        &canonical_skills,
+        fx.project.join(format!(".claude{MAIN_SEPARATOR}skills")),
+    )
+    .expect("symlink claude skills");
+    symlink(
+        &canonical_skills,
+        fx.project.join(format!(".windsurf{MAIN_SEPARATOR}skills")),
+    )
+    .expect("symlink windsurf skills");
 
     let skills = list(&fx, false, vec![]);
 
@@ -406,7 +427,7 @@ fn indexes_copied_agent_directories_once_and_ignores_non_skill_entries_without_w
         "Lowercase canonical skill",
     );
 
-    let claude_skills = fx.project.join(".claude/skills");
+    let claude_skills = fx.project.join(format!(".claude{MAIN_SEPARATOR}skills"));
     let copied = claude_skills.join("custom-dir-name");
     fs::create_dir_all(&copied).expect("mkdir copied skill dir");
     fs::write(
@@ -452,7 +473,9 @@ fn should_find_skills_in_agent_specific_directories() {
     let fx = fixture();
     // upstream mocks detectInstalledAgents -> ['cursor']; create the real marker.
     fs::create_dir_all(fx.home.join(".cursor")).expect("mkdir cursor marker");
-    let cursor_skill = fx.project.join(".agents/skills/cursor-skill");
+    let cursor_skill = fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}cursor-skill"
+    ));
     fs::create_dir_all(&cursor_skill).expect("mkdir cursor skill");
     fs::write(
         cursor_skill.join("SKILL.md"),

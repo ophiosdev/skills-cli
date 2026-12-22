@@ -24,7 +24,7 @@ use common::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -195,7 +195,9 @@ fn real_git() -> PathBuf {
             return candidate;
         }
     }
-    PathBuf::from("/usr/bin/git")
+    PathBuf::from(format!(
+        "{MAIN_SEPARATOR}usr{MAIN_SEPARATOR}bin{MAIN_SEPARATOR}git"
+    ))
 }
 
 /// Write fake `gh` (always fails) and fake `git` (clone copies the fixture)

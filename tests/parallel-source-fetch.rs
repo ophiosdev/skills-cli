@@ -23,7 +23,7 @@ use skills::types::{ParsedSource, SourceKind};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -307,13 +307,23 @@ impl CliFx {
         std::fs::create_dir_all(&home).unwrap();
 
         let alpha_repo = root.path().join("alpha-repo");
-        write_file(&alpha_repo.join("skills/alpha/SKILL.md"), ALPHA_SKILL_MD);
+        write_file(
+            &alpha_repo.join(format!(
+                "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+            )),
+            ALPHA_SKILL_MD,
+        );
         git(&alpha_repo, &["init", "-q", "-b", "main"]);
         git(&alpha_repo, &["add", "."]);
         git(&alpha_repo, &["commit", "-q", "-m", "alpha"]);
 
         let beta_repo = root.path().join("beta-repo");
-        write_file(&beta_repo.join("skills/beta/SKILL.md"), BETA_SKILL_MD);
+        write_file(
+            &beta_repo.join(format!(
+                "skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+            )),
+            BETA_SKILL_MD,
+        );
         git(&beta_repo, &["init", "-q", "-b", "main"]);
         git(&beta_repo, &["add", "."]);
         git(&beta_repo, &["commit", "-q", "-m", "beta"]);
@@ -394,7 +404,7 @@ impl CliFx {
     fn installed(&self, name: &str) -> String {
         std::fs::read_to_string(
             self.project
-                .join(".agents/skills")
+                .join(format!(".agents{MAIN_SEPARATOR}skills"))
                 .join(name)
                 .join("SKILL.md"),
         )
@@ -452,7 +462,10 @@ fn restores_a_named_nested_skill_even_when_its_repository_has_a_root_skill() {
 
     assert_eq!(fx.installed("alpha"), ALPHA_SKILL_MD);
     assert!(
-        std::fs::symlink_metadata(fx.project.join(".agents/skills/root-skill")).is_err(),
+        std::fs::symlink_metadata(fx.project.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}root-skill"
+        )))
+        .is_err(),
         "root skill must not be installed under its own name"
     );
 }
@@ -470,7 +483,10 @@ fn installs_the_sources_that_succeeded_when_another_clone_fails() {
 
     assert_eq!(fx.installed("beta"), BETA_SKILL_MD);
     assert_eq!(fx.installed("gamma"), GAMMA_SKILL_MD);
-    assert!(std::fs::symlink_metadata(fx.project.join(".agents/skills/alpha")).is_err());
+    assert!(std::fs::symlink_metadata(fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .is_err());
 }
 
 // --- upstream: verifies a well-known skill against the lock under --frozen-lockfile -

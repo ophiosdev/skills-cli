@@ -21,6 +21,7 @@
 mod common;
 use common::*;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 
 #[test]
 fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
@@ -29,7 +30,7 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
     let state = root.path().join("state");
 
     // upstream: `await saveSelectedAgents(['claude-code'])`
-    let global_lock = state.join("skills/.skill-lock.json");
+    let global_lock = state.join(format!("skills{MAIN_SEPARATOR}.skill-lock.json"));
     write_file(
         &global_lock,
         r#"{"lastSelectedAgents":["claude-code"],"skills":{},"version":3}"#,
@@ -40,11 +41,13 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
         r#"{"dependencies":{"lib":"*"}}"#,
     );
     write_file(
-        &project.join("node_modules/lib/package.json"),
+        &project.join(format!(
+            "node_modules{MAIN_SEPARATOR}lib{MAIN_SEPARATOR}package.json"
+        )),
         r#"{"name":"lib"}"#,
     );
     write_file(
-        &project.join("node_modules/lib/skills/lib-skill/SKILL.md"),
+        &project.join(format!("node_modules{MAIN_SEPARATOR}lib{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}lib-skill{MAIN_SEPARATOR}SKILL.md")),
         "---\nname: lib-skill\ndescription: d\n---\n",
     );
 

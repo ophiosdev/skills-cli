@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 fn make_skill_source(root: &Path, name: &str) -> PathBuf {
     let dir = root.join("source-skill");
@@ -55,7 +55,11 @@ fn preserves_dotfiles_while_keeping_explicit_exclusions() {
     fs::write(skill_dir.join(".prettierrc"), "{ \"singleQuote\": true }\n").expect("write dotfile");
     fs::write(skill_dir.join("metadata.json"), "{\"private\":true}\n").expect("write metadata");
     fs::create_dir_all(skill_dir.join(".git")).expect("mkdir .git");
-    fs::write(skill_dir.join(".git/config"), "[core]\n").expect("write git config");
+    fs::write(
+        skill_dir.join(format!(".git{MAIN_SEPARATOR}config")),
+        "[core]\n",
+    )
+    .expect("write git config");
 
     let result = install_skill_for_agent(
         &skill(skill_name, &skill_dir),
@@ -64,7 +68,9 @@ fn preserves_dotfiles_while_keeping_explicit_exclusions() {
     )
     .expect("install succeeds");
 
-    let installed = project.join(".agents/skills").join(skill_name);
+    let installed = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     assert_eq!(result, installed);
     assert_eq!(
         fs::read_to_string(installed.join(".prettierrc")).expect("read dotfile"),
@@ -82,7 +88,7 @@ fn preserves_executable_mode_bits_when_copying_files() {
     fs::create_dir_all(&project).expect("mkdir project");
     let skill_name = "copy-executable-skill";
     let skill_dir = make_skill_source(root.path(), skill_name);
-    let script = skill_dir.join("scripts/hello.sh");
+    let script = skill_dir.join(format!("scripts{MAIN_SEPARATOR}hello.sh"));
     fs::create_dir_all(skill_dir.join("scripts")).expect("mkdir scripts");
     fs::write(&script, "#!/bin/sh\necho hello\n").expect("write script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod script");
@@ -95,9 +101,9 @@ fn preserves_executable_mode_bits_when_copying_files() {
     .expect("install succeeds");
 
     let installed_script = project
-        .join(".agents/skills")
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
         .join(skill_name)
-        .join("scripts/hello.sh");
+        .join(format!("scripts{MAIN_SEPARATOR}hello.sh"));
     let source_mode = fs::metadata(&script)
         .expect("stat source")
         .permissions()
@@ -125,7 +131,12 @@ fn skips_a_project_agent_whose_directory_is_missing() {
     )
     .expect("install succeeds");
 
-    assert_eq!(result, project.join(".kiro/skills/copy-skip-skill"));
+    assert_eq!(
+        result,
+        project.join(format!(
+            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-skip-skill"
+        ))
+    );
     assert!(should_skip_project_agent_dir(
         AgentType::KiroCli,
         false,
@@ -149,15 +160,22 @@ fn copies_into_a_project_agent_directory_that_already_exists() {
     )
     .expect("install succeeds");
 
-    assert_eq!(result, project.join(".kiro/skills/copy-existing-skill"));
+    assert_eq!(
+        result,
+        project.join(format!(
+            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-existing-skill"
+        ))
+    );
     assert!(!should_skip_project_agent_dir(
         AgentType::KiroCli,
         false,
         &project,
         false
     ));
-    let content = fs::read_to_string(project.join(".kiro/skills/copy-existing-skill/SKILL.md"))
-        .expect("read installed SKILL.md");
+    let content = fs::read_to_string(project.join(format!(
+        ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-existing-skill{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .expect("read installed SKILL.md");
     assert!(content.contains("name: copy-existing-skill"));
 }
 
@@ -175,15 +193,22 @@ fn creates_the_directory_for_an_explicitly_selected_agent() {
     )
     .expect("install succeeds");
 
-    assert_eq!(result, project.join(".kiro/skills/copy-explicit-skill"));
+    assert_eq!(
+        result,
+        project.join(format!(
+            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-explicit-skill"
+        ))
+    );
     assert!(!should_skip_project_agent_dir(
         AgentType::KiroCli,
         false,
         &project,
         true
     ));
-    let content = fs::read_to_string(project.join(".kiro/skills/copy-explicit-skill/SKILL.md"))
-        .expect("read installed SKILL.md");
+    let content = fs::read_to_string(project.join(format!(
+        ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-explicit-skill{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .expect("read installed SKILL.md");
     assert!(content.contains("name: copy-explicit-skill"));
 }
 
@@ -203,7 +228,12 @@ fn skips_a_missing_project_agent_directory_for_blob_installs_too() {
     let result = install_blob_skill_for_agent(&blob, AgentType::KiroCli, &opts(&project, false))
         .expect("install succeeds");
 
-    assert_eq!(result, project.join(".kiro/skills/copy-blob-skill"));
+    assert_eq!(
+        result,
+        project.join(format!(
+            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-blob-skill"
+        ))
+    );
     assert!(should_skip_project_agent_dir(
         AgentType::KiroCli,
         false,

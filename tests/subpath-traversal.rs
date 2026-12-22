@@ -2,7 +2,7 @@ use skills::diagnostics::Result;
 use skills::skills::discovery::is_subpath_safe;
 use skills::sources::parser::{parse_source, sanitize_subpath, ParseSourceOptions};
 use std::fmt::Debug;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 
 fn assert_unsafe_subpath<T: Debug>(result: Result<T>, label: &str) {
     let err = result.unwrap_err();
@@ -43,17 +43,32 @@ fn allows_dot_names_that_are_not_traversal() {
 #[test]
 fn detects_paths_that_escape_base() {
     for path in ["..", "../etc", "../../etc/passwd", "skills/../../.."] {
-        assert!(!is_subpath_safe(Path::new("/tmp/repo"), path));
+        assert!(!is_subpath_safe(
+            Path::new(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo")),
+            path
+        ));
     }
     for path in ["skills", "skills/my-skill", "a/b/c"] {
-        assert!(is_subpath_safe(Path::new("/tmp/repo"), path));
+        assert!(is_subpath_safe(
+            Path::new(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo")),
+            path
+        ));
     }
 }
 #[test]
 fn normalized_internal_traversal_can_stay_inside() {
-    assert!(is_subpath_safe(Path::new("/tmp/repo"), "skills/../other"));
-    assert!(is_subpath_safe(Path::new("/tmp/repo"), "."));
-    assert!(is_subpath_safe(Path::new("/tmp/repo"), "skills/.."));
+    assert!(is_subpath_safe(
+        Path::new(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo")),
+        "skills/../other"
+    ));
+    assert!(is_subpath_safe(
+        Path::new(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo")),
+        "."
+    ));
+    assert!(is_subpath_safe(
+        Path::new(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo")),
+        "skills/.."
+    ));
 }
 
 #[cfg(windows)]

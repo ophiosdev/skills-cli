@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn git(repo: &Path, args: &[&str]) {
@@ -77,7 +77,10 @@ fn read_lock(f: &Fixture) -> serde_json::Value {
 }
 
 fn claude_skill(f: &Fixture, name: &str) -> PathBuf {
-    f.project.join(".claude/skills").join(name).join("SKILL.md")
+    f.project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(name)
+        .join("SKILL.md")
 }
 
 fn add_renamed(f: &Fixture, extra: &[&str]) -> CliResult {
@@ -126,7 +129,12 @@ fn installs_the_skill_under_the_new_name_and_records_the_source_name() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(!f.project.join(".claude/skills/alpha").exists());
+    assert!(!f
+        .project
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
     assert_eq!(
         read_text(&claude_skill(&f, "beta")),
         "---\nname: beta\ndescription: the alpha skill\nlicense: MIT\n---\n# alpha v1\n"
@@ -223,12 +231,21 @@ fn rewrites_the_shared_copy_and_links_agents_to_it_in_symlink_mode() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    let canonical = f.project.join(".agents/skills/beta/SKILL.md");
+    let canonical = f.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+    ));
     assert!(read_text(&canonical).contains("name: beta\n"));
-    let link = std::fs::symlink_metadata(f.project.join(".claude/skills/beta")).unwrap();
+    let link = std::fs::symlink_metadata(
+        f.project
+            .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta")),
+    )
+    .unwrap();
     assert!(link.file_type().is_symlink());
     assert!(read_text(&claude_skill(&f, "beta")).contains("name: beta\n"));
-    assert!(read_text(&f.repo.join("skills/alpha/SKILL.md")).contains("name: alpha\n"));
+    assert!(read_text(&f.repo.join(format!(
+        "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .contains("name: alpha\n"));
 }
 
 #[test]
@@ -259,7 +276,12 @@ fn keeps_the_new_name_when_the_skill_is_updated() {
     let installed = read_text(&claude_skill(&f, "beta"));
     assert!(installed.contains("name: beta\n"));
     assert!(installed.contains("# alpha v2"));
-    assert!(!f.project.join(".claude/skills/alpha").exists());
+    assert!(!f
+        .project
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
     assert_eq!(read_lock(&f)["skills"]["beta"]["skillName"], "alpha");
     assert!(cli(&f, &["update", "-y"])
         .stdout
@@ -271,7 +293,7 @@ fn restores_the_skill_under_the_new_name_from_skills_lock_json() {
     let f = setup();
     assert_eq!(add_local_renamed(&f).exit_code, 0);
     let lock_before = read_lock(&f);
-    std::fs::remove_dir_all(f.project.join(".claude/skills")).unwrap();
+    std::fs::remove_dir_all(f.project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
 
     let result = cli(&f, &["experimental_install", "--agent", "claude-code"]);
 
@@ -281,7 +303,12 @@ fn restores_the_skill_under_the_new_name_from_skills_lock_json() {
         result.stdout, result.stderr
     );
     assert!(read_text(&claude_skill(&f, "beta")).contains("name: beta\n"));
-    assert!(!f.project.join(".claude/skills/alpha").exists());
+    assert!(!f
+        .project
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ))
+        .exists());
     assert_eq!(read_lock(&f), lock_before);
 }
 
@@ -289,7 +316,7 @@ fn restores_the_skill_under_the_new_name_from_skills_lock_json() {
 fn restores_with_frozen_lockfile() {
     let f = setup();
     assert_eq!(add_local_renamed(&f).exit_code, 0);
-    std::fs::remove_dir_all(f.project.join(".claude/skills")).unwrap();
+    std::fs::remove_dir_all(f.project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
 
     let result = cli(
         &f,
@@ -329,7 +356,7 @@ fn can_install_the_same_skill_both_as_is_and_renamed() {
         .exit_code,
         0
     );
-    std::fs::remove_dir_all(f.project.join(".claude/skills")).unwrap();
+    std::fs::remove_dir_all(f.project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
 
     let result = cli(&f, &["experimental_install", "--agent", "claude-code"]);
 
@@ -362,7 +389,10 @@ fn removes_the_skill_by_its_new_name() {
 
     assert_eq!(cli(&f, &["remove", "beta", "-y"]).exit_code, 0);
 
-    assert!(!f.project.join(".claude/skills/beta").exists());
+    assert!(!f
+        .project
+        .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"))
+        .exists());
     assert_eq!(read_lock(&f)["skills"].as_object().unwrap().len(), 0);
 }
 
