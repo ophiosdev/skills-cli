@@ -12,6 +12,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub mod test_utils;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CliResult {
     pub stdout: String,
@@ -135,7 +137,24 @@ pub fn create_test_home_environment(home: &Path) -> HashMap<String, String> {
     insert(&mut m, "GROK_HOME", j(&[".grok"]));
     insert(&mut m, "SARVAM_HOME", j(&[".sarvam"]));
     insert(&mut m, "FLATPAK_XDG_CONFIG_HOME", j(&[".var", "app"]));
+    // System gitconfig on Windows sets core.autocrlf=true, which would
+    // rewrite cloned fixture files to CRLF; upstream mocks returned the
+    // literal LF content tests assert.
+    insert(&mut m, "GIT_CONFIG_COUNT", "1".to_string());
+    insert(&mut m, "GIT_CONFIG_KEY_0", "core.autocrlf".to_string());
+    insert(&mut m, "GIT_CONFIG_VALUE_0", "false".to_string());
     m
+}
+
+/// Prepend `dir` to a PATH string with the platform separator (`;` on
+/// Windows, `:` elsewhere); joining with a literal `:` breaks on Windows.
+pub fn path_prepended(dir: &Path, orig: &str) -> String {
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(std::env::split_paths(orig));
+    std::env::join_paths(paths)
+        .expect("join PATH")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Strip ANSI escapes (CSI sequences), mirroring `stripTerminalEscapes` subset
