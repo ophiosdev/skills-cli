@@ -4,3 +4,5 @@ target
 referenences/
 .pnp*
 *graphify*
+skills-lock.json
+.opencode
