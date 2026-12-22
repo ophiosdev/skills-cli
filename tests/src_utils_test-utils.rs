@@ -1,6 +1,6 @@
 mod common;
+use common::test_utils as stub;
 use common::*;
-use skills::utils::test_utils as stub;
 use std::collections::HashMap;
 use std::path::MAIN_SEPARATOR;
 

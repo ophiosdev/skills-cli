@@ -11,9 +11,10 @@
 //! Hygiene scans mirror upstream: Rust sources are `.rs` files under `src/`,
 //! the upstream allowed set maps `ui/color`->`ui/color.rs`,
 //! `skills/sanitize`->`skills/sanitize.rs`,
-//! `commands/find`->`commands/find.rs`,
-//! `ui/search-multiselect`->`ui/search_multiselect.rs`, and upstream
-//! `utils/test-utils` maps to `utils/test_utils.rs`.
+//! `commands/find`->`commands/find.rs`, and
+//! `ui/search-multiselect`->`ui/search_multiselect.rs`.
+//! Upstream `utils/test-utils` is test-only harness code and lives under
+//! `tests/common/`, outside the `src/` scan.
 mod common;
 use common::cli_bin;
 use skills::ui::color::color_enabled;
@@ -191,9 +192,6 @@ fn source_files() -> Vec<(String, PathBuf)> {
                     .expect("under src")
                     .to_string_lossy()
                     .into_owned();
-                if rel == format!("utils{MAIN_SEPARATOR}test_utils.rs") {
-                    continue;
-                }
                 out.push((rel, path));
             }
         }

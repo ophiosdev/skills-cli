@@ -163,10 +163,7 @@ fn cli_env(fx: &Fixture, base: &str, opt_out: bool, sources: &[&str]) -> HashMap
         // GITHUB_TOKEN / GH_TOKEN intentionally absent (upstream deletes them).
     ];
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    pairs.push((
-        "PATH".to_string(),
-        format!("{}:{}", fx.gh_bin.display(), orig_path),
-    ));
+    pairs.push(("PATH".to_string(), path_prepended(&fx.gh_bin, &orig_path)));
     // Clone redirect(s): exact source plus its .git-trimmed prefix (git
     // picks the longest insteadOf match).
     let mut prefixes: Vec<String> = Vec::new();
@@ -244,6 +241,7 @@ fn gh_log_lines(fx: &Fixture) -> Vec<String> {
 // upstream: "falls back to normal Git authentication without reading stored gh
 // credentials" — execSync (gh auth token) never called; execFile only as
 // `gh api …`.
+#[cfg(unix)]
 #[test]
 fn falls_back_without_reading_stored_gh_credentials() {
     let fx = make_fixture();
@@ -287,6 +285,7 @@ fn falls_back_without_reading_stored_gh_credentials() {
 
 // upstream: "does not audit repository or skill names when tracking is disabled"
 // (tracking removed; audit absence under opt-out is kept)
+#[cfg(unix)]
 #[test]
 fn does_not_audit_when_opted_out() {
     let fx = make_fixture();
@@ -309,6 +308,7 @@ fn does_not_audit_when_opted_out() {
 }
 
 // upstream: "does not send identifiers for repositories whose visibility is unknown"
+#[cfg(unix)]
 #[test]
 fn does_not_send_identifiers_for_unknown_visibility() {
     let fx = make_fixture();
@@ -341,6 +341,7 @@ fn does_not_send_identifiers_for_unknown_visibility() {
 // tracking" — cloneRepo called with the exact source; tele/t sent, no audit.
 // Tracking removed: presence assert converted to a no-/tele/t absence assert;
 // the no-audit and no-GitHub-API asserts below are kept.
+#[cfg(unix)]
 #[test]
 fn installs_from_another_git_host_without_sending_tele_t() {
     let fx = make_fixture();
@@ -371,6 +372,7 @@ fn installs_from_another_git_host_without_sending_tele_t() {
 
 // upstream: it.each alias hosts — "does not send identifiers for a GitHub alias
 // host with unknown visibility: %s"
+#[cfg(unix)]
 #[test]
 fn does_not_send_identifiers_for_github_alias_hosts_with_unknown_visibility() {
     for source in [
@@ -454,6 +456,7 @@ fn github_host_predicates_match_ts_semantics() {
 }
 
 // upstream: "does not look up a self-hosted repo on the GitHub API"
+#[cfg(unix)]
 #[test]
 fn does_not_look_up_a_self_hosted_repo_on_the_github_api() {
     let fx = make_fixture();
