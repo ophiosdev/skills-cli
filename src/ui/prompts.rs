@@ -347,6 +347,8 @@ impl RawModeGuard {
             n
         });
         if count == 1 {
+            #[cfg(unix)]
+            snapshot_termios_if_unset();
             // Best-effort: on failure, reads fall back to cooked stdin.
             let _ = crossterm::terminal::enable_raw_mode();
         }
@@ -369,6 +371,8 @@ pub fn restore_terminal() {
     if count > 0 {
         let _ = crossterm::terminal::disable_raw_mode();
     }
+    #[cfg(unix)]
+    restore_saved_termios();
     if stdout_is_tty() {
         let _ = write!(std::io::stdout(), "{}", crate::ui::color::SHOW_CURSOR);
         let _ = std::io::stdout().flush();
@@ -380,6 +384,38 @@ pub fn restore_terminal() {
 /// raw mode either. `OnceLock::get` is a plain atomic load.
 #[cfg(unix)]
 static SAVED_TERMIOS: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "reading the cooked termios snapshot via libc tcgetattr"
+)]
+fn snapshot_termios_if_unset() {
+    if SAVED_TERMIOS.get().is_none() {
+        unsafe {
+            let mut saved: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut saved) == 0 {
+                let _ = SAVED_TERMIOS.set(saved);
+            }
+        }
+    }
+}
+
+/// Re-apply the saved cooked termios after crossterm's restore. Crossterm's
+/// disable is best-effort and its saved mode is not restored on macOS, which
+/// strands the terminal in raw mode after prompt exit; the libc snapshot
+/// taken before raw mode was enabled restores ICANON/ECHO deterministically.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "restoring the saved termios via libc tcsetattr")]
+fn restore_saved_termios() {
+    if let Some(saved) = SAVED_TERMIOS.get() {
+        let mut restored = *saved;
+        restored.c_lflag |= libc::ICANON | libc::ECHO;
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &restored);
+        }
+    }
+}
 
 #[cfg(unix)]
 #[expect(
@@ -408,11 +444,8 @@ extern "C" fn restore_cursor_and_exit(sig: i32) -> ! {
 unsafe fn install_sigint_restore_inner() {
     // SAFETY: handler is a plain extern fn with async-signal-safe body;
     // signal() registration itself has no preconditions.
+    snapshot_termios_if_unset();
     unsafe {
-        let mut saved: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut saved) == 0 {
-            let _ = SAVED_TERMIOS.set(saved);
-        }
         libc::signal(libc::SIGINT, restore_cursor_and_exit as *const () as usize);
         libc::signal(libc::SIGTERM, restore_cursor_and_exit as *const () as usize);
     }
@@ -450,6 +483,8 @@ impl Drop for RawModeGuard {
         if count == 0 {
             // Best-effort restore in Drop: must never panic, even unwinding.
             let _ = crossterm::terminal::disable_raw_mode();
+            #[cfg(unix)]
+            restore_saved_termios();
             // Prompts that hid the cursor (confirm) rely on this restore;
             // showing an already-visible cursor is a harmless no-op escape.
             if stdout_is_tty() {

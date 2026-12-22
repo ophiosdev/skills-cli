@@ -69,13 +69,20 @@ fn run_prepare(bin: &str, args: &[&str], cwd: &Path, home: &Path) {
     unsafe_code,
     reason = "pty harness uses raw libc terminal/session calls"
 )]
-fn cooked(fd: RawFd) -> bool {
+fn c_lflag(fd: RawFd) -> Option<libc::tcflag_t> {
     unsafe {
         let mut t: libc::termios = std::mem::zeroed();
         if libc::tcgetattr(fd, &mut t) != 0 {
-            return false;
+            return None;
         }
-        t.c_lflag & libc::ICANON != 0 && t.c_lflag & libc::ECHO != 0
+        Some(t.c_lflag)
+    }
+}
+
+fn cooked(fd: RawFd) -> bool {
+    match c_lflag(fd) {
+        Some(flags) => flags & libc::ICANON != 0 && flags & libc::ECHO != 0,
+        None => false,
     }
 }
 
@@ -282,6 +289,10 @@ impl PtyChild {
     fn is_cooked(&self) -> bool {
         cooked(self.slave)
     }
+
+    fn c_lflag(&self) -> Option<libc::tcflag_t> {
+        c_lflag(self.slave)
+    }
 }
 
 impl Drop for PtyChild {
@@ -340,7 +351,13 @@ fn pty_add_multiselect_ctrl_c_restores_terminal() {
     let code = child.wait_exit(&mut out, Duration::from_secs(10));
     assert_eq!(code, 0);
     assert!(text(&out).contains(SHOW_CURSOR), "cursor not re-shown");
-    assert!(child.is_cooked(), "terminal not cooked after Ctrl+C");
+    assert!(
+        child.is_cooked(),
+        "terminal not cooked after Ctrl+C: c_lflag={:?} ICANON={:#x} ECHO={:#x}",
+        child.c_lflag(),
+        libc::ICANON,
+        libc::ECHO
+    );
     assert!(
         !project
             .join(format!(
@@ -389,7 +406,13 @@ fn pty_remove_multiselect_ctrl_c_restores_terminal() {
     let code = child.wait_exit(&mut out, Duration::from_secs(10));
     assert_eq!(code, 0);
     assert!(text(&out).contains(SHOW_CURSOR), "cursor not re-shown");
-    assert!(child.is_cooked(), "terminal not cooked after Ctrl+C");
+    assert!(
+        child.is_cooked(),
+        "terminal not cooked after Ctrl+C: c_lflag={:?} ICANON={:#x} ECHO={:#x}",
+        child.c_lflag(),
+        libc::ICANON,
+        libc::ECHO
+    );
     assert!(
         project
             .join(format!(
@@ -468,7 +491,13 @@ fn pty_remove_queued_enter_does_not_autosubmit_confirm_and_toggle_works() {
     let code = child.wait_exit(&mut out, Duration::from_secs(10));
     assert_eq!(code, 0);
     assert!(text(&out).contains(SHOW_CURSOR), "cursor not re-shown");
-    assert!(child.is_cooked(), "terminal not cooked after exit");
+    assert!(
+        child.is_cooked(),
+        "terminal not cooked after exit: c_lflag={:?} ICANON={:#x} ECHO={:#x}",
+        child.c_lflag(),
+        libc::ICANON,
+        libc::ECHO
+    );
     assert!(
         project
             .join(format!(
