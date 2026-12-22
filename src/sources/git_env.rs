@@ -71,23 +71,45 @@ fn resolve_against_cwd(value: &str) -> String {
 }
 
 fn resolve_lexical(base: &str, value: &str) -> String {
-    fn process(segments: &str, stack: &mut Vec<String>) {
-        for seg in segments.split('/') {
-            match seg {
-                "" | "." => {}
-                ".." => {
+    use std::path::{Component, Path, MAIN_SEPARATOR};
+    let mut prefix = String::new();
+    let mut rooted = false;
+    let mut stack: Vec<String> = Vec::new();
+    let mut paths: Vec<&str> = Vec::new();
+    if !is_absolute_path(value) {
+        paths.push(base);
+    }
+    paths.push(value);
+    for path in paths {
+        for part in Path::new(path).components() {
+            match part {
+                Component::Prefix(prefix_part) => {
+                    prefix = prefix_part.as_os_str().to_string_lossy().into_owned();
+                    rooted = false;
+                    stack.clear();
+                }
+                Component::RootDir => {
+                    rooted = true;
+                    stack.clear();
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
                     stack.pop();
                 }
-                other => stack.push(other.to_owned()),
+                Component::Normal(os) => stack.push(os.to_string_lossy().into_owned()),
             }
         }
     }
-    let mut stack: Vec<String> = Vec::new();
-    if !is_absolute_path(value) {
-        process(base, &mut stack);
+    let mut out = prefix;
+    if rooted {
+        out.push(MAIN_SEPARATOR);
     }
-    process(value, &mut stack);
-    format!("/{}", stack.join("/"))
+    out.push_str(&stack.join(&MAIN_SEPARATOR.to_string()));
+    if out.is_empty() {
+        ".".to_string()
+    } else {
+        out
+    }
 }
 
 fn resolve_caller_config_path(value: &str) -> String {
