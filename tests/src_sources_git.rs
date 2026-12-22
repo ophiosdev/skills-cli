@@ -406,7 +406,13 @@ fn fake_gh(
 
 fn prepend_path(env: &EnvGuard, bin_dir: &Path) {
     let orig = std::env::var("PATH").unwrap_or_default();
-    env.set("PATH", &format!("{}:{orig}", bin_dir.display()));
+    let mut paths = vec![bin_dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&orig));
+    let joined = std::env::join_paths(paths)
+        .expect("join PATH")
+        .to_string_lossy()
+        .into_owned();
+    env.set("PATH", &joined);
 }
 
 fn log_of(path: &Path) -> String {
@@ -727,6 +733,7 @@ fn keeps_submodules_network_only_without_the_exact_opt_in() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn excludes_the_file_protocol_from_submodules_after_the_ssh_fallback() {
     let env = EnvGuard::new();
@@ -772,6 +779,7 @@ fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn falls_back_to_gh_repo_clone_for_github_https_auth_failures() {
     let env = EnvGuard::new();
@@ -814,6 +822,7 @@ fn falls_back_to_gh_repo_clone_for_github_https_auth_failures() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn uses_the_enterprise_host_for_gh_authentication_fallback() {
     let env = EnvGuard::new();
@@ -850,6 +859,7 @@ fn uses_the_enterprise_host_for_gh_authentication_fallback() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn falls_back_to_ssh_when_gh_clone_is_unavailable_or_fails() {
     let env = EnvGuard::new();
@@ -893,6 +903,7 @@ fn falls_back_to_ssh_when_gh_clone_is_unavailable_or_fails() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn surfaces_a_targeted_saml_sso_message_when_all_fallbacks_fail() {
     let env = EnvGuard::new();
@@ -922,6 +933,7 @@ fn surfaces_a_targeted_saml_sso_message_when_all_fallbacks_fail() {
     assert_eq!(err.message, SAML_MESSAGE);
 }
 
+#[cfg(unix)]
 #[test]
 fn injects_gitea_token_as_a_scoped_header_without_putting_it_in_the_url() {
     let env = EnvGuard::new();
@@ -966,6 +978,7 @@ fn injects_gitea_token_as_a_scoped_header_without_putting_it_in_the_url() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
     let env = EnvGuard::new();
@@ -1006,6 +1019,7 @@ fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
     assert_eq!(log_of(&gh_log), "");
 }
 
+#[cfg(unix)]
 #[test]
 fn does_not_try_gh_fallback_for_gitlab_clone_urls() {
     let env = EnvGuard::new();
@@ -1042,6 +1056,7 @@ fn does_not_try_gh_fallback_for_gitlab_clone_urls() {
     assert_eq!(log_of(&gh_log), "");
 }
 
+#[cfg(unix)]
 #[test]
 fn does_not_try_gh_fallback_for_github_ssh_clone_urls() {
     let env = EnvGuard::new();
@@ -1144,6 +1159,7 @@ fn rejects_unsafe_refs_before_invoking_git() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn ends_clone_options_with_double_dash_so_url_is_never_parsed_as_option() {
     let env = EnvGuard::new();
@@ -1167,6 +1183,7 @@ fn ends_clone_options_with_double_dash_so_url_is_never_parsed_as_option() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn does_not_enable_high_risk_unsafe_git_options() {
     let env = EnvGuard::new();
@@ -1247,6 +1264,7 @@ fn falls_back_to_a_commit_sha_fetch_when_branch_reports_a_missing_ref() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn overrides_a_translated_user_locale_with_lc_all_c_for_every_git_client() {
     let env = EnvGuard::new();
@@ -1274,6 +1292,7 @@ fn overrides_a_translated_user_locale_with_lc_all_c_for_every_git_client() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn enables_core_longpaths_on_the_commit_sha_fetch_and_checkout() {
     let env = EnvGuard::new();
@@ -1299,6 +1318,7 @@ fn enables_core_longpaths_on_the_commit_sha_fetch_and_checkout() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
     let env = EnvGuard::new();
@@ -1332,6 +1352,7 @@ fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
     assert!(!git_log.contains("ARGV fetch"), "{git_log:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn does_not_attempt_the_sha_fetch_when_the_failure_is_not_a_missing_ref() {
     let env = EnvGuard::new();

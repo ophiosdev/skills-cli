@@ -784,7 +784,7 @@ fn linking_canonical_dir_into_node_modules_and_agent_dirs_to_canonical() {
         ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}linked"
     ));
     assert!(is_symlink(&agent_dir));
-    assert_eq!(link_target(&agent_dir), canonical(dir, "linked"));
+    assert_same_realpath(&link_target(&agent_dir), &canonical(dir, "linked"));
 }
 
 #[test]

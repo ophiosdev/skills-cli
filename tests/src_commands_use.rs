@@ -113,7 +113,7 @@ fn write_fake_agent(bin: &Path, name: &str, exit_code: i32) {
 
 fn fake_agent_env(bin: &Path, log: &Path) -> HashMap<String, String> {
     env_of(&[
-        ("PATH", &format!("{}:{}", bin.display(), old_path())),
+        ("PATH", &path_prepended(&bin, &old_path())),
         ("FAKE_AGENT_LOG", &log.to_string_lossy()),
     ])
 }
@@ -486,6 +486,7 @@ fn materializes_single_skill_md_without_supporting_files() {
 
 // ---------- launchAgentInteractively (fake executable on PATH) ----------
 
+#[cfg(unix)]
 #[test]
 fn starts_claude_code_interactively_with_prompt_argument() {
     let root = tempfile::tempdir().unwrap();
@@ -493,7 +494,7 @@ fn starts_claude_code_interactively_with_prompt_argument() {
     let log = root.path().join("agent.log");
     write_fake_agent(&bin, "claude", 0);
     let _env = EnvOverride::new(&[
-        ("PATH", format!("{}:{}", bin.display(), old_path())),
+        ("PATH", path_prepended(&bin, &old_path())),
         ("FAKE_AGENT_LOG", log.to_string_lossy().into_owned()),
     ]);
     let code = launch_agent_interactively(AgentType::ClaudeCode, "prompt body").expect("launch");
@@ -501,6 +502,7 @@ fn starts_claude_code_interactively_with_prompt_argument() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "prompt body");
 }
 
+#[cfg(unix)]
 #[test]
 fn starts_codex_interactively_with_prompt_argument() {
     let root = tempfile::tempdir().unwrap();
@@ -508,7 +510,7 @@ fn starts_codex_interactively_with_prompt_argument() {
     let log = root.path().join("agent.log");
     write_fake_agent(&bin, "codex", 0);
     let _env = EnvOverride::new(&[
-        ("PATH", format!("{}:{}", bin.display(), old_path())),
+        ("PATH", path_prepended(&bin, &old_path())),
         ("FAKE_AGENT_LOG", log.to_string_lossy().into_owned()),
     ]);
     let code = launch_agent_interactively(AgentType::Codex, "prompt body").expect("launch");
@@ -516,6 +518,7 @@ fn starts_codex_interactively_with_prompt_argument() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "prompt body");
 }
 
+#[cfg(unix)]
 #[test]
 fn returns_nonzero_agent_exit_codes() {
     let root = tempfile::tempdir().unwrap();
@@ -523,7 +526,7 @@ fn returns_nonzero_agent_exit_codes() {
     let log = root.path().join("agent.log");
     write_fake_agent(&bin, "codex", 37);
     let _env = EnvOverride::new(&[
-        ("PATH", format!("{}:{}", bin.display(), old_path())),
+        ("PATH", path_prepended(&bin, &old_path())),
         ("FAKE_AGENT_LOG", log.to_string_lossy().into_owned()),
     ]);
     let code = launch_agent_interactively(AgentType::Codex, "prompt body").expect("launch");
@@ -558,7 +561,7 @@ fn rejects_valid_but_unsupported_agents_without_spawning() {
     let log = root.path().join("agent.log");
     write_fake_agent(&bin, "cursor", 0);
     let _env = EnvOverride::new(&[
-        ("PATH", format!("{}:{}", bin.display(), old_path())),
+        ("PATH", path_prepended(&bin, &old_path())),
         ("FAKE_AGENT_LOG", log.to_string_lossy().into_owned()),
     ]);
     let err = launch_agent_interactively(AgentType::Cursor, "prompt body")
@@ -1053,6 +1056,7 @@ fn cli_uses_local_dotted_git_repository_without_dot_slash() {
 
 // ---------- CLI behavior: agent spawn through fake executable ----------
 
+#[cfg(unix)]
 #[test]
 fn cli_passes_exact_prompt_to_fake_claude_executable_on_path() {
     let test_dir = tempfile::tempdir().unwrap();

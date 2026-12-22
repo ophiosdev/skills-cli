@@ -129,11 +129,7 @@ impl FakeNtn {
             .collect()
     }
     fn path_with_old(&self) -> String {
-        format!(
-            "{}:{}",
-            self.bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        )
+        path_prepended(&self.bin, &std::env::var("PATH").unwrap_or_default())
     }
     fn env(&self) -> EnvOverride {
         EnvOverride::new(&[
@@ -313,6 +309,7 @@ fn builds_and_recognizes_lock_urls() {
 
 // ---------- fetchNotionPacks ----------
 
+#[cfg(unix)]
 #[test]
 fn paginated_pack_listing_uses_only_list_calls_and_never_fetches_details() {
     let page1 = list_response(
@@ -384,6 +381,7 @@ fn paginated_pack_listing_uses_only_list_calls_and_never_fetches_details() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn accepts_omitted_pack_descriptions_from_alpha_api() {
     let body_json = list_response(
@@ -401,6 +399,7 @@ fn accepts_omitted_pack_descriptions_from_alpha_api() {
     assert_eq!(packs[0].version_id, A64);
 }
 
+#[cfg(unix)]
 #[test]
 fn skips_untitled_packs_without_dropping_valid_packs() {
     let body_json = list_response(
@@ -427,6 +426,7 @@ fn skips_untitled_packs_without_dropping_valid_packs() {
     assert_eq!(packs[0].description, "Analyzes a metrics table.");
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_repeated_pagination_cursors_after_second_call() {
     let body_json = list_response(json!([]), true, Some("same123"));
@@ -452,6 +452,7 @@ fn rejects_repeated_pagination_cursors_after_second_call() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn reports_invalid_json_returned_by_ntn_for_packs_list() {
     let fake = fake_ntn("printf 'not json\\n'\n".into());
@@ -465,6 +466,7 @@ fn reports_invalid_json_returned_by_ntn_for_packs_list() {
 
 // ---------- fetchNotionPackDirectory ----------
 
+#[cfg(unix)]
 #[test]
 fn rejects_invalid_directory_urls() {
     for url in [
@@ -488,6 +490,7 @@ fn rejects_invalid_directory_urls() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn allows_loopback_http_directory_urls() {
     let dir_json = directory_json("pack", A64, "http://127.0.0.1:1/x.tgz");
@@ -504,6 +507,7 @@ fn allows_loopback_http_directory_urls() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn percent_encodes_opaque_pack_id_for_lazy_directory_lookup() {
     let dir_json = directory_json(">tO?", A64, "https://downloads.example/company-wide.tgz");
@@ -538,6 +542,7 @@ fn percent_encodes_opaque_pack_id_for_lazy_directory_lookup() {
 
 // ---------- prepareNotionPackSource ----------
 
+#[cfg(unix)]
 #[test]
 fn stages_selected_packs_as_one_grouped_local_install_source() {
     let archive = make_tgz(&[(
@@ -668,6 +673,7 @@ fn skill_source_fixture(me_body_case: &str) -> (FakeNtn, String, Arc<Mutex<Vec<S
     (fake_ntn(route_script(&cases)), base, requests)
 }
 
+#[cfg(unix)]
 #[test]
 fn downloads_skill_directory_for_page_id_as_local_install_source() {
     let (fake, _base, archive_requests) =
@@ -719,6 +725,7 @@ fn downloads_skill_directory_for_page_id_as_local_install_source() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn reports_invalid_json_returned_by_ntn_for_a_skill() {
     let fake = fake_ntn("printf 'not json\\n'\n".into());
@@ -730,6 +737,7 @@ fn reports_invalid_json_returned_by_ntn_for_a_skill() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn still_installs_skill_when_workspace_lookup_fails() {
     let (fake, _base, _requests) = skill_source_fixture(
@@ -749,6 +757,7 @@ fn still_installs_skill_when_workspace_lookup_fails() {
 
 // ---------- fetchNotionWorkspaceName ----------
 
+#[cfg(unix)]
 #[test]
 fn reads_workspace_name_from_authenticated_ntn_session() {
     let fake = fake_ntn(route_script(&json_case(
@@ -768,6 +777,7 @@ fn reads_workspace_name_from_authenticated_ntn_session() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn returns_none_rather_than_throwing_on_bad_workspace_responses() {
     // invalid JSON
@@ -814,6 +824,7 @@ fn returns_none_rather_than_throwing_on_bad_workspace_responses() {
 
 // ---------- downloadNotionUrl (lock URLs) ----------
 
+#[cfg(unix)]
 #[test]
 fn downloads_locked_pack_through_fresh_ntn_directory_url() {
     let archive = make_tgz(&[("SKILL.md", "team pack skill body\n")]);
@@ -852,6 +863,7 @@ fn downloads_locked_pack_through_fresh_ntn_directory_url() {
     std::fs::remove_dir_all(root.parent().unwrap_or(&root)).ok();
 }
 
+#[cfg(unix)]
 #[test]
 fn fails_when_locked_pack_is_no_longer_in_workspace() {
     let fake = fake_ntn(route_script(&json_case(
@@ -863,6 +875,7 @@ fn fails_when_locked_pack_is_no_longer_in_workspace() {
     assert_eq!(err.message, "No matching Notion packs found for: pack-gone");
 }
 
+#[cfg(unix)]
 #[test]
 fn downloads_locked_skill_page_through_fresh_ntn_directory_url() {
     let archive = make_tgz(&[("SKILL.md", "page skill body\n")]);
@@ -904,6 +917,7 @@ fn leaves_other_urls_to_plain_download_without_calling_ntn() {
 
 // ---------- CLI via run_cli PATH override ----------
 
+#[cfg(unix)]
 #[test]
 fn cli_lists_packs_from_fake_ntn_on_path() {
     let cases = format!(
