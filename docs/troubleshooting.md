@@ -26,6 +26,14 @@ Well-known `index.json` responses are capped at 1 MiB by default. To raise the l
 skills config set wellKnown.maxIndexSize 8MiB
 ```
 
+### Git submodules are skipped
+
+Git submodules on other hosts are skipped by default. To trust cross-host submodules for all Git sources, set this global-only option:
+
+```bash
+skills config set -g git.submodules all
+```
+
 ## Environment Variables
 
 | Variable                  | Description                                                                |

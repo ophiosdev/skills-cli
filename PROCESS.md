@@ -72,7 +72,8 @@ test-mapping table live in a local-only porting ledger (not in git).
   (no module, config key, or `--no-telemetry` flags; `DISABLE_TELEMETRY`
   / `DO_NOT_TRACK` remain as security-audit opt-outs only); output
   strings say `skills …`, never `npx skills`; `--metadata` help drops
-  the telemetry-event wording; sync lock-only case adds the
+  the telemetry-event wording; cross-host Git submodules skip by default
+  (`git.submodules: all` is explicit global opt-in); sync lock-only case adds the
   `skills install` hint line and `No skills found in node_modules`
   spinner wording; `file://` global lock tracking deviates by design
   (ported tests require it; update fetches via clone + locked subpath).

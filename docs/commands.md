@@ -615,7 +615,7 @@ View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG
 
 Precedence is: `CLI flags > Env vars > Local config > Global config > Defaults`.
 
-Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `audit`) are ignored with a warning if placed in local config.
+Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `audit`, `git.submodules`) are ignored with a warning if placed in local config.
 
 ```bash
 # Show effective merged config with source origin (local / global / env / default)
@@ -634,6 +634,7 @@ skills config set exclude 'legacy-*' experimental
 skills config set -g audit.exclude acme-org/internal-skills
 skills config set agents.default claude-code codex
 skills config set wellKnown.maxIndexSize 8MiB
+skills config set -g git.submodules all
 skills config unset mode
 
 # Create a starter file, open in $VISUAL/$EDITOR, print paths, or validate strictly
