@@ -17,7 +17,7 @@ use crate::commands::add::targets::{
 use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
 use crate::commands::args::{
     bool_spec, parse_cli_args, spec, value_bool, value_last, value_list, value_opt_bool,
-    ParseCliArgsOptions,
+    OptionSpec, ParseCliArgsOptions,
 };
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::skills::discovery::{
@@ -1441,8 +1441,8 @@ pub fn prompt_for_find_skills(options: Option<&AddOptions>, target_agents: Optio
     };
     let _ = run();
 }
-pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
-    let specs = vec![
+pub(crate) fn add_specs() -> Vec<OptionSpec> {
+    vec![
         bool_spec("global", Some("g")),
         bool_spec("project", Some("p")),
         bool_spec("yes", Some("y")),
@@ -1474,7 +1474,11 @@ pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
         bool_spec("audit", None),
         bool_spec("gitignore", None),
         bool_spec("no-gitignore", None),
-    ];
+    ]
+}
+
+pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
+    let specs = add_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let values = &parsed.values;
     let mut errors = parsed.errors;

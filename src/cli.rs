@@ -1,8 +1,9 @@
 //! CLI entry: routing, banner, help (mirrors `src/cli`).
 use crate::agents::detect::is_running_in_agent;
 use crate::commands::add::add::{parse_add_options, run_add};
-use crate::commands::args::{bool_spec, verify_cli_args, ParseCliArgsOptions};
-use crate::commands::config::run_config;
+use crate::commands::args::{verify_cli_args, ParseCliArgsOptions};
+use crate::commands::completions::run_completions;
+use crate::commands::config::{config_specs, run_config};
 use crate::commands::find::{parse_find_options, run_find};
 use crate::commands::init::{parse_init_options, run_init};
 use crate::commands::install::{parse_install_options, run_install_from_lock};
@@ -475,15 +476,13 @@ pub fn run(args: &[String]) -> i32 {
         return finish(run_list(rest));
     }
 
+    if command == "completions" {
+        return finish(run_completions(rest));
+    }
+
     if command == "config" {
         // Mirror CONFIG_OPTIONS validation; run_config re-parses.
-        let specs = vec![
-            bool_spec("local", Some("l")),
-            bool_spec("global", Some("g")),
-            bool_spec("json", None),
-            bool_spec("force", None),
-            bool_spec("help", Some("h")),
-        ];
+        let specs = config_specs();
         if let Err(error) = verify_cli_args(rest, &specs, &ParseCliArgsOptions::default()) {
             return report(&error);
         }

@@ -534,6 +534,81 @@ left untouched, and the command exits with code 1. A missing or empty lock is al
 an error. This is the default in CI; pass `--no-frozen-lockfile` to refresh the lock
 from CI instead.
 
+## `skills completions`
+
+Print a shell completion script for `skills` to stdout. Supported shells:
+`bash`, `elvish`, `fish`, `nushell`, `powershell`, `zsh`.
+
+Install once per shell. Regenerate after upgrading `skills`, or use the
+source-on-startup snippets, which always match the installed binary.
+Completions cover commands and flags statically; values such as skill and
+agent names are not completed dynamically.
+
+### Bash
+
+Requires `bash-completion`:
+
+```bash
+skills completions bash > ~/.local/share/bash-completion/completions/skills
+```
+
+Or source on startup in `~/.bashrc`:
+
+```bash
+source <(skills completions bash)
+```
+
+### Zsh
+
+```bash
+mkdir -p ~/.zsh/completions
+skills completions zsh > ~/.zsh/completions/_skills
+```
+
+Add the directory to `fpath` before `compinit` in `~/.zshrc`:
+
+```zsh
+fpath=(~/.zsh/completions $fpath)
+autoload -Uz compinit && compinit
+```
+
+### Fish
+
+Fish loads the file automatically:
+
+```fish
+skills completions fish > ~/.config/fish/completions/skills.fish
+```
+
+### PowerShell
+
+Add to `$PROFILE`:
+
+```powershell
+skills completions powershell | Out-String | Invoke-Expression
+```
+
+### Elvish
+
+Add to `~/.config/elvish/rc.elv`:
+
+```elvish
+eval (skills completions elvish | slurp)
+```
+
+### Nushell
+
+```nu
+skills completions nushell | save -f ~/.config/nushell/skills-completions.nu
+```
+
+Source it from `config.nu` (on Windows, next to `config.nu` in the Nushell
+config directory instead):
+
+```nu
+source ~/.config/nushell/skills-completions.nu
+```
+
 ## `skills config`
 
 View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG_HOME/skills/config.yaml`, fallback `~/.config/skills/config.yaml`) YAML configuration.

@@ -1,5 +1,7 @@
 use crate::agents::detect::is_running_in_agent;
-use crate::commands::args::{bool_spec, parse_cli_args, spec, value_last, ParseCliArgsOptions};
+use crate::commands::args::{
+    bool_spec, parse_cli_args, spec, value_last, OptionSpec, ParseCliArgsOptions,
+};
 use crate::diagnostics::format_error;
 use crate::diagnostics::Diagnostic as Diag;
 use crate::diagnostics::Result;
@@ -20,11 +22,15 @@ pub struct ParseFindOptionsResult {
     pub options: FindOptions,
     pub errors: Vec<Diag>,
 }
-pub fn parse_find_options(args: &[String]) -> Result<ParseFindOptionsResult> {
-    let specs = vec![
+pub(crate) fn find_specs() -> Vec<OptionSpec> {
+    vec![
         spec("owner", "string", None, Some("a GitHub owner"), false),
         bool_spec("no-config", None),
-    ];
+    ]
+}
+
+pub fn parse_find_options(args: &[String]) -> Result<ParseFindOptionsResult> {
+    let specs = find_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let mut errors = parsed.errors;
     let mut owner: Option<String> = None;

@@ -1,5 +1,6 @@
 pub mod add;
 pub mod args;
+pub mod completions;
 pub mod config;
 pub mod find;
 pub mod init;

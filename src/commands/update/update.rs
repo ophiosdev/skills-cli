@@ -18,7 +18,7 @@ use crate::commands::add::targets::{
     InstallTarget,
 };
 use crate::commands::args::{
-    bool_spec, spec, value_bool, value_string, verify_cli_args, ParseCliArgsOptions,
+    bool_spec, spec, value_bool, value_string, verify_cli_args, OptionSpec, ParseCliArgsOptions,
 };
 use crate::commands::remove::{remove_command, RemoveOptions};
 use crate::commands::update::prune::prune_skip_reason_full;
@@ -128,8 +128,8 @@ pub struct WellKnownCheckResult {
     pub error: Option<String>,
 }
 
-pub fn parse_update_options(args: &[String]) -> Result<UpdateCheckOptions> {
-    let specs = vec![
+pub(crate) fn update_specs() -> Vec<OptionSpec> {
+    vec![
         bool_spec("global", Some("g")),
         bool_spec("project", Some("p")),
         bool_spec("yes", Some("y")),
@@ -139,7 +139,11 @@ pub fn parse_update_options(args: &[String]) -> Result<UpdateCheckOptions> {
         bool_spec("audit", None),
         bool_spec("no-config", None),
         spec("source", "string", None, Some("a skill source"), true),
-    ];
+    ]
+}
+
+pub fn parse_update_options(args: &[String]) -> Result<UpdateCheckOptions> {
+    let specs = update_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     Ok(UpdateCheckOptions {
