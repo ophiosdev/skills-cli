@@ -226,6 +226,14 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
         Err(e) => Err(e),
         Ok(md) => {
             if md.file_type().is_symlink() || !md.is_dir() {
+                // Windows DeleteFile fails on directory symlinks; remove_dir
+                // unlinks the link itself there.
+                #[cfg(windows)]
+                if md.file_type().is_symlink()
+                    && std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+                {
+                    return std::fs::remove_dir(path);
+                }
                 std::fs::remove_file(path)
             } else {
                 std::fs::remove_dir_all(path)

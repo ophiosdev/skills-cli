@@ -14,14 +14,11 @@ pub fn parse_init_options(args: &[String]) -> Result<InitOptions> {
     })
 }
 
-/// Upstream `path.basename` for POSIX paths (trailing slashes ignored).
+/// Upstream `path.basename` (platform-native separators).
 fn basename(cwd: &Path) -> String {
-    let s = cwd.to_string_lossy();
-    let trimmed = s.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    trimmed.rsplit('/').next().unwrap_or(trimmed).to_string()
+    cwd.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// `stringifyYaml(name).trimEnd()` for a plain string scalar.
