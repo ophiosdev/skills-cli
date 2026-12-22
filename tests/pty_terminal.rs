@@ -136,7 +136,7 @@ impl PtyChild {
             libc::ioctl(slave, libc::TIOCSWINSZ, &winsz as *const libc::winsize);
 
             let mut pipe_fds = [0; 2];
-            assert_eq!(libc::pipe(&mut pipe_fds), 0, "pipe failed");
+            assert_eq!(libc::pipe(pipe_fds.as_mut_ptr()), 0, "pipe failed");
             let (pipe_read, pipe_write) = (pipe_fds[0], pipe_fds[1]);
             let pipe_flags = libc::fcntl(pipe_read, libc::F_GETFL, 0);
             assert!(pipe_flags >= 0, "fcntl F_GETFL failed");
