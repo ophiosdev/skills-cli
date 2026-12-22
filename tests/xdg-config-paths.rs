@@ -58,9 +58,12 @@ fn assert_global(agent: AgentType, expected: PathBuf) {
 }
 
 fn assert_not_platform_specific(path: &str) {
-    for part in ["Library", "Preferences", "AppData"] {
+    for part in ["Library", "Preferences"] {
         assert!(!path.contains(part));
     }
+    // Temp homes sit under AppData\Local\Temp on Windows; only the
+    // platform Roaming component signals an AppData-based path.
+    assert!(!path.contains(&format!("AppData{MAIN_SEPARATOR}Roaming")));
 }
 
 #[test]

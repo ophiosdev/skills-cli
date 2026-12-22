@@ -2379,8 +2379,11 @@ fn project_update_still_discovers_new_skills_with_pinned_commit_when_discover_fl
 // ---------------------------------------------------------------------------
 // CLI: skillPath casing self-healing (clone-path equivalents of the upstream
 // GitHub Trees cases; tree-internal assertions have no seam — see header)
+// Case-only renames and coexisting case variants require a case-sensitive
+// filesystem, so these run on Linux only.
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
 #[test]
 fn global_update_heals_skill_path_casing_on_update() {
     let fx = Fx::new();
@@ -2411,6 +2414,7 @@ fn global_update_heals_skill_path_casing_on_update() {
     assert!(fx.global_installed_any("logs-support").contains("v2"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn global_check_does_not_heal_casing_but_update_does() {
     let fx = Fx::new();
@@ -2443,6 +2447,7 @@ fn global_check_does_not_heal_casing_but_update_does() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn global_update_skips_ambiguous_case_variant_paths() {
     // upstream: falls back to clone when multiple case-variant paths exist in the

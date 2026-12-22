@@ -6,6 +6,13 @@ use std::path::{Path, MAIN_SEPARATOR};
 // directories on disk (claude-code / continue detection markers), so the
 // detected set is exactly the directories set up per test.
 
+fn symlink(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
 fn setup_canonical(
     project: &Path,
     skill: &str,
@@ -24,15 +31,13 @@ fn setup_canonical(
     std::fs::create_dir_all(&canonical).unwrap();
     std::fs::create_dir_all(project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
     write_file(&canonical.join("SKILL.md"), "# Test");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&canonical, &claude).unwrap();
+    symlink(&canonical, &claude);
     let continue_path = if with_continue {
         let p = project
             .join(format!(".continue{MAIN_SEPARATOR}skills"))
             .join(skill);
         std::fs::create_dir_all(project.join(format!(".continue{MAIN_SEPARATOR}skills"))).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&canonical, &p).unwrap();
+        symlink(&canonical, &p);
         Some(p)
     } else {
         None

@@ -209,8 +209,8 @@ fn run_raw(f: &Fixture, args: &[&str]) -> (String, String, i32) {
     let mut cmd = Command::new(cli_bin());
     cmd.args(args)
         .env_clear()
+        .envs(create_cli_test_environment(None))
         .envs(f.env())
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .current_dir(&f.project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
