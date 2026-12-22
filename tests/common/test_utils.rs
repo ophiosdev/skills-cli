@@ -15,7 +15,7 @@ pub struct CliResult {
 const LOGO_CHARS: &[&str] = &["\u{2588}", "\u{2554}", "\u{255a}"];
 
 pub fn strip_ansi(s: &str) -> String {
-    crate::skills::sanitize::strip_terminal_escapes(s)
+    skills::skills::sanitize::strip_terminal_escapes(s)
 }
 
 pub fn strip_logo(s: &str) -> String {
@@ -139,6 +139,11 @@ pub fn create_test_home_environment(home: &Path) -> HashMap<String, String> {
     insert(&mut m, "GROK_HOME", j(&[".grok"]));
     insert(&mut m, "SARVAM_HOME", j(&[".sarvam"]));
     insert(&mut m, "FLATPAK_XDG_CONFIG_HOME", j(&[".var", "app"]));
+    // Mirror tests/common: system gitconfig on Windows sets
+    // core.autocrlf=true, rewriting cloned fixture files to CRLF.
+    insert(&mut m, "GIT_CONFIG_COUNT", "1".to_string());
+    insert(&mut m, "GIT_CONFIG_KEY_0", "core.autocrlf".to_string());
+    insert(&mut m, "GIT_CONFIG_VALUE_0", "false".to_string());
     insert(&mut m, "DISABLE_TELEMETRY", "1".to_string());
     m
 }
@@ -282,8 +287,8 @@ fn run_cli_inner(
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
     CliResult {
-        stdout: crate::skills::sanitize::strip_terminal_escapes(&stdout),
-        stderr: crate::skills::sanitize::strip_terminal_escapes(&stderr),
+        stdout: skills::skills::sanitize::strip_terminal_escapes(&stdout),
+        stderr: skills::skills::sanitize::strip_terminal_escapes(&stderr),
         exit_code: status.and_then(|s| s.code()).unwrap_or(1),
     }
 }
