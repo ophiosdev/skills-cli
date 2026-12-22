@@ -191,8 +191,8 @@ fn antigravity_cli_shares_global_path_with_antigravity() {
         .unwrap()
         .global_skills_dir
         .unwrap();
-    assert_eq!(cli, expected);
-    assert_eq!(app, expected);
+    assert_eq!(Path::new(&cli), Path::new(&expected));
+    assert_eq!(Path::new(&app), Path::new(&expected));
 }
 
 #[test]
