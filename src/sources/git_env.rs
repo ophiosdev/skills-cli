@@ -104,7 +104,7 @@ fn resolve_lexical(base: &str, value: &str) -> String {
     if rooted {
         out.push(MAIN_SEPARATOR);
     }
-    out.push_str(&stack.join(&MAIN_SEPARATOR.to_string()));
+    out.push_str(&stack.join(std::path::MAIN_SEPARATOR_STR));
     if out.is_empty() {
         ".".to_string()
     } else {
