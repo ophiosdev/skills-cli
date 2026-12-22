@@ -154,7 +154,12 @@ fn gh_log(log: &Path) -> String {
 
 fn path_with(bin_dir: &Path) -> String {
     let orig = std::env::var("PATH").unwrap_or_default();
-    format!("{}:{}", bin_dir.display(), orig)
+    let mut paths = vec![bin_dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&orig));
+    std::env::join_paths(paths)
+        .expect("join PATH")
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn no_gh_path(dir: &Path) -> String {
@@ -281,6 +286,8 @@ fn retries_with_github_token_when_anonymous_request_is_rate_limited() {
 }
 
 // upstream: "falls back to `gh api` when rate-limited and no token is set"
+// Fake `gh` is a Unix shell script; Windows spawns only find `gh.exe`.
+#[cfg(unix)]
 #[test]
 fn falls_back_to_gh_api_when_rate_limited_and_no_token_is_set() {
     let (_lock, env) =
@@ -343,6 +350,8 @@ fn reports_a_private_repo_that_only_an_authenticated_request_can_see() {
 }
 
 // upstream: "returns null when the repo is not visible with any credentials"
+// Fake `gh` is a Unix shell script; Windows spawns only find `gh.exe`.
+#[cfg(unix)]
 #[test]
 fn returns_none_when_the_repo_is_not_visible_with_any_credentials() {
     let (_lock, env) =
