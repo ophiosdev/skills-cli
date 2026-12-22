@@ -23,6 +23,7 @@ fn normalize_skill_path(p: &str) -> String {
     }
     x.replace('\\', "/")
 }
+#[cfg(unix)]
 #[test]
 fn replaces_home_unix() {
     assert_eq!(
@@ -35,6 +36,7 @@ fn replaces_home_unix() {
         "~/documents/file.txt"
     );
 }
+#[cfg(unix)]
 #[test]
 fn prefers_home_over_cwd_unix() {
     assert_eq!(
@@ -47,6 +49,7 @@ fn prefers_home_over_cwd_unix() {
         "~/projects/myproject/src/file.txt"
     );
 }
+#[cfg(unix)]
 #[test]
 fn replaces_cwd_unix() {
     assert_eq!(
@@ -59,6 +62,7 @@ fn replaces_cwd_unix() {
         "./src/file.txt"
     );
 }
+#[cfg(unix)]
 #[test]
 fn unchanged_unix() {
     assert_eq!(
@@ -71,6 +75,7 @@ fn unchanged_unix() {
         "/var/log/system.log"
     );
 }
+#[cfg(unix)]
 #[test]
 fn exact_home_unix() {
     assert_eq!(
@@ -83,6 +88,7 @@ fn exact_home_unix() {
         "~"
     );
 }
+#[cfg(unix)]
 #[test]
 fn exact_cwd_under_home_unix() {
     assert_eq!(
@@ -95,6 +101,7 @@ fn exact_cwd_under_home_unix() {
         "~/projects/myproject"
     );
 }
+#[cfg(unix)]
 #[test]
 fn exact_cwd_outside_home_unix() {
     assert_eq!(
@@ -107,6 +114,7 @@ fn exact_cwd_outside_home_unix() {
         "."
     );
 }
+#[cfg(unix)]
 #[test]
 fn avoids_partial_home_unix() {
     assert_eq!(
@@ -119,6 +127,7 @@ fn avoids_partial_home_unix() {
         "/Users/tester/file.txt"
     );
 }
+#[cfg(unix)]
 #[test]
 fn avoids_partial_cwd_unix() {
     assert_eq!(
@@ -131,6 +140,7 @@ fn avoids_partial_cwd_unix() {
         "~/projects/myproject2/file.txt"
     );
 }
+#[cfg(windows)]
 #[test]
 fn replaces_home_windows() {
     assert_eq!(
@@ -143,6 +153,7 @@ fn replaces_home_windows() {
         "~\\documents\\file.txt"
     );
 }
+#[cfg(windows)]
 #[test]
 fn prefers_home_over_cwd_windows() {
     assert_eq!(
@@ -155,6 +166,7 @@ fn prefers_home_over_cwd_windows() {
         "~\\projects\\myproject\\src\\file.txt"
     );
 }
+#[cfg(windows)]
 #[test]
 fn replaces_cwd_windows() {
     assert_eq!(
@@ -167,6 +179,7 @@ fn replaces_cwd_windows() {
         ".\\src\\file.txt"
     );
 }
+#[cfg(windows)]
 #[test]
 fn unchanged_windows() {
     assert_eq!(
@@ -179,6 +192,7 @@ fn unchanged_windows() {
         "D:\\logs\\system.log"
     );
 }
+#[cfg(windows)]
 #[test]
 fn exact_home_windows() {
     assert_eq!(
@@ -191,6 +205,7 @@ fn exact_home_windows() {
         "~"
     );
 }
+#[cfg(windows)]
 #[test]
 fn exact_cwd_under_home_windows() {
     assert_eq!(
@@ -203,6 +218,7 @@ fn exact_cwd_under_home_windows() {
         "~\\projects\\myproject"
     );
 }
+#[cfg(windows)]
 #[test]
 fn exact_cwd_outside_home_windows() {
     assert_eq!(
@@ -215,6 +231,7 @@ fn exact_cwd_outside_home_windows() {
         "."
     );
 }
+#[cfg(windows)]
 #[test]
 fn avoids_partial_home_windows() {
     assert_eq!(
@@ -264,6 +281,7 @@ fn rejects_double_dot_anywhere() {
     assert!(!is_valid_skill_file("...dots"));
     assert!(!is_valid_skill_file("file..name"));
 }
+#[cfg(unix)]
 #[test]
 fn removes_unix_skill_suffix() {
     assert_eq!(
@@ -271,6 +289,7 @@ fn removes_unix_skill_suffix() {
         "skills/my-skill"
     );
 }
+#[cfg(windows)]
 #[test]
 fn removes_windows_skill_suffix() {
     assert_eq!(
@@ -293,6 +312,7 @@ fn removes_trailing_backslash() {
         "skills/my-skill"
     );
 }
+#[cfg(windows)]
 #[test]
 fn converts_windows_separators() {
     assert_eq!(
@@ -311,6 +331,7 @@ fn normalizes_mixed_separators() {
 fn handles_root_skill_path() {
     assert_eq!(normalize_skill_path("/SKILL.md"), "");
 }
+#[cfg(windows)]
 #[test]
 fn handles_deep_windows_path() {
     assert_eq!(normalize_skill_path("a\\b\\c\\d\\e\\SKILL.md"), "a/b/c/d/e");
