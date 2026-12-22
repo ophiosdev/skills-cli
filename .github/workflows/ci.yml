@@ -17,8 +17,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      pull-requests: read
+    outputs:
+      src_tests: ${{ steps.filter.outputs.src_tests }}
+    steps:
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            src_tests:
+              - 'src/**'
+              - 'tests/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+
   lint:
     name: Format & Clippy
+    needs: changes
+    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.outputs.src_tests == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -44,6 +66,8 @@ jobs:
 
   test:
     name: Build & Test (${{ matrix.target }})
+    needs: changes
+    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.outputs.src_tests == 'true') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -85,3 +109,20 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --target ${{ matrix.target }} --no-fail-fast
+
+  # Always runs, even when lint/test are path-skipped. Make THIS job the
+  # required status check in branch protection (see `CI result`): skipped
+  # jobs pass, any failed/cancelled job fails the PR.
+  ci:
+    name: CI result
+    if: always()
+    needs: [changes, lint, audit, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any required job failed
+        run: |
+          results="${{ needs.changes.result }} ${{ needs.lint.result }} ${{ needs.audit.result }} ${{ needs.test.result }}"
+          echo "Job results:$results"
+          if [[ "$results" == *"failure"* || "$results" == *"cancelled"* ]]; then
+            exit 1
+          fi
