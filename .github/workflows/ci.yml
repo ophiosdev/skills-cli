@@ -52,22 +52,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            native: true
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            native: false
           - os: macos-latest
             target: aarch64-apple-darwin
-            native: true
           - os: macos-latest
             target: x86_64-apple-darwin
-            native: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            native: true
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
-            native: true
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -90,10 +84,5 @@ jobs:
       - name: Build binary
         run: cargo build --locked --target ${{ matrix.target }}
 
-      - name: Run tests (native targets)
-        if: matrix.native
-        run: cargo test --locked --target ${{ matrix.target }}
-
-      - name: Compile tests (cross targets)
-        if: matrix.native == false
-        run: cargo test --locked --no-run --target ${{ matrix.target }}
+      - name: Run tests
+        run: cargo test --locked --target ${{ matrix.target }} --no-fail-fast
