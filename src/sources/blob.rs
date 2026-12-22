@@ -181,23 +181,6 @@ fn is_rate_limited_this_session() -> bool {
     RATE_LIMITED_THIS_SESSION.load(Ordering::Relaxed)
 }
 
-fn is_github_full_name(slug: &str) -> bool {
-    // /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/
-    let Some(slash) = slug.find('/') else {
-        return false;
-    };
-    let owner = &slug[..slash];
-    let repo = &slug[slash + 1..];
-    !owner.is_empty()
-        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && !repo.is_empty()
-        && repo != "."
-        && repo != ".."
-        && repo
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-}
-
 fn env_base(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -224,24 +207,6 @@ fn raw_base() -> String {
     env_base("SKILLS_RAW_URL")
         .or_else(|| env_base("SKILLS_GITHUB_RAW_URL"))
         .unwrap_or_else(|| "https://raw.githubusercontent.com".to_owned())
-}
-
-fn encode_uri_component(value: &str) -> String {
-    // encodeURIComponent (upstream): A-Za-z0-9 - _ . ! ~ * ' ( ) stay literal.
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let literal = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if literal {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 struct HttpResponse {
@@ -374,7 +339,7 @@ fn fetch_first_github_api<T>(
     host: &str,
     unanswered: Option<T>,
 ) -> Option<T> {
-    if !is_github_full_name(owner_repo) {
+    if !crate::sources::parser::is_github_full_name(owner_repo) {
         return None;
     }
     if is_rate_limited_this_session() {
@@ -444,7 +409,7 @@ fn fetch_repo_tree_with_host(owner_repo: &str, r: Option<&str>, host: &str) -> O
         .map(|branch| {
             let endpoint = format!(
                 "repos/{owner_repo}/git/trees/{}?recursive=1",
-                encode_uri_component(&branch)
+                crate::utils::url::encode_uri_component(&branch)
             );
             let parser_branch = branch.clone();
             (
@@ -481,12 +446,15 @@ pub fn fetch_gitea_repo_tree(origin: &str, owner_repo: &str, r: Option<&str>) ->
     let origin = origin.strip_suffix('/').unwrap_or(origin);
     let owner_repo_path = owner_repo
         .split('/')
-        .map(encode_uri_component)
+        .map(crate::utils::url::encode_uri_component)
         .collect::<Vec<_>>()
         .join("/");
     let base = format!("{origin}/api/v1/repos/{owner_repo_path}/git/trees");
     for branch in branches_for(r) {
-        let url = format!("{base}/{}?recursive=true", encode_uri_component(&branch));
+        let url = format!(
+            "{base}/{}?recursive=true",
+            crate::utils::url::encode_uri_component(&branch)
+        );
         let mut headers: Vec<(&str, &str)> = vec![("Accept", "application/json")];
         if let Some(auth) = &authorization {
             headers.push(("Authorization", auth));
@@ -534,7 +502,10 @@ fn fetch_tree_commit_with_host(owner_repo: &str, tree: &RepoTree, host: &str) ->
     let branch_query = if tree.branch == "HEAD" {
         String::new()
     } else {
-        format!("&sha={}", encode_uri_component(&tree.branch))
+        format!(
+            "&sha={}",
+            crate::utils::url::encode_uri_component(&tree.branch)
+        )
     };
     let endpoint = format!("repos/{owner_repo}/commits?per_page=1{branch_query}");
     let tree_sha = tree.sha.clone();
@@ -759,16 +730,16 @@ fn fetch_skill_download(source: &str, slug: &str) -> Option<SkillDownloadRespons
     let url = if source.eq_ignore_ascii_case("zapier/connectors") {
         format!(
             "https://connectors-skills.zapier.com/download/{}/snapshot.json",
-            encode_uri_component(slug)
+            crate::utils::url::encode_uri_component(slug)
         )
     } else {
         let (owner, repo) = source.split_once('/')?;
         format!(
             "{}/api/download/{}/{}/{}",
             download_base(),
-            encode_uri_component(owner),
-            encode_uri_component(repo),
-            encode_uri_component(slug)
+            crate::utils::url::encode_uri_component(owner),
+            crate::utils::url::encode_uri_component(repo),
+            crate::utils::url::encode_uri_component(slug)
         )
     };
     let response = http_get(&url, &[])?;
@@ -934,7 +905,7 @@ pub fn try_blob_install(
     // Snapshot downloads are keyed only by owner, repository, and skill
     // slug. They are not bound to the requested ref, so an explicit ref
     // must use git clone.
-    if options.r#ref.is_some() || !is_github_full_name(owner_repo) {
+    if options.r#ref.is_some() || !crate::sources::parser::is_github_full_name(owner_repo) {
         return Ok(None);
     }
 

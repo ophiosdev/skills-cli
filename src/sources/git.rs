@@ -2,12 +2,12 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::lock::global::{get_gitea_token, gitea_authorization_header};
 use crate::sources::clone_marker::mark_clone;
 use crate::sources::git_env::{
-    git_env_for_other_repo, parse_git_config_parameters, NO_REPO_EXECUTABLES,
+    git_env_for_other_repo, parse_git_config_parameters, parse_int_prefix, NO_REPO_EXECUTABLES,
 };
 use crate::sources::gitea_host::is_gitea_host;
 use crate::sources::github_host::is_github_host;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -475,29 +475,6 @@ fn with_gitea_auth_env(url: &str, env_in: EnvPairs) -> EnvPairs {
     out
 }
 
-fn parse_int_prefix(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace());
-    let (sign, digits) = match trimmed.strip_prefix('-') {
-        Some(rest) => (-1i64, rest),
-        None => (1i64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    let digit_len = digits
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .map(char::len_utf8)
-        .sum::<usize>();
-    if digit_len == 0 {
-        return None;
-    }
-    let mut value: i64 = 0;
-    for c in digits[..digit_len].chars() {
-        value = value
-            .saturating_mul(10)
-            .saturating_add(i64::from(c as u32 - '0' as u32));
-    }
-    Some(sign * value)
-}
-
 fn clone_timeout_ms() -> u64 {
     let raw = std::env::var("SKILLS_CLONE_TIMEOUT_MS").unwrap_or_default();
     match parse_int_prefix(&raw) {
@@ -746,33 +723,6 @@ fn reset_temp_dir(dir: &Path) {
 
 fn path_exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
-}
-
-/// Upstream `resolve` + `normalize`: absolutize against cwd and fold `.`/`..`.
-fn resolve_normalized(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        out.push("/");
-    }
-    out
 }
 
 // ---------------------------------------------------------------------
@@ -1423,8 +1373,8 @@ pub fn is_git_path_missing(repo_dir: &std::path::Path, path: &str) -> bool {
 pub fn cleanup_temp_dir(dir: &std::path::Path) -> Result<()> {
     // Validate that the directory path is within tmpdir to prevent deletion
     // of arbitrary paths.
-    let normalized_dir = resolve_normalized(dir);
-    let normalized_tmp = resolve_normalized(&std::env::temp_dir());
+    let normalized_dir = crate::utils::paths::resolve_lexical(dir);
+    let normalized_tmp = crate::utils::paths::resolve_lexical(&std::env::temp_dir());
     if normalized_dir != normalized_tmp && !normalized_dir.starts_with(&normalized_tmp) {
         return Err(Diagnostic::new(
             "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR",

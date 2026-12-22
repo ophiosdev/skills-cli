@@ -1,5 +1,6 @@
 use crate::agents::definitions::{
-    detect_installed_agents, get_agent, get_agent_ids, get_universal_agents, is_universal_agent,
+    agent_display_name, detect_installed_agents, get_agent_ids, get_universal_agents,
+    is_universal_agent,
 };
 use crate::agents::installer::{
     get_canonical_path, get_install_path, install_skill_for_agent, InstallOptions,
@@ -7,7 +8,7 @@ use crate::agents::installer::{
 use crate::commands::add::pipeline::{
     clear_placement_side_channels, fetch_sources, install_fetched_select, project_placement,
     record_project_lock_ex, release_source, rename_skill, set_create_missing_roots,
-    source_skill_hash, SourceRequest,
+    source_skill_hash, FetchedSource, SourceRequest,
 };
 use crate::commands::args::{
     bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
@@ -15,11 +16,13 @@ use crate::commands::args::{
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::local::{
-    frozen_lockfile_error, get_locked_skill_state, lock_change_reason, read_local_lock,
-    LocalSkillLockEntry,
+    frozen_lockfile_error, get_locked_skill_state, read_local_lock, LocalSkillLockEntry,
 };
 use crate::sources::parser::{parse_source, ParseSourceOptions};
-use crate::types::{AgentType, InstallMode, ParsedSource, Skill, SkillsConfig, SourceKind};
+use crate::types::{
+    agent_allowed, agents_cfg, AgentType, InstallMode, ParsedSource, Skill, SkillsConfig,
+    SourceKind,
+};
 use crate::ui::color::PC;
 use crate::ui::prompts::{
     clack_log_error, clack_log_info, clack_log_message, clack_log_success, clack_log_warn,
@@ -34,60 +37,6 @@ pub struct InstallFromLockOptions {
     pub frozen_lockfile: bool,
     pub force: bool,
     pub no_config: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-struct AgentsCfg {
-    include: Option<Vec<String>>,
-    exclude: Vec<String>,
-    default: Vec<String>,
-}
-
-fn agents_cfg(config: &SkillsConfig) -> AgentsCfg {
-    let get_list = |key: &str| -> Vec<String> {
-        config
-            .extra
-            .get("agents")
-            .and_then(|v| v.get(key))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let include_raw = config
-        .extra
-        .get("agents")
-        .and_then(|v| v.get("include"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect::<Vec<_>>()
-        });
-    AgentsCfg {
-        include: include_raw,
-        exclude: get_list("exclude"),
-        default: get_list("default"),
-    }
-}
-
-fn agent_allowed(id: &AgentType, cfg: &AgentsCfg) -> bool {
-    let id_str = id.as_str();
-    if let Some(include) = &cfg.include {
-        if !include.iter().any(|a| a == id_str) {
-            return false;
-        }
-    }
-    !cfg.exclude.iter().any(|a| a == id_str)
-}
-
-fn display_name(agent: AgentType) -> String {
-    get_agent(agent)
-        .map(|c| c.display_name)
-        .unwrap_or_else(|| agent.as_str().to_string())
 }
 
 fn format_skill_names(names: &[String]) -> String {
@@ -213,6 +162,22 @@ fn resolve_detected(
     filter_allowed(&candidates)
 }
 
+fn report_restore_failure(
+    group: &SourceGroup,
+    install_target: &FetchedSource,
+    failed_skills: &mut Vec<String>,
+    message: &str,
+) {
+    clack_log_error(&format!(
+        "Failed to restore {} from {}: {}",
+        format_skill_names(&group.skills),
+        PC.cyan(&group.source),
+        message
+    ));
+    failed_skills.extend(group.skills.iter().cloned());
+    release_source(install_target);
+}
+
 pub fn parse_install_options(args: &[String]) -> Result<InstallFromLockOptions> {
     let specs = vec![
         spec("agent", "list", Some("a"), Some("an agent name"), false),
@@ -319,7 +284,7 @@ fn link_installed_skills(
                 clack_log_error(&format!(
                     "Failed to link {} to {}: {}",
                     PC.cyan(name),
-                    display_name(*agent),
+                    agent_display_name(*agent),
                     e.message
                 ));
                 any_failed = true;
@@ -528,7 +493,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
     if !linked_agents.is_empty() && (remote_count > 0 || !already_installed.is_empty()) {
         let agent_names = linked_agents
             .iter()
-            .map(|a| display_name(*a))
+            .map(|a| agent_display_name(*a))
             .collect::<Vec<_>>()
             .join(", ");
         clack_log_info(&format!(
@@ -653,22 +618,13 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                 }
             }
             if frozen {
-                let mut changes: Vec<String> = Vec::new();
-                for skill in &selected {
-                    if wellknown_names
-                        .contains(&crate::skills::discovery::get_skill_display_name(skill))
-                    {
-                        continue;
-                    }
-                    let hash = source_skill_hash(skill, None);
-                    let compare = LocalSkillLockEntry {
-                        computed_hash: hash,
-                        ..Default::default()
-                    };
-                    if let Some(reason) = lock_change_reason(lock_ref, &skill.name, &compare) {
-                        changes.push(reason);
-                    }
-                }
+                let changes = crate::lock::local::frozen_lockfile_changes(
+                    &selected,
+                    &wellknown_names,
+                    lock_ref,
+                    |s| source_skill_hash(s, None),
+                    crate::skills::discovery::get_skill_display_name,
+                );
                 if !changes.is_empty() {
                     *frozen_error_ref.borrow_mut() = Some(frozen_lockfile_error(&changes).message);
                     return Vec::new();
@@ -685,39 +641,18 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             install_fetched_select(&install_target, source_names, &placement, Some(&select_ref));
         clear_placement_side_channels();
         if let Some(message) = frozen_error.borrow_mut().take() {
-            clack_log_error(&format!(
-                "Failed to restore {} from {}: {}",
-                format_skill_names(&group.skills),
-                PC.cyan(&group.source),
-                message
-            ));
-            failed_skills.extend(group.skills.iter().cloned());
-            release_source(&install_target);
+            report_restore_failure(group, &install_target, &mut failed_skills, &message);
             continue;
         }
         let outcome = match outcome {
             Ok(o) => o,
             Err(e) => {
-                clack_log_error(&format!(
-                    "Failed to restore {} from {}: {}",
-                    format_skill_names(&group.skills),
-                    PC.cyan(&group.source),
-                    e.message
-                ));
-                failed_skills.extend(group.skills.iter().cloned());
-                release_source(&install_target);
+                report_restore_failure(group, &install_target, &mut failed_skills, &e.message);
                 continue;
             }
         };
         if let Some(error) = &outcome.error {
-            clack_log_error(&format!(
-                "Failed to restore {} from {}: {}",
-                format_skill_names(&group.skills),
-                PC.cyan(&group.source),
-                error
-            ));
-            failed_skills.extend(group.skills.iter().cloned());
-            release_source(&install_target);
+            report_restore_failure(group, &install_target, &mut failed_skills, error);
             continue;
         }
         if !frozen && !outcome.installed.is_empty() {
@@ -730,14 +665,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                 install_mode,
                 None,
             ) {
-                clack_log_error(&format!(
-                    "Failed to restore {} from {}: {}",
-                    format_skill_names(&group.skills),
-                    PC.cyan(&group.source),
-                    e.message
-                ));
-                failed_skills.extend(group.skills.iter().cloned());
-                release_source(&install_target);
+                report_restore_failure(group, &install_target, &mut failed_skills, &e.message);
                 continue;
             }
         }

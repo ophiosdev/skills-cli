@@ -29,7 +29,7 @@ pub fn parse_find_options(args: &[String]) -> Result<ParseFindOptionsResult> {
     let mut errors = parsed.errors;
     let mut owner: Option<String> = None;
     if let Some(owner_value) = value_last(&parsed.values, "owner") {
-        match normalize_owner(&owner_value) {
+        match crate::sources::search::normalize_search_owner(&owner_value) {
             Some(o) => owner = Some(o),
             None => errors.push(Diag::new(
                 "SKILLS_INVALID_OPTION_VALUE",
@@ -46,18 +46,6 @@ pub fn parse_find_options(args: &[String]) -> Result<ParseFindOptionsResult> {
 
 // upstream `normalizeSearchOwner` (sources/search is a later batch's stub):
 // trim, lowercase, ^[a-z0-9](?:[a-z0-9-]{0,38})$ case-insensitive.
-fn normalize_owner(value: &str) -> Option<String> {
-    let owner = value.trim().to_lowercase();
-    let mut chars = owner.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
-    let len = owner.chars().count();
-    let rest_ok = owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if first_ok && rest_ok && (1..=39).contains(&len) {
-        Some(owner)
-    } else {
-        None
-    }
-}
 pub fn search_skills_api(query: &str, owner: Option<&str>) -> Result<Vec<SearchSkill>> {
     Ok(fetch_search_matches(query, owner).unwrap_or_default())
 }

@@ -207,7 +207,7 @@ fn index_not_found() -> Diagnostic {
     )
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     for (unit, divisor) in [
         ("GiB", 1024u64.pow(3)),
         ("MiB", 1024u64.pow(2)),

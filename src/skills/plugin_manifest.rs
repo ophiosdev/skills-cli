@@ -1,69 +1,13 @@
 //! Port of `src/skills/plugin-manifest`.
+use crate::skills::lexical_join;
 use crate::skills::sanitize::sanitize_metadata;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Lexically normalize a `/`-joined path, keeping leading `..` when relative.
-#[cfg(not(windows))]
-fn normalize_joined(path: &str) -> String {
-    let absolute = path.starts_with('/');
-    let mut out: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                if matches!(out.last(), Some(&last) if last != "..") {
-                    out.pop();
-                } else if !absolute {
-                    out.push("..");
-                }
-            }
-            s => out.push(s),
-        }
-    }
-    let joined = out.join("/");
-    if absolute {
-        format!("/{joined}")
-    } else if joined.is_empty() {
-        ".".to_string()
-    } else {
-        joined
-    }
-}
-
-/// Upstream `path.join` for the parts used here.
-fn lexical_join(base: &Path, parts: &[&str]) -> PathBuf {
-    let mut s = base.to_string_lossy().into_owned();
-    for part in parts {
-        if part.is_empty() {
-            continue;
-        }
-        if !s.is_empty() && !s.ends_with('/') {
-            s.push('/');
-        }
-        s.push_str(part);
-    }
-    // Verbatim Windows paths do not treat `/` as a separator.
-    #[cfg(windows)]
-    let s = s.replace('/', "\\");
-    if s.is_empty() {
-        PathBuf::from(".")
-    } else {
-        #[cfg(windows)]
-        {
-            resolve_path(Path::new(&s))
-        }
-        #[cfg(not(windows))]
-        {
-            PathBuf::from(normalize_joined(&s))
-        }
-    }
-}
-
 /// Upstream `path.resolve` (lexical absolutization).
 fn resolve_path(path: &Path) -> PathBuf {
-    crate::lock::local::normalize_path(path)
+    crate::utils::paths::normalize_path(path)
 }
 
 /// Whether `target` is contained in `base` (both resolved lexically).

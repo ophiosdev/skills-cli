@@ -428,7 +428,7 @@ pub fn read_config_file(
     if layer == "local" {
         let base_dir =
             std::fs::canonicalize(cwd.unwrap_or_else(|| Path::new("."))).unwrap_or_else(|_| {
-                crate::lock::local::resolve_path(
+                crate::utils::paths::resolve_path(
                     &std::env::current_dir().unwrap_or_default(),
                     cwd.unwrap_or_else(|| Path::new(".")),
                 )
@@ -676,6 +676,31 @@ fn default_origins() -> HashMap<String, String> {
     .collect()
 }
 
+fn apply_explicit_file_layer(
+    cwd: &Path,
+    explicit: &str,
+    merged: &mut SkillsConfig,
+    origins: &mut HashMap<String, String>,
+    sources: &mut LoadedConfigSources,
+    warnings: &mut Vec<Diagnostic>,
+) -> Result<()> {
+    let resolved = crate::utils::paths::resolve_path(cwd, Path::new(explicit));
+    if !resolved.exists() {
+        return Err(Diagnostic::new(
+            "SKILLS_LOCAL_PATH_NOT_FOUND",
+            format!("Local path does not exist: {}", resolved.display()),
+        ));
+    }
+    let parsed = read_config_file(&resolved, &"file".to_string(), None)?;
+    for warning in &parsed.warnings {
+        warnings.push(warning.clone());
+        crate::diagnostics::warn(warning);
+    }
+    merge_layer_into(merged, origins, &parsed.config, "file");
+    sources.file = Some(parsed.path.clone());
+    Ok(())
+}
+
 pub fn load_config_layers(options: &InternalLoadConfigOptions) -> Result<LoadedConfigInternal> {
     let env = options
         .process_env
@@ -738,19 +763,14 @@ pub fn load_config_layers(options: &InternalLoadConfigOptions) -> Result<LoadedC
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty())
                 {
-                    let resolved = crate::lock::local::resolve_path(&cwd, Path::new(&explicit));
-                    if !resolved.exists() {
-                        return Err(Diagnostic::new(
-                            "SKILLS_LOCAL_PATH_NOT_FOUND",
-                            format!("Local path does not exist: {}", resolved.display()),
-                        ));
-                    }
-                    let parsed = read_config_file(&resolved, &"file".to_string(), None)?;
-                    for warning in &parsed.warnings {
-                        emit(warning, &mut warnings);
-                    }
-                    merge_layer_into(&mut merged, &mut origins, &parsed.config, "file");
-                    sources.file = Some(parsed.path.clone());
+                    apply_explicit_file_layer(
+                        &cwd,
+                        &explicit,
+                        &mut merged,
+                        &mut origins,
+                        &mut sources,
+                        &mut warnings,
+                    )?;
                 }
             }
             _ => {}
@@ -768,19 +788,14 @@ pub fn load_config_layers(options: &InternalLoadConfigOptions) -> Result<LoadedC
 
         if !disable_files {
             if let Some(explicit) = explicit_path {
-                let resolved = crate::lock::local::resolve_path(&cwd, Path::new(&explicit));
-                if !resolved.exists() {
-                    return Err(Diagnostic::new(
-                        "SKILLS_LOCAL_PATH_NOT_FOUND",
-                        format!("Local path does not exist: {}", resolved.display()),
-                    ));
-                }
-                let parsed = read_config_file(&resolved, &"file".to_string(), None)?;
-                for warning in &parsed.warnings {
-                    emit(warning, &mut warnings);
-                }
-                merge_layer_into(&mut merged, &mut origins, &parsed.config, "file");
-                sources.file = Some(parsed.path.clone());
+                apply_explicit_file_layer(
+                    &cwd,
+                    &explicit,
+                    &mut merged,
+                    &mut origins,
+                    &mut sources,
+                    &mut warnings,
+                )?;
             } else {
                 let global_canonical = crate::config::paths::get_global_config_path(Some(&env));
                 if let Some(discovered) =

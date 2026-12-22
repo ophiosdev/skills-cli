@@ -65,36 +65,6 @@ pub fn get_skills_sh_pack_path(hostname: &str, pathname: &str) -> Option<String>
     }
 }
 
-fn posix_normalize(path: &str) -> String {
-    let absolute = path.starts_with('/');
-    let mut out: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                if matches!(out.last(), Some(&last) if last != "..") {
-                    out.pop();
-                } else if !absolute {
-                    out.push("..");
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    let joined = out.join("/");
-    if absolute {
-        if joined.is_empty() {
-            "/".to_owned()
-        } else {
-            format!("/{joined}")
-        }
-    } else if joined.is_empty() {
-        ".".to_owned()
-    } else {
-        joined
-    }
-}
-
 /// Parse the `paths` field of a skills.sh.json file into normalized,
 /// repo-relative POSIX paths. Entries must start with './' and stay inside
 /// the repo; repo-root entries are dropped. Invalid input yields [].
@@ -119,7 +89,9 @@ pub fn parse_skills_sh_paths(content: &str) -> Vec<String> {
         if !entry.starts_with("./") || entry.contains('\\') {
             continue;
         }
-        let normalized = posix_normalize(entry).trim_end_matches('/').to_owned();
+        let normalized = crate::skills::normalize_joined(entry)
+            .trim_end_matches('/')
+            .to_owned();
         if normalized.is_empty()
             || normalized == "."
             || normalized == ".."

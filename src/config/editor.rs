@@ -658,10 +658,10 @@ fn resolve_safe_write_target(file_path: &Path, scope: ConfigScope) -> Result<Pat
     if scope == ConfigScope::Local {
         let parent = file_path.parent().unwrap_or_else(|| Path::new("."));
         let base_dir = std::fs::canonicalize(parent).unwrap_or_else(|_| {
-            crate::lock::local::resolve_path(&std::env::current_dir().unwrap_or_default(), parent)
+            crate::utils::paths::resolve_path(&std::env::current_dir().unwrap_or_default(), parent)
         });
-        if !crate::lock::local::normalize_path(&target)
-            .starts_with(crate::lock::local::normalize_path(&base_dir))
+        if !crate::utils::paths::normalize_path(&target)
+            .starts_with(crate::utils::paths::normalize_path(&base_dir))
             && target != base_dir
         {
             return Err(Diagnostic::new(

@@ -3,6 +3,7 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::frontmatter_fast::parse_frontmatter_async;
 use crate::skills::plugin_manifest::{get_plugin_groupings, get_plugin_skill_paths};
 use crate::skills::sanitize::{sanitize_metadata, strip_terminal_escapes};
+use crate::skills::{lexical_join, normalize_joined};
 use crate::types::Skill;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -19,79 +20,12 @@ const STANDARD_SKILL_DIRS: &[&str] = &[
 const DEFAULT_CONTAINER_DEPTH: usize = 3;
 const FALLBACK_MAX_DEPTH: usize = 5;
 
-/// Agent project skill dirs from `agents/definitions` (used until that
-/// module's `AGENT_PROJECT_SKILL_DIRS` lands; merged and deduped at runtime).
-const FALLBACK_AGENT_DIRS: &[&str] = &[
-    ".adal/skills",
-    ".agents/skills",
-    ".aider-desk/skills",
-    ".augment/skills",
-    ".autohand/skills",
-    ".bob/skills",
-    ".claude/skills",
-    ".cline/skills",
-    ".codeartsdoer/skills",
-    ".codebuddy/skills",
-    ".codemaker/skills",
-    ".codestudio/skills",
-    ".codex/skills",
-    ".commandcode/skills",
-    ".continue/skills",
-    ".cortex/skills",
-    ".crush/skills",
-    ".devin/skills",
-    ".factory/skills",
-    ".forge/skills",
-    ".github/skills",
-    ".goose/skills",
-    ".grok/skills",
-    ".hermes/skills",
-    ".iflow/skills",
-    ".inferencesh/skills",
-    ".jazz/skills",
-    ".junie/skills",
-    ".kilo/skills",
-    ".kilocode/skills",
-    ".kimchi/skills",
-    ".kiro/skills",
-    ".kode/skills",
-    ".lingma/skills",
-    ".mcpjam/skills",
-    ".minimax/skills",
-    ".moxby/skills",
-    ".mux/skills",
-    ".neovate/skills",
-    ".ona/skills",
-    ".openhands/skills",
-    ".opencode/skills",
-    ".pi/skills",
-    ".pochi/skills",
-    ".posit/assistant/skills",
-    ".qoder/skills",
-    ".qwen/skills",
-    ".reasonix/skills",
-    ".roo/skills",
-    ".tabnine/agent/skills",
-    ".terramind/skills",
-    ".tinycloud/skills",
-    ".trae/skills",
-    ".vibe/skills",
-    ".windsurf/skills",
-    ".zcode/skills",
-    ".zencoder/skills",
-    "agent/skills",
-    "data/skills",
-];
-
 fn agent_project_skill_dirs() -> Vec<String> {
     let mut set: HashSet<String> = HashSet::new();
     for d in crate::agents::definitions::AGENT_PROJECT_SKILL_DIRS {
         if *d != "skills" {
             set.insert(d.to_string());
         }
-    }
-    for d in FALLBACK_AGENT_DIRS {
-        set.insert(d.to_string());
     }
     let mut list: Vec<String> = set.into_iter().collect();
     list.sort();
@@ -133,66 +67,8 @@ fn metadata_is_internal(obj: Option<&serde_json::Map<String, Value>>) -> bool {
 
 // ---- path helpers (Upstream `path` semantics on POSIX) ----
 
-fn normalize_joined(path: &str) -> String {
-    let absolute = path.starts_with('/');
-    let mut out: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                if matches!(out.last(), Some(&last) if last != "..") {
-                    out.pop();
-                } else if !absolute {
-                    out.push("..");
-                }
-            }
-            s => out.push(s),
-        }
-    }
-    let joined = out.join("/");
-    if absolute {
-        if joined.is_empty() {
-            "/".to_string()
-        } else {
-            format!("/{joined}")
-        }
-    } else if joined.is_empty() {
-        ".".to_string()
-    } else {
-        joined
-    }
-}
-
-fn lexical_join(base: &Path, parts: &[&str]) -> PathBuf {
-    let mut s = base.to_string_lossy().into_owned();
-    for part in parts {
-        if part.is_empty() {
-            continue;
-        }
-        if !s.is_empty() && !s.ends_with('/') {
-            s.push('/');
-        }
-        s.push_str(part);
-    }
-    // Verbatim Windows paths do not treat `/` as a separator.
-    #[cfg(windows)]
-    let s = s.replace('/', "\\");
-    if s.is_empty() {
-        PathBuf::from(".")
-    } else {
-        #[cfg(windows)]
-        {
-            crate::lock::local::normalize_path(Path::new(&s))
-        }
-        #[cfg(not(windows))]
-        {
-            PathBuf::from(normalize_joined(&s))
-        }
-    }
-}
-
 fn resolve_path(path: &Path) -> PathBuf {
-    crate::lock::local::normalize_path(path)
+    crate::utils::paths::normalize_path(path)
 }
 
 fn relative_path(base: &Path, target: &Path) -> String {

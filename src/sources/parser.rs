@@ -3,6 +3,7 @@ use crate::sources::blob::GitHubRepoInfo;
 use crate::sources::gitea_host::{is_gitea_host, normalized_hostname};
 use crate::sources::github_host::{get_github_host, is_github_host};
 use crate::types::{ParsedSource, SourceKind};
+use crate::utils::url::{decode_percent_encoded, encode_uri_component};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::Command;
@@ -41,7 +42,7 @@ fn is_commit_sha(value: &str) -> bool {
     value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn is_github_full_name(slug: &str) -> bool {
+pub(crate) fn is_github_full_name(slug: &str) -> bool {
     let Some(slash) = slug.find('/') else {
         return false;
     };
@@ -55,38 +56,6 @@ fn is_github_full_name(slug: &str) -> bool {
         && repo
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-}
-
-fn decode_percent_encoded(value: &str) -> String {
-    // Mirrors decodeURIComponent with a catch returning the input unchanged
-    // on malformed percent sequences or invalid UTF-8.
-    let bytes = value.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return value.to_owned();
-            }
-            let hex = |b: u8| -> Option<u8> {
-                match b {
-                    b'0'..=b'9' => Some(b - b'0'),
-                    b'a'..=b'f' => Some(b - b'a' + 10),
-                    b'A'..=b'F' => Some(b - b'A' + 10),
-                    _ => None,
-                }
-            };
-            let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) else {
-                return value.to_owned();
-            };
-            out.push((h << 4) | l);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| value.to_owned())
 }
 
 fn decode_url_encoded_lossy(value: &str) -> String {
@@ -127,24 +96,6 @@ fn decode_url_encoded_lossy(value: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn encode_uri_component(value: &str) -> String {
-    // encodeURIComponent (upstream): A-Za-z0-9 - _ . ! ~ * ' ( ) stay literal.
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let literal = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if literal {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 fn strip_git_suffix(s: &str) -> &str {
@@ -209,7 +160,7 @@ fn drive_of(s: &str) -> Option<&str> {
 fn resolve_lexical(base: &str, input: &str) -> String {
     #[cfg(windows)]
     if base.is_empty() {
-        return crate::lock::local::normalize_path(std::path::Path::new(input))
+        return crate::utils::paths::normalize_path(std::path::Path::new(input))
             .to_string_lossy()
             .into_owned();
     }
@@ -946,7 +897,7 @@ fn web_url_on_host(input: &str, host: &str) -> Option<WebUrl> {
     }
 }
 
-fn tree_ref_and_subpath(segments: &[String]) -> Result<(String, Option<String>)> {
+pub(crate) fn tree_ref_and_subpath(segments: &[String]) -> Result<(String, Option<String>)> {
     let mut iter = segments.iter();
     let reference = iter
         .next()

@@ -1,6 +1,6 @@
 use crate::diagnostics::Result;
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 static CLONE_ROOTS: LazyLock<Mutex<HashSet<PathBuf>>> =
@@ -10,34 +10,6 @@ fn lock_roots() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
     CLONE_ROOTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Upstream `resolve(dir)`: absolutize against the process cwd and normalize
-/// `.` / `..` segments lexically (no symlink resolution).
-fn resolve_lexical(dir: &Path) -> PathBuf {
-    let absolute = if dir.is_absolute() {
-        dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(dir)
-    };
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        out.push("/");
-    }
-    out
 }
 
 /// Record a directory created by `clone_repo()` as a trusted clone root for
@@ -51,7 +23,8 @@ pub fn mark_clone(dir: &Path) -> Result<()> {
 }
 
 pub fn unmark_clone(dir: &Path) -> Result<()> {
-    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| resolve_lexical(dir));
+    let key =
+        std::fs::canonicalize(dir).unwrap_or_else(|_| crate::utils::paths::resolve_lexical(dir));
     lock_roots().remove(&key);
     Ok(())
 }

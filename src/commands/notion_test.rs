@@ -88,28 +88,6 @@ fn require_string(value: Option<&serde_json::Value>, field: &str) -> Result<Stri
 }
 
 /// encodeURIComponent (leaves A-Za-z0-9 - _ . ! ~ * ' ( ) untouched).
-fn encode_component(value: &str) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'!'
-            | b'~'
-            | b'*'
-            | b'\''
-            | b'('
-            | b')' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -432,7 +410,10 @@ fn fetch_pack_directory_internal(
     pack: &NotionPack,
     options: &NtnApiOptions,
 ) -> Result<NotionDirectory> {
-    let endpoint = format!("/v1/ai/plugins/{}", encode_component(&pack.id));
+    let endpoint = format!(
+        "/v1/ai/plugins/{}",
+        crate::utils::url::encode_uri_component(&pack.id)
+    );
     let label = format!(
         "Notion pack {}",
         serde_json::to_string(&pack.name).unwrap_or_default()
@@ -483,7 +464,11 @@ pub fn is_notion_source(source: &str) -> bool {
 }
 
 pub fn notion_pack_url(pack_id: &str) -> String {
-    format!("{}{}", NOTION_PACK_URL_PREFIX, encode_component(pack_id))
+    format!(
+        "{}{}",
+        NOTION_PACK_URL_PREFIX,
+        crate::utils::url::encode_uri_component(pack_id)
+    )
 }
 
 fn parse_notion_pack_url(url: &str) -> Option<String> {
@@ -618,7 +603,10 @@ fn fetch_skill_directory_internal(
     page_id: &str,
     options: &NtnApiOptions,
 ) -> Result<NotionDirectory> {
-    let endpoint = format!("/v1/ai/skills/{}", encode_component(page_id));
+    let endpoint = format!(
+        "/v1/ai/skills/{}",
+        crate::utils::url::encode_uri_component(page_id)
+    );
     let label = format!("Notion skill {page_id}");
     let value = fetch_notion_json(&[endpoint], &label, timeout_of(options))?;
     parse_directory(&value, "skill")

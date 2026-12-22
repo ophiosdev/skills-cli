@@ -1364,22 +1364,9 @@ fn wellknown_index_too_large(url: &str, max: u64) -> Diagnostic {
         format!(
             "Well-known skills index at {} is larger than the {} limit. Set wellKnown.maxIndexSize to a larger value (for example `skills config set wellKnown.maxIndexSize 8MiB`).",
             url,
-            format_bytes(max)
+            crate::sources::wellknown::format_bytes(max)
         ),
     )
-}
-
-fn format_bytes(bytes: u64) -> String {
-    for (unit, divisor) in [
-        ("GiB", 1024u64.pow(3)),
-        ("MiB", 1024u64.pow(2)),
-        ("KiB", 1024),
-    ] {
-        if bytes % divisor == 0 {
-            return format!("{} {}", bytes / divisor, unit);
-        }
-    }
-    format!("{bytes} bytes")
 }
 
 struct UrlParts {

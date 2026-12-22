@@ -1,12 +1,12 @@
 use crate::agents::definitions::{
-    detect_installed_agents, get_agent, get_agent_ids, get_agent_skills_dir_map,
-    get_all_subagent_skills_dirs, get_eve_subagent_skills_dir, get_eve_subagents,
-    get_subagent_agents,
+    agent_display_name, detect_installed_agents, get_agent, get_agent_ids,
+    get_agent_skills_dir_map, get_all_subagent_skills_dirs, get_eve_subagent_skills_dir,
+    get_eve_subagents, get_subagent_agents,
 };
 use crate::agents::detect::detect_agent;
 use crate::agents::installer::{
     get_canonical_path, get_canonical_skills_dir, get_install_path, is_dir_entry_or_symlink_to_dir,
-    paths_overlap, resolve_parent_symlinks, sanitize_name, InstallOptions,
+    paths_overlap, remove_path, resolve_parent_symlinks, sanitize_name, InstallOptions,
 };
 use crate::commands::args::{
     bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
@@ -18,12 +18,12 @@ use crate::lock::local::{
 };
 use crate::skills::discovery::has_skill_md;
 use crate::skills::sanitize::sanitize_metadata;
-use crate::types::{AgentType, SkillsConfig};
-use crate::ui::color::{HIDE_CURSOR, PC};
+use crate::types::{agent_allowed, agents_cfg, AgentType, SkillsConfig};
+use crate::ui::color::PC;
 use crate::ui::prompts::{
     agent_detected_note, clack_blank_line, clack_cancel, clack_diagnostic_detail, clack_log_error,
     clack_log_info, clack_log_message, clack_log_success, clack_log_warn, clack_outro, is_quiet,
-    with_quiet_output, ClackSpinner,
+    prompt_confirm, prompt_read_key, with_quiet_output, ClackSpinner, Key,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -55,52 +55,6 @@ pub struct RemoveSkillResult {
 // ---------------------------------------------------------------------------
 // Config helpers (agents rules)
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Default)]
-struct AgentsCfg {
-    include: Option<Vec<String>>,
-    exclude: Vec<String>,
-}
-
-fn agents_cfg(config: &SkillsConfig) -> AgentsCfg {
-    let get_list = |key: &str| -> Vec<String> {
-        config
-            .extra
-            .get("agents")
-            .and_then(|v| v.get(key))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let include_raw = config
-        .extra
-        .get("agents")
-        .and_then(|v| v.get("include"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect::<Vec<_>>()
-        });
-    AgentsCfg {
-        include: include_raw,
-        exclude: get_list("exclude"),
-    }
-}
-
-fn agent_allowed(id: &AgentType, cfg: &AgentsCfg) -> bool {
-    let id_str = id.as_str();
-    if let Some(include) = &cfg.include {
-        if !include.iter().any(|a| a == id_str) {
-            return false;
-        }
-    }
-    !cfg.exclude.iter().any(|a| a == id_str)
-}
 
 fn load_config_silent(cwd: &Path, no_config: bool) -> Option<SkillsConfig> {
     if no_config {
@@ -162,12 +116,6 @@ fn out_outro_line(message: &str) {
     clack_outro(message);
 }
 
-fn display_name(agent: AgentType) -> String {
-    get_agent(agent)
-        .map(|c| c.display_name)
-        .unwrap_or_else(|| agent.as_str().to_string())
-}
-
 fn invalid_agents_diag(invalid: &[String], valid: &[String]) -> Diagnostic {
     let mut message = format!("Invalid agents: {}", invalid.join(", "));
     message.push_str(&format!("\n╰▶ fix: Valid agents: {}", valid.join(", ")));
@@ -185,167 +133,8 @@ fn fail_and_exit(error: Diagnostic) -> Diagnostic {
 // Stdin prompt reading (byte-wise; shared across prompts in this command)
 // ---------------------------------------------------------------------------
 
-fn read_byte() -> Option<u8> {
-    crate::ui::prompts::prompt_read_byte()
-}
-
-fn unread_byte(b: u8) {
-    crate::ui::prompts::prompt_unread_byte(b);
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Key {
-    Char(char),
-    Enter,
-    Space,
-    Backspace,
-    Up,
-    Down,
-    Left,
-    Right,
-    Tab,
-    CtrlA,
-    CtrlC,
-    Eof,
-    Other,
-}
-
-fn read_key() -> Key {
-    let Some(b) = read_byte() else {
-        return Key::Eof;
-    };
-    match b {
-        0x03 => Key::CtrlC,
-        0x0e => Key::Down,
-        0x10 => Key::Up,
-        0x01 => Key::CtrlA,
-        b'\r' | b'\n' => Key::Enter,
-        b' ' => Key::Space,
-        0x7f | 0x08 => Key::Backspace,
-        b'\t' => Key::Tab,
-        0x1b => match read_byte() {
-            None => Key::Eof,
-            Some(b'[') => match read_byte() {
-                Some(b'A') => Key::Up,
-                Some(b'B') => Key::Down,
-                Some(b'C') => Key::Right,
-                Some(b'D') => Key::Left,
-                Some(b'Z') => Key::Up,
-                Some(_) => Key::Other,
-                None => Key::Eof,
-            },
-            Some(b'O') => match read_byte() {
-                Some(b'A') => Key::Up,
-                Some(b'B') => Key::Down,
-                Some(b'C') => Key::Right,
-                Some(b'D') => Key::Left,
-                _ => Key::Other,
-            },
-            Some(other) => {
-                unread_byte(other);
-                Key::Other
-            }
-        },
-        _ if b < 0x20 => Key::Other,
-        _ => {
-            // Decode one UTF-8 char starting with b.
-            if b < 0x80 {
-                Key::Char(b as char)
-            } else {
-                let mut bytes = vec![b];
-                let needed = if b >= 0xf0 {
-                    3
-                } else if b >= 0xe0 {
-                    2
-                } else {
-                    1
-                };
-                for _ in 0..needed {
-                    match read_byte() {
-                        Some(nb) => bytes.push(nb),
-                        None => break,
-                    }
-                }
-                match std::str::from_utf8(&bytes) {
-                    Ok(s) => s.chars().next().map(Key::Char).unwrap_or(Key::Other),
-                    Err(_) => Key::Other,
-                }
-            }
-        }
-    }
-}
-
 /// Clack-style confirm: y/n submit immediately, arrows/tab/h/l toggle,
 /// Enter submits the current value (default true). Returns None on cancel.
-fn prompt_confirm(message: &str, initial: bool) -> Option<bool> {
-    let _raw_guard = crate::ui::prompts::RawModeGuard::new();
-    crate::ui::prompts::discard_pending_terminal_events();
-    let tty = crate::ui::prompts::stdout_is_tty();
-    let mut value = initial;
-    // TTY: frame-managed render so toggles redraw in place instead of
-    // changing state invisibly. Pipe: single static frame (unchanged bytes).
-    let frame = |value: bool| -> Vec<String> {
-        vec![
-            format!("{HIDE_CURSOR}│"),
-            format!("◆  {message}"),
-            format!(
-                "│  {} Yes / {} No",
-                if value { "●" } else { "○" },
-                if value { "○" } else { "●" }
-            ),
-            "└".to_string(),
-        ]
-    };
-    if tty {
-        crate::ui::prompts::print_frame_tty(&frame(value));
-    } else {
-        print!(
-            "{HIDE_CURSOR}│\n◆  {}\n│  {} Yes / {} No\n└\n",
-            message,
-            if value { "●" } else { "○" },
-            if value { "○" } else { "●" }
-        );
-        let _ = std::io::stdout().flush();
-    }
-    let finish = |value: bool| {
-        if tty {
-            crate::ui::prompts::finish_frame_tty(&[
-                format!("◇  {message}"),
-                format!("│  {}", if value { "Yes" } else { "No" }),
-            ]);
-        }
-    };
-    loop {
-        match read_key() {
-            Key::CtrlC | Key::Eof => {
-                if tty {
-                    crate::ui::prompts::finish_frame_tty(&[]);
-                }
-                return None;
-            }
-            Key::Char('y') | Key::Char('Y') => {
-                finish(true);
-                return Some(true);
-            }
-            Key::Char('n') | Key::Char('N') => {
-                finish(false);
-                return Some(false);
-            }
-            Key::Char('h') | Key::Char('l') | Key::Left | Key::Right | Key::Tab | Key::Space => {
-                value = !value;
-                if tty {
-                    crate::ui::prompts::print_frame_tty(&frame(value));
-                }
-            }
-            Key::Enter => {
-                finish(value);
-                return Some(value);
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Clack-style multiselect (non-searchable). Space toggles, arrows /
 /// Ctrl-N / Ctrl-P move, Enter submits (ignored while empty when required),
 /// Ctrl-C / EOF cancels (None).
@@ -383,14 +172,14 @@ fn prompt_multiselect(message: &str, items: &[String]) -> Option<Vec<String>> {
     }
     render(&selected, cursor);
     loop {
-        match read_key() {
-            Key::CtrlC | Key::Eof => {
+        match prompt_read_key() {
+            Key::CtrlC | Key::Eof | Key::Escape => {
                 if tty {
                     crate::ui::prompts::finish_frame_tty(&[]);
                 }
                 return None;
             }
-            Key::Down => {
+            Key::Down | Key::CtrlN => {
                 if cursor + 1 < items.len() {
                     cursor += 1;
                 }
@@ -541,29 +330,6 @@ pub fn find_globally_tracked_skills(selected: &[String], cwd: &Path) -> Result<V
 // ---------------------------------------------------------------------------
 // Removal core
 // ---------------------------------------------------------------------------
-
-fn remove_path(path: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-        Ok(md) => {
-            if md.file_type().is_symlink() || !md.is_dir() {
-                // Windows DeleteFile fails on directory symlinks (including
-                // broken ones); remove_dir unlinks the link itself there.
-                #[cfg(windows)]
-                if md.file_type().is_symlink() {
-                    return match std::fs::remove_dir(path) {
-                        Ok(()) => Ok(()),
-                        Err(_) => std::fs::remove_file(path),
-                    };
-                }
-                std::fs::remove_file(path)
-            } else {
-                std::fs::remove_dir_all(path)
-            }
-        }
-    }
-}
 
 fn first_relative_segment(cwd: &Path, path: &Path) -> String {
     // Lexical relative components (both usually absolute under cwd).
@@ -877,6 +643,28 @@ pub fn remove_installed_skills(
 // Command
 // ---------------------------------------------------------------------------
 
+fn lock_keys_and_sources<T>(
+    skills: &HashMap<String, T>,
+    source_of: impl Fn(&T) -> &str,
+) -> (Vec<String>, HashMap<String, Option<String>>) {
+    let keys: Vec<String> = skills.keys().cloned().collect();
+    let map: HashMap<String, Option<String>> = skills
+        .iter()
+        .map(|(k, v)| {
+            let source = source_of(v);
+            (
+                k.clone(),
+                if source.is_empty() {
+                    None
+                } else {
+                    Some(source.to_string())
+                },
+            )
+        })
+        .collect();
+    (keys, map)
+}
+
 pub fn remove_command(
     skill_names: &[String],
     options: &RemoveOptions,
@@ -951,40 +739,10 @@ pub fn remove_command(
 
     let (lock_keys, source_by_key): (Vec<String>, HashMap<String, Option<String>>) = if is_global {
         let lock = crate::lock::global::read_skill_lock()?;
-        let keys: Vec<String> = lock.skills.keys().cloned().collect();
-        let map: HashMap<String, Option<String>> = lock
-            .skills
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    if v.source.is_empty() {
-                        None
-                    } else {
-                        Some(v.source.clone())
-                    },
-                )
-            })
-            .collect();
-        (keys, map)
+        lock_keys_and_sources(&lock.skills, |v| &v.source)
     } else {
         let lock = read_local_lock(Some(&cwd), false)?;
-        let keys: Vec<String> = lock.skills.keys().cloned().collect();
-        let map: HashMap<String, Option<String>> = lock
-            .skills
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    if v.source.is_empty() {
-                        None
-                    } else {
-                        Some(v.source.clone())
-                    },
-                )
-            })
-            .collect();
-        (keys, map)
+        lock_keys_and_sources(&lock.skills, |v| &v.source)
     };
 
     let requested_skills: Vec<String> = if opts.all {
@@ -1195,14 +953,14 @@ pub fn remove_command(
         }
         let agent_names = target_agents
             .iter()
-            .map(|a| display_name(*a))
+            .map(|a| agent_display_name(*a))
             .collect::<Vec<_>>()
             .join(", ");
         for result in &kept {
             let kept_names = result
                 .kept_by_agents
                 .iter()
-                .map(|a| display_name(*a))
+                .map(|a| agent_display_name(*a))
                 .collect::<Vec<_>>()
                 .join(", ");
             out_line(&format!(

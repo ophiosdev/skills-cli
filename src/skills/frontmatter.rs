@@ -146,7 +146,7 @@ fn is_name_line(line: &str) -> bool {
 }
 
 /// Split like upstream `split(/\r?\n/)` (keeping a trailing `\r` not before `\n`).
-fn js_split_lines(body: &str) -> Vec<String> {
+pub(crate) fn js_split_lines(body: &str) -> Vec<String> {
     let pieces: Vec<&str> = body.split('\n').collect();
     let mut lines = Vec::with_capacity(pieces.len());
     for (idx, piece) in pieces.iter().enumerate() {

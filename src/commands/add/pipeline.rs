@@ -1976,6 +1976,24 @@ fn resolve_well_known_skills(
     }))
 }
 
+fn fetched_from_resolved(
+    request: &SourceRequest,
+    resolved: Result<ResolvedSkills>,
+) -> FetchedSource {
+    match resolved {
+        Ok(resolved) => FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: Some(resolved),
+            error: None,
+        },
+        Err(error) => FetchedSource {
+            parsed: request.parsed.clone(),
+            resolved: None,
+            error: Some(error.message),
+        },
+    }
+}
+
 pub fn fetch_source(request: &SourceRequest) -> Result<FetchedSource> {
     let include_internal = request.include_internal || !request.skills.is_empty();
     let resolved = if request.parsed.kind == SourceKind::WellKnown {
@@ -2009,18 +2027,7 @@ pub fn fetch_source(request: &SourceRequest) -> Result<FetchedSource> {
             },
         )
     };
-    Ok(match resolved {
-        Ok(resolved) => FetchedSource {
-            parsed: request.parsed.clone(),
-            resolved: Some(resolved),
-            error: None,
-        },
-        Err(error) => FetchedSource {
-            parsed: request.parsed.clone(),
-            resolved: None,
-            error: Some(error.message),
-        },
-    })
+    Ok(fetched_from_resolved(request, resolved))
 }
 
 pub fn fetch_sources(requests: &[SourceRequest]) -> Vec<FetchedSource> {
@@ -2141,18 +2148,7 @@ fn fetch_source_with_shared(request: &SourceRequest, shared: Option<PathBuf>) ->
             ..Default::default()
         },
     );
-    match resolved {
-        Ok(resolved) => FetchedSource {
-            parsed: request.parsed.clone(),
-            resolved: Some(resolved),
-            error: None,
-        },
-        Err(error) => FetchedSource {
-            parsed: request.parsed.clone(),
-            resolved: None,
-            error: Some(error.message),
-        },
-    }
+    fetched_from_resolved(request, resolved)
 }
 
 pub fn install_fetched(

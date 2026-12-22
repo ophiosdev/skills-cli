@@ -1,9 +1,11 @@
 use crate::diagnostics::{Diagnostic, Result};
 use crate::lock::file::{invalid_lock_diagnostic, read_lock_json, write_serializable_lock};
 use crate::skills::sanitize::sanitize_name;
+use crate::types::Skill;
+use crate::utils::paths::{normalize_path, resolve_path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -73,38 +75,6 @@ fn base_dir(cwd: Option<&Path>) -> PathBuf {
         Some(path) => path.to_path_buf(),
         None => std::env::current_dir().unwrap_or_default(),
     }
-}
-
-/// Lexically resolve `candidate` against `base` and normalize `.`/`..`.
-pub(crate) fn resolve_path(base: &Path, candidate: &Path) -> PathBuf {
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        base.join(candidate)
-    };
-    normalize_path(&joined)
-}
-
-pub(crate) fn normalize_path(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
-    };
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
 }
 
 fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
@@ -480,6 +450,29 @@ pub fn lock_change_reason(
         ));
     }
     None
+}
+
+pub(crate) fn frozen_lockfile_changes(
+    selected: &[Skill],
+    wellknown_names: &HashSet<String>,
+    lock: &LocalSkillLockFile,
+    hash_of: impl Fn(&Skill) -> String,
+    display_name_of: impl Fn(&Skill) -> String,
+) -> Vec<String> {
+    let mut changes: Vec<String> = Vec::new();
+    for skill in selected {
+        if wellknown_names.contains(&display_name_of(skill)) {
+            continue;
+        }
+        let compare = LocalSkillLockEntry {
+            computed_hash: hash_of(skill),
+            ..Default::default()
+        };
+        if let Some(reason) = lock_change_reason(lock, &skill.name, &compare) {
+            changes.push(reason);
+        }
+    }
+    changes
 }
 
 pub fn frozen_lockfile_error(changes: &[String]) -> Diagnostic {

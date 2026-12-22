@@ -284,7 +284,7 @@ fn get_repo_local_vars() -> Vec<String> {
 
 /// `parseInt(s, 10)` prefix parsing (upstream): leading whitespace, an
 /// optional sign, then at least one ASCII digit; `None` for NaN.
-fn parse_int_prefix(raw: &str) -> Option<i64> {
+pub(crate) fn parse_int_prefix(raw: &str) -> Option<i64> {
     let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace());
     let (sign, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (-1i64, rest),
