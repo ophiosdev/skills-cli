@@ -278,7 +278,7 @@ pub fn get_agent_base_dir(
     let skills_dir = definitions::get_agent(agent_type)
         .map(|a| a.skills_dir)
         .unwrap_or_default();
-    definitions::join_spec_path(&base, skills_dir)
+    definitions::join_spec_path(&base, &skills_dir)
 }
 
 pub fn find_category_dir_skills(path: &Path) -> Vec<String> {
