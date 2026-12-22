@@ -3,6 +3,7 @@ use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use skills::types::AgentType;
 use std::ffi::OsString;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -50,25 +51,27 @@ fn uses_documented_project_and_global_directories() {
     let agent = get_agent(AgentType::Kimchi).unwrap();
     assert_eq!(agent.name, "kimchi");
     assert_eq!(agent.display_name, "Kimchi");
-    assert_eq!(agent.skills_dir, ".kimchi/skills");
     assert_eq!(
-        agent.global_skills_dir,
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".kimchi{MAIN_SEPARATOR}skills"))
+    );
+    assert_eq!(
+        agent.global_skills_dir.as_deref().map(Path::new),
         Some(
             home.path()
                 .join(".config")
                 .join("kimchi")
                 .join("harness")
-                .join("skills")
-                .to_string_lossy()
-                .into_owned()
+                .join("skills"),
         )
+        .as_deref()
     );
 }
 
 #[test]
 fn detects_kimchi_from_config_directory() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".config/kimchi")).unwrap();
+    std::fs::create_dir_all(home.path().join(format!(".config{MAIN_SEPARATOR}kimchi"))).unwrap();
     assert!(is_kimchi_installed(Some(home.path())));
 }
 
@@ -83,13 +86,13 @@ fn discovers_kimchi_and_standard_project_skills() {
     let project = tempfile::tempdir().unwrap();
     for (dir, name, description, heading) in [
         (
-            ".kimchi/skills/kimchi-skill",
+            format!(".kimchi{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}kimchi-skill"),
             "kimchi-skill",
             "kimchi-skill test skill",
             "kimchi-skill",
         ),
         (
-            "skills/standard-skill",
+            format!("skills{MAIN_SEPARATOR}standard-skill"),
             "standard-skill",
             "standard-skill test skill",
             "standard-skill",

@@ -2,17 +2,21 @@ use skills::agents::definitions::{get_agent, is_minimax_code_installed};
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use skills::types::AgentType;
+use std::path::{Path, MAIN_SEPARATOR};
 
 #[test]
 fn uses_documented_project_and_global_directories() {
     let agent = get_agent(AgentType::MinimaxCode).unwrap();
     assert_eq!(agent.name, "minimax-code");
     assert_eq!(agent.display_name, "MiniMax Code");
-    assert_eq!(agent.skills_dir, ".minimax/skills");
+    assert_eq!(
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".minimax{MAIN_SEPARATOR}skills"))
+    );
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME set by test runner"));
     assert_eq!(
-        agent.global_skills_dir.as_deref(),
-        Some(home.join(".minimax").join("skills").to_str().unwrap())
+        agent.global_skills_dir.as_deref().map(Path::new),
+        Some(home.join(".minimax").join("skills")).as_deref()
     );
 }
 
@@ -46,12 +50,12 @@ fn discovers_minimax_and_standard_project_skills() {
     let project = tempfile::tempdir().unwrap();
     for (dir, name, description) in [
         (
-            ".minimax/skills/minimax-skill",
+            format!(".minimax{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}minimax-skill"),
             "minimax-skill",
             "minimax-skill test skill",
         ),
         (
-            "skills/standard-skill",
+            format!("skills{MAIN_SEPARATOR}standard-skill"),
             "standard-skill",
             "standard-skill test skill",
         ),

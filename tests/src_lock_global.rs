@@ -4,7 +4,7 @@ use skills::lock::global::{
     SkillLockEntry,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::{Mutex, OnceLock};
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -214,7 +214,7 @@ fn refuses_to_rewrite_invalid_lock_contents() {
 #[test]
 fn propagates_lock_read_errors_other_than_missing_file() {
     with_state_home(|home| {
-        fs::create_dir_all(home.join("skills/.skill-lock.json")).unwrap();
+        fs::create_dir_all(home.join(format!("skills{MAIN_SEPARATOR}.skill-lock.json"))).unwrap();
         assert!(read_skill_lock().is_err());
     });
 }

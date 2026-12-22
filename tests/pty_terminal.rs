@@ -13,7 +13,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::io::RawFd;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -342,7 +342,11 @@ fn pty_add_multiselect_ctrl_c_restores_terminal() {
     assert!(text(&out).contains(SHOW_CURSOR), "cursor not re-shown");
     assert!(child.is_cooked(), "terminal not cooked after Ctrl+C");
     assert!(
-        !project.join(".agents/skills/alpha/SKILL.md").exists(),
+        !project
+            .join(format!(
+                ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+            ))
+            .exists(),
         "nothing may be installed after cancel"
     );
 }
@@ -361,7 +365,11 @@ fn pty_remove_multiselect_ctrl_c_restores_terminal() {
         &project,
         &home,
     );
-    assert!(project.join(".agents/skills/alpha/SKILL.md").exists());
+    assert!(project
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
 
     let mut child = PtyChild::spawn(&[BIN, "remove"], &project, &home);
     let mut out: Vec<u8> = Vec::new();
@@ -383,7 +391,11 @@ fn pty_remove_multiselect_ctrl_c_restores_terminal() {
     assert!(text(&out).contains(SHOW_CURSOR), "cursor not re-shown");
     assert!(child.is_cooked(), "terminal not cooked after Ctrl+C");
     assert!(
-        project.join(".agents/skills/alpha/SKILL.md").exists(),
+        project
+            .join(format!(
+                ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+            ))
+            .exists(),
         "skill must survive cancel"
     );
 }
@@ -434,7 +446,11 @@ fn pty_remove_queued_enter_does_not_autosubmit_confirm_and_toggle_works() {
         text(&out)
     );
     assert!(
-        project.join(".agents/skills/alpha/SKILL.md").exists(),
+        project
+            .join(format!(
+                ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+            ))
+            .exists(),
         "skill removed by queued Enter"
     );
     assert!(!child.is_cooked(), "confirm must still be live/raw");
@@ -454,7 +470,11 @@ fn pty_remove_queued_enter_does_not_autosubmit_confirm_and_toggle_works() {
     assert!(text(&out).contains(SHOW_CURSOR), "cursor not re-shown");
     assert!(child.is_cooked(), "terminal not cooked after exit");
     assert!(
-        project.join(".agents/skills/alpha/SKILL.md").exists(),
+        project
+            .join(format!(
+                ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+            ))
+            .exists(),
         "skill must survive toggle-to-No cancel"
     );
     let _ = std::io::stdout().flush();

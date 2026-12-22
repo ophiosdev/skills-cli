@@ -24,7 +24,7 @@ use common::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -370,7 +370,7 @@ impl Fixture {
     fn installed(&self, name: &str) -> String {
         std::fs::read_to_string(
             self.project
-                .join(".agents/skills")
+                .join(format!(".agents{MAIN_SEPARATOR}skills"))
                 .join(name)
                 .join("SKILL.md"),
         )
@@ -504,8 +504,10 @@ fn gitea_download_restores_without_clone(url: &str, path: &str, body: Vec<u8>, e
     assert_eq!(entry["sourceUrl"], url);
     assert_eq!(entry["sourceType"], "download");
 
-    std::fs::remove_dir_all(fx.project.join(".agents/skills/alpha"))
-        .expect("delete installed alpha");
+    std::fs::remove_dir_all(fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .expect("delete installed alpha");
 
     let restored = run_cli(&["install"], Some(&fx.project), Some(&fx.env()), None, None);
     assert_eq!(restored.exit_code, 0, "{}", out(&restored));
@@ -596,8 +598,10 @@ fn restores_a_downloaded_skill_whose_folder_is_gone() {
     assert_eq!(added.exit_code, 0, "{}", out(&added));
     let locked = fx.lock_raw();
 
-    std::fs::remove_dir_all(fx.project.join(".agents/skills/alpha"))
-        .expect("delete installed alpha");
+    std::fs::remove_dir_all(fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .expect("delete installed alpha");
 
     let restored = run_cli(&["install"], Some(&fx.project), Some(&fx.env()), None, None);
     assert_eq!(restored.exit_code, 0, "{}", out(&restored));
@@ -668,7 +672,9 @@ fn locks_a_global_download_by_its_folder_hash_and_updates_it() {
     let added = fx.add(SKILL_URL, &["-g"]);
     assert_eq!(added.exit_code, 0, "{}", out(&added));
 
-    let global_lock_path: PathBuf = fx.home.join(".local/state/skills/.skill-lock.json");
+    let global_lock_path: PathBuf = fx.home.join(format!(
+        ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+    ));
     let global_lock: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&global_lock_path).expect("global lock"))
             .expect("parse global lock");
@@ -691,7 +697,9 @@ fn locks_a_global_download_by_its_folder_hash_and_updates_it() {
     );
     assert_eq!(updated.exit_code, 0, "{}", out(&updated));
     assert!(out(&updated).contains("Updated alpha"), "{}", out(&updated));
-    let installed = std::fs::read_to_string(fx.home.join(".agents/skills/alpha/SKILL.md"))
-        .expect("global installed alpha");
+    let installed = std::fs::read_to_string(fx.home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .expect("global installed alpha");
     assert!(installed.contains("# v2"));
 }

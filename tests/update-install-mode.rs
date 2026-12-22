@@ -1,6 +1,7 @@
 mod common;
 use common::*;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 use std::process::Command;
 
 fn commit(repo: &std::path::Path, message: &str) {
@@ -24,7 +25,7 @@ fn fixture() -> (
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     let repo = root.path().join("repo");
-    fs::create_dir_all(repo.join("skills/alpha")).unwrap();
+    fs::create_dir_all(repo.join(format!("skills{MAIN_SEPARATOR}alpha"))).unwrap();
     assert!(Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
@@ -32,7 +33,9 @@ fn fixture() -> (
         .unwrap()
         .success());
     write_file(
-        &repo.join("skills/alpha/SKILL.md"),
+        &repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
         "---\nname: alpha\ndescription: alpha\n---\nv1\n",
     );
     commit(&repo, "v1");
@@ -70,7 +73,9 @@ fn keeps_copied_skill_a_copy_after_update_reinstall() {
             .unwrap();
     assert_eq!(lock["skills"]["alpha"]["installMode"], "copy");
     write_file(
-        &repo.join("skills/alpha/SKILL.md"),
+        &repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
         "---\nname: alpha\ndescription: alpha\n---\nv2\n",
     );
     commit(&repo, "v2");
@@ -78,7 +83,9 @@ fn keeps_copied_skill_a_copy_after_update_reinstall() {
         run_cli(&["update", "-y"], Some(&project), None, None, None).exit_code,
         0
     );
-    let skill_dir = project.join(".claude/skills/alpha");
+    let skill_dir = project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    ));
     assert!(!fs::symlink_metadata(&skill_dir)
         .unwrap()
         .file_type()
@@ -93,7 +100,7 @@ fn records_copied_global_install_in_global_lock() {
     let (_root, project, repo, _) = fixture();
     let home = project.parent().unwrap().join("home");
     let env = env_of(&[("HOME", home.to_str().unwrap())]);
-    let skill = repo.join("skills/alpha");
+    let skill = repo.join(format!("skills{MAIN_SEPARATOR}alpha"));
     let result = run_cli(
         &[
             "add",
@@ -112,7 +119,10 @@ fn records_copied_global_install_in_global_lock() {
     );
     assert_eq!(result.exit_code, 0);
     let lock: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(home.join(".local/state/skills/.skill-lock.json")).unwrap(),
+        &fs::read_to_string(home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        )))
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(lock["skills"]["alpha"]["installMode"], "copy");

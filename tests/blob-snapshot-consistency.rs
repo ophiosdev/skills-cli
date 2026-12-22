@@ -18,7 +18,7 @@ use skills::sources::blob::{SkillSnapshotFile, TryBlobInstallOptions};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -493,7 +493,9 @@ fn real_git() -> PathBuf {
             return candidate;
         }
     }
-    PathBuf::from("/usr/bin/git")
+    PathBuf::from(format!(
+        "{MAIN_SEPARATOR}usr{MAIN_SEPARATOR}bin{MAIN_SEPARATOR}git"
+    ))
 }
 
 #[cfg(unix)]

@@ -16,7 +16,7 @@ use skills::sources::git::{cleanup_temp_dir, clone_repo, get_head_commit, CloneO
 use skills::sources::git_env::{
     git_env_for_other_repo, parse_git_config_parameters, GitConfigParameter,
 };
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
@@ -192,7 +192,7 @@ fn resolved(value: &str) -> String {
         match part {
             std::path::Component::CurDir => {}
             std::path::Component::Normal(os) => out.push(os),
-            std::path::Component::RootDir => out = PathBuf::from("/"),
+            std::path::Component::RootDir => out.push(part.as_os_str()),
             other => out.push(other.as_os_str()),
         }
     }
@@ -209,7 +209,11 @@ fn clones_when_environment_sets_git_exec_path() {
 
     env.set("GIT_EXEC_PATH", &git(&root, &root, &["--exec-path"]));
     let dir = clone_repo(&source_url, None, &CloneOptions::default()).expect("clone");
-    assert!(dir.join("skills/demo/SKILL.md").exists());
+    assert!(dir
+        .join(format!(
+            "skills{MAIN_SEPARATOR}demo{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
@@ -223,7 +227,11 @@ fn clones_when_environment_sets_git_template_dir() {
 
     env.set("GIT_TEMPLATE_DIR", &root.to_string_lossy());
     let dir = clone_repo(&source_url, None, &CloneOptions::default()).expect("clone");
-    assert!(dir.join("skills/demo/SKILL.md").exists());
+    assert!(dir
+        .join(format!(
+            "skills{MAIN_SEPARATOR}demo{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
@@ -239,7 +247,11 @@ fn clones_when_environment_sets_core_fsmonitor_config() {
     env.set("GIT_CONFIG_KEY_0", "core.fsmonitor");
     env.set("GIT_CONFIG_VALUE_0", "false");
     let dir = clone_repo(&source_url, None, &CloneOptions::default()).expect("clone");
-    assert!(dir.join("skills/demo/SKILL.md").exists());
+    assert!(dir
+        .join(format!(
+            "skills{MAIN_SEPARATOR}demo{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
@@ -561,7 +573,10 @@ fn template_filter_case(row: u32) {
 
     let dir = clone_repo(&source_url, None, &CloneOptions::default()).expect("clone");
     assert!(
-        dir.join("vendor/sub/trigger.txt").exists(),
+        dir.join(format!(
+            "vendor{MAIN_SEPARATOR}sub{MAIN_SEPARATOR}trigger.txt"
+        ))
+        .exists(),
         "explicit file-protocol opt-in must allow the submodule"
     );
     assert!(

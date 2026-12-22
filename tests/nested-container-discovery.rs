@@ -1,6 +1,7 @@
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 fn write_skill(root: &std::path::Path, rel: &str, name: &str) {
     let d = root.join(rel);
     fs::create_dir_all(&d).unwrap();
@@ -37,11 +38,20 @@ fn tree(paths: &[&str]) -> RepoTree {
 fn discovers_depth_three() {
     let d = tempfile::tempdir().unwrap();
     for (p, n) in [
-        ("skills/product-a/skill-one", "skill-one"),
-        ("skills/product-a/skill-two", "skill-two"),
-        ("skills/product-b/skill-three", "skill-three"),
+        (
+            format!("skills{MAIN_SEPARATOR}product-a{MAIN_SEPARATOR}skill-one"),
+            "skill-one",
+        ),
+        (
+            format!("skills{MAIN_SEPARATOR}product-a{MAIN_SEPARATOR}skill-two"),
+            "skill-two",
+        ),
+        (
+            format!("skills{MAIN_SEPARATOR}product-b{MAIN_SEPARATOR}skill-three"),
+            "skill-three",
+        ),
     ] {
-        write_skill(d.path(), p, n);
+        write_skill(d.path(), &p, n);
     }
     let mut names = discover_skills(d.path(), None, &Default::default())
         .unwrap()
@@ -54,8 +64,16 @@ fn discovers_depth_three() {
 #[test]
 fn discovers_mixed_flat_nested() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "skills/flat-skill", "flat-skill");
-    write_skill(d.path(), "skills/category/nested-skill", "nested-skill");
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}flat-skill"),
+        "flat-skill",
+    );
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}category{MAIN_SEPARATOR}nested-skill"),
+        "nested-skill",
+    );
     let mut names = discover_skills(d.path(), None, &Default::default())
         .unwrap()
         .iter()
@@ -67,8 +85,16 @@ fn discovers_mixed_flat_nested() {
 #[test]
 fn does_not_descend_below_skill() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "skills/foo", "outer-skill");
-    write_skill(d.path(), "skills/foo/inner", "inner-skill");
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}foo"),
+        "outer-skill",
+    );
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}foo{MAIN_SEPARATOR}inner"),
+        "inner-skill",
+    );
     let got = discover_skills(d.path(), None, &Default::default()).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].name, "outer-skill");
@@ -76,8 +102,18 @@ fn does_not_descend_below_skill() {
 #[test]
 fn skips_ignored_container_names() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "skills/node_modules/inner/pkg-skill", "pkg-skill");
-    write_skill(d.path(), "skills/real-category/real-skill", "real-skill");
+    write_skill(
+        d.path(),
+        &format!(
+            "skills{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}inner{MAIN_SEPARATOR}pkg-skill"
+        ),
+        "pkg-skill",
+    );
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}real-category{MAIN_SEPARATOR}real-skill"),
+        "real-skill",
+    );
     let got = discover_skills(d.path(), None, &Default::default()).unwrap();
     assert_eq!(
         got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -94,8 +130,19 @@ fn finds_priority_container_names_and_blob_paths() {
         ".codex/skills",
     ] {
         let d = tempfile::tempdir().unwrap();
-        write_skill(d.path(), "skills/standard-skill", "standard-skill");
-        write_skill(d.path(), &format!("{c}/agent-skill"), "agent-skill");
+        write_skill(
+            d.path(),
+            &format!("skills{MAIN_SEPARATOR}standard-skill"),
+            "standard-skill",
+        );
+        let container = std::path::Path::new(c)
+            .components()
+            .collect::<std::path::PathBuf>();
+        write_skill(
+            d.path(),
+            &format!("{}{MAIN_SEPARATOR}agent-skill", container.display()),
+            "agent-skill",
+        );
         let got = discover_skills(d.path(), None, &Default::default()).unwrap();
         let mut names = got.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
         names.sort();
@@ -112,7 +159,9 @@ fn discovers_nested_agent_container() {
     let d = tempfile::tempdir().unwrap();
     write_skill(
         d.path(),
-        ".agents/skills/category/agent-skill",
+        &format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}category{MAIN_SEPARATOR}agent-skill"
+        ),
         "agent-skill",
     );
     let got = discover_skills(d.path(), None, &Default::default()).unwrap();
@@ -123,10 +172,22 @@ fn discovers_nested_agent_container() {
 }
 #[test]
 fn ignores_locked_installed_skills() {
-    for c in [".agents/skills", ".augment/skills", "agent/skills"] {
+    for c in [
+        format!(".agents{MAIN_SEPARATOR}skills"),
+        format!(".augment{MAIN_SEPARATOR}skills"),
+        format!("agent{MAIN_SEPARATOR}skills"),
+    ] {
         let d = tempfile::tempdir().unwrap();
-        write_skill(d.path(), &format!("{c}/installed-skill"), "installed-skill");
-        write_skill(d.path(), "skills/source-skill", "source-skill");
+        write_skill(
+            d.path(),
+            &format!("{c}{MAIN_SEPARATOR}installed-skill"),
+            "installed-skill",
+        );
+        write_skill(
+            d.path(),
+            &format!("skills{MAIN_SEPARATOR}source-skill"),
+            "source-skill",
+        );
         fs::write(d.path().join("skills-lock.json"),r#"{"version":2,"skills":{"installed-skill":{"source":"owner/repo","sourceType":"github","skillPath":"skills/installed-skill/SKILL.md","computedHash":"hash"}}}"#).unwrap();
         let got = discover_skills(d.path(), None, &Default::default()).unwrap();
         assert_eq!(
@@ -138,7 +199,11 @@ fn ignores_locked_installed_skills() {
 #[test]
 fn keeps_unlocked_agent_skills() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), ".agents/skills/agent-skill", "agent-skill");
+    write_skill(
+        d.path(),
+        &format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}agent-skill"),
+        "agent-skill",
+    );
     let got = discover_skills(d.path(), None, &Default::default()).unwrap();
     assert_eq!(
         got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -148,8 +213,16 @@ fn keeps_unlocked_agent_skills() {
 #[test]
 fn does_not_depth_two_walk_repo_root() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "examples/category/example-skill", "example-skill");
-    write_skill(d.path(), "skills/real-skill", "real-skill");
+    write_skill(
+        d.path(),
+        &format!("examples{MAIN_SEPARATOR}category{MAIN_SEPARATOR}example-skill"),
+        "example-skill",
+    );
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}real-skill"),
+        "real-skill",
+    );
     let got = discover_skills(d.path(), None, &Default::default()).unwrap();
     assert_eq!(
         got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -161,10 +234,14 @@ fn full_depth_finds_beyond_container_limit() {
     let d = tempfile::tempdir().unwrap();
     write_skill(
         d.path(),
-        "skills/level-1/level-2/level-3/deep-skill",
+        &format!("skills{MAIN_SEPARATOR}level-1{MAIN_SEPARATOR}level-2{MAIN_SEPARATOR}level-3{MAIN_SEPARATOR}deep-skill"),
         "deep-skill",
     );
-    write_skill(d.path(), "skills/shallow", "shallow-skill");
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}shallow"),
+        "shallow-skill",
+    );
     let a = discover_skills(d.path(), None, &Default::default()).unwrap();
     assert_eq!(
         a.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -187,7 +264,11 @@ fn full_depth_finds_beyond_container_limit() {
 fn root_skill_short_circuits_default() {
     let d = tempfile::tempdir().unwrap();
     write_skill(d.path(), "", "root-skill");
-    write_skill(d.path(), "skills/category/nested", "nested-skill");
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}category{MAIN_SEPARATOR}nested"),
+        "nested-skill",
+    );
     let got = discover_skills(d.path(), None, &Default::default()).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].name, "root-skill");
@@ -250,7 +331,11 @@ fn blob_respects_subpath_filter() {
 #[test]
 fn discovers_augment_container() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), ".augment/skills/agent-skill", "agent-skill");
+    write_skill(
+        d.path(),
+        &format!(".augment{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}agent-skill"),
+        "agent-skill",
+    );
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,
         "agent-skill"
@@ -259,7 +344,11 @@ fn discovers_augment_container() {
 #[test]
 fn discovers_agent_container() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "agent/skills/agent-skill", "agent-skill");
+    write_skill(
+        d.path(),
+        &format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}agent-skill"),
+        "agent-skill",
+    );
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,
         "agent-skill"
@@ -268,7 +357,11 @@ fn discovers_agent_container() {
 #[test]
 fn discovers_data_container() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "data/skills/agent-skill", "agent-skill");
+    write_skill(
+        d.path(),
+        &format!("data{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}agent-skill"),
+        "agent-skill",
+    );
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,
         "agent-skill"
@@ -277,7 +370,11 @@ fn discovers_data_container() {
 #[test]
 fn discovers_tabnine_container() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), ".tabnine/agent/skills/agent-skill", "agent-skill");
+    write_skill(
+        d.path(),
+        &format!(".tabnine{MAIN_SEPARATOR}agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}agent-skill"),
+        "agent-skill",
+    );
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,
         "agent-skill"
@@ -286,7 +383,11 @@ fn discovers_tabnine_container() {
 #[test]
 fn discovers_codex_container() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), ".codex/skills/agent-skill", "agent-skill");
+    write_skill(
+        d.path(),
+        &format!(".codex{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}agent-skill"),
+        "agent-skill",
+    );
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,
         "agent-skill"
@@ -297,10 +398,14 @@ fn filters_locked_skills_from_augment_container() {
     let d = tempfile::tempdir().unwrap();
     write_skill(
         d.path(),
-        ".augment/skills/installed-skill",
+        &format!(".augment{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}installed-skill"),
         "installed-skill",
     );
-    write_skill(d.path(), "skills/source-skill", "source-skill");
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}source-skill"),
+        "source-skill",
+    );
     fs::write(d.path().join("skills-lock.json"),r#"{"version":2,"skills":{"installed-skill":{"source":"owner/repo","sourceType":"github","skillPath":"skills/installed-skill/SKILL.md","computedHash":"hash"}}}"#).unwrap();
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,
@@ -310,8 +415,16 @@ fn filters_locked_skills_from_augment_container() {
 #[test]
 fn filters_locked_skills_from_agent_container() {
     let d = tempfile::tempdir().unwrap();
-    write_skill(d.path(), "agent/skills/installed-skill", "installed-skill");
-    write_skill(d.path(), "skills/source-skill", "source-skill");
+    write_skill(
+        d.path(),
+        &format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}installed-skill"),
+        "installed-skill",
+    );
+    write_skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}source-skill"),
+        "source-skill",
+    );
     fs::write(d.path().join("skills-lock.json"),r#"{"version":2,"skills":{"installed-skill":{"source":"owner/repo","sourceType":"github","skillPath":"skills/installed-skill/SKILL.md","computedHash":"hash"}}}"#).unwrap();
     assert_eq!(
         discover_skills(d.path(), None, &Default::default()).unwrap()[0].name,

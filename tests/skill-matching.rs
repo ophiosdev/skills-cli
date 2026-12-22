@@ -3,6 +3,7 @@ use skills::skills::discovery::{
 };
 use skills::types::Skill;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 fn skill(name: &str, path: &str) -> Skill {
     Skill {
         name: name.into(),
@@ -16,17 +17,26 @@ fn names(v: &[Skill]) -> Vec<String> {
 }
 #[test]
 fn matches_exact_name() {
-    let ss = vec![skill("foo", "/tmp/skill")];
+    let ss = vec![skill(
+        "foo",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert_eq!(names(&filter_skills(&ss, &["foo".into()])), ["foo"]);
 }
 #[test]
 fn matches_case_insensitive_name() {
-    let ss = vec![skill("foo", "/tmp/skill")];
+    let ss = vec![skill(
+        "foo",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert_eq!(names(&filter_skills(&ss, &["FOO".into()])), ["foo"]);
 }
 #[test]
 fn matches_kebab_case_name() {
-    let ss = vec![skill("convex-best-practices", "/tmp/skill")];
+    let ss = vec![skill(
+        "convex-best-practices",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert_eq!(
         names(&filter_skills(&ss, &["convex-best-practices".into()])),
         ["convex-best-practices"]
@@ -34,14 +44,20 @@ fn matches_kebab_case_name() {
 }
 #[test]
 fn matches_multiple_names() {
-    let ss = vec![skill("foo", "/tmp/skill"), skill("bar", "/tmp/skill")];
+    let ss = vec![
+        skill("foo", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
+        skill("bar", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
+    ];
     let mut got = names(&filter_skills(&ss, &["foo".into(), "bar".into()]));
     got.sort();
     assert_eq!(got, ["bar", "foo"]);
 }
 #[test]
 fn matches_quoted_multiword_name() {
-    let ss = vec![skill("Convex Best Practices", "/tmp/skill")];
+    let ss = vec![skill(
+        "Convex Best Practices",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert_eq!(
         names(&filter_skills(&ss, &["Convex Best Practices".into()])),
         ["Convex Best Practices"]
@@ -49,7 +65,10 @@ fn matches_quoted_multiword_name() {
 }
 #[test]
 fn matches_quoted_multiword_name_case_insensitively() {
-    let ss = vec![skill("Convex Best Practices", "/tmp/skill")];
+    let ss = vec![skill(
+        "Convex Best Practices",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert_eq!(
         names(&filter_skills(&ss, &["convex best practices".into()])),
         ["Convex Best Practices"]
@@ -57,19 +76,31 @@ fn matches_quoted_multiword_name_case_insensitively() {
 }
 #[test]
 fn rejects_unquoted_multiword_args() {
-    let ss = vec![skill("Convex Best Practices", "/tmp/skill")];
+    let ss = vec![skill(
+        "Convex Best Practices",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert!(filter_skills(&ss, &["Convex".into(), "Best".into(), "Practices".into()]).is_empty());
 }
 #[test]
 fn rejects_partial_words() {
-    let ss = vec![skill("Convex Best Practices", "/tmp/skill")];
+    let ss = vec![skill(
+        "Convex Best Practices",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert!(filter_skills(&ss, &["Convex".into(), "Best".into()]).is_empty());
 }
 #[test]
 fn matches_space_and_underscore_slugs() {
     let ss = vec![
-        skill("Web Design Guidelines", "/tmp/skill"),
-        skill("pr_review", "/tmp/skill"),
+        skill(
+            "Web Design Guidelines",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill(
+            "pr_review",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
     ];
     assert_eq!(
         names(&filter_skills(
@@ -82,9 +113,18 @@ fn matches_space_and_underscore_slugs() {
 #[test]
 fn exact_name_wins_over_slug_match() {
     let ss = vec![
-        skill("Web Design Guidelines", "/tmp/skill"),
-        skill("pr_review", "/tmp/skill"),
-        skill("pr-review", "/tmp/skill"),
+        skill(
+            "Web Design Guidelines",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill(
+            "pr_review",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill(
+            "pr-review",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
     ];
     assert_eq!(
         names(&filter_skills(
@@ -96,7 +136,10 @@ fn exact_name_wins_over_slug_match() {
 }
 #[test]
 fn does_not_return_skill_twice_for_name_and_slug() {
-    let ss = vec![skill("pr_review", "/tmp/skill")];
+    let ss = vec![skill(
+        "pr_review",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    )];
     assert_eq!(
         names(&filter_skills(
             &ss,
@@ -107,11 +150,25 @@ fn does_not_return_skill_twice_for_name_and_slug() {
 }
 #[test]
 fn returns_empty_for_no_match() {
-    assert!(filter_skills(&[skill("foo", "/tmp/skill")], &["nonexistent".into()]).is_empty());
+    assert!(filter_skills(
+        &[skill(
+            "foo",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")
+        )],
+        &["nonexistent".into()]
+    )
+    .is_empty());
 }
 #[test]
 fn returns_empty_for_empty_selector_input() {
-    assert!(filter_skills(&[skill("foo", "/tmp/skill")], &[]).is_empty());
+    assert!(filter_skills(
+        &[skill(
+            "foo",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")
+        )],
+        &[]
+    )
+    .is_empty());
 }
 #[test]
 fn rejects_numeric_name() {
@@ -179,11 +236,20 @@ fn accepts_string_name_and_description() {
 #[test]
 fn direct_and_quoted_matching() {
     let ss = vec![
-        skill("convex-best-practices", "/tmp/skill"),
-        skill("Convex Best Practices", "/tmp/skill"),
-        skill("simple-skill", "/tmp/skill"),
-        skill("foo", "/tmp/skill"),
-        skill("bar", "/tmp/skill"),
+        skill(
+            "convex-best-practices",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill(
+            "Convex Best Practices",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill(
+            "simple-skill",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill("foo", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
+        skill("bar", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
     ];
     for (q, expected) in [
         (vec!["foo"], vec!["foo"]),
@@ -209,13 +275,22 @@ fn direct_and_quoted_matching() {
 #[test]
 fn slug_match_preference_and_dedup() {
     let ss = vec![
-        skill("Web Design Guidelines", "/tmp/skill"),
-        skill("pr_review", "/tmp/skill"),
+        skill(
+            "Web Design Guidelines",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
+        skill(
+            "pr_review",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+        ),
     ];
     let selectors = vec!["web-design-guidelines".into(), "pr-review".into()];
     assert_eq!(names(&filter_skills(&ss, &selectors)), names(&ss));
     let mut with = ss.clone();
-    with.push(skill("pr-review", "/tmp/skill"));
+    with.push(skill(
+        "pr-review",
+        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
+    ));
     let sels = vec!["pr-review".into(), "web-design-guidelines".into()];
     assert_eq!(
         names(&filter_skills(&with, &sels)),
@@ -235,12 +310,13 @@ fn parse_failures_blank_metadata_and_internal_skill() {
     let p = d.path().join("SKILL.md");
     for(content,valid)in[("---\nname: my-skill\ndescription: Configure the harness: Hooks, MCP Servers, Skills\n---\n\n# My Skill\n",false),("---\ndescription: A skill with no name\n---\n\n# No Name\n",false),("---\nname: nameless\n---\n\n# No Description\n",false),("---\nname: \"   \"\ndescription: A valid description\n---\n",false),("---\nname: \" valid-skill \"\ndescription: \" A valid description \"\n---\n",true),("---\nname: internal-skill\ndescription: An internal skill\nmetadata:\n  internal: true\n---\n\n# Internal Skill\n",false)]{fs::write(&p,content).unwrap();let got=parse_skill_md(&p,&ParseSkillMdOptions::default()).unwrap();assert_eq!(got.is_some(),valid);if let Some(s)=got{assert_eq!(s.name,"valid-skill");assert_eq!(s.description,"A valid description");assert_eq!(s.raw_content.as_deref(),Some(content));}}
     let missing = parse_skill_md(
-        &d.path().join("does-not-exist/SKILL.md"),
+        &d.path()
+            .join(format!("does-not-exist{MAIN_SEPARATOR}SKILL.md")),
         &ParseSkillMdOptions::default(),
     )
     .unwrap();
     assert!(missing.is_none());
-    let broken = d.path().join("skills/broken-skill");
+    let broken = d.path().join(format!("skills{MAIN_SEPARATOR}broken-skill"));
     fs::create_dir_all(&broken).unwrap();
     fs::write(broken.join("SKILL.md"),"---\nname: broken-skill\ndescription: Configure the harness: Hooks, MCP Servers, Skills\n---\n").unwrap();
     assert!(
@@ -252,7 +328,7 @@ fn parse_failures_blank_metadata_and_internal_skill() {
 #[test]
 fn yaml_error_is_skipped_once_during_discovery() {
     let d = tempfile::tempdir().unwrap();
-    let sd = d.path().join("skills/broken-skill");
+    let sd = d.path().join(format!("skills{MAIN_SEPARATOR}broken-skill"));
     fs::create_dir_all(&sd).unwrap();
     fs::write(sd.join("SKILL.md"),"---\nname: broken-skill\ndescription: Configure the harness: Hooks, MCP Servers, Skills\n---\n").unwrap();
     assert!(
@@ -297,8 +373,12 @@ fn blank_required_fields_cases() {
     assert!(parse_skill_md(&p, &ParseSkillMdOptions::default())
         .unwrap()
         .is_none());
-    let blank_dir = broken.path().join("skills/blank-skill");
-    let valid_dir = broken.path().join("skills/valid-skill");
+    let blank_dir = broken
+        .path()
+        .join(format!("skills{MAIN_SEPARATOR}blank-skill"));
+    let valid_dir = broken
+        .path()
+        .join(format!("skills{MAIN_SEPARATOR}valid-skill"));
     fs::create_dir_all(&blank_dir).unwrap();
     fs::create_dir_all(&valid_dir).unwrap();
     fs::write(

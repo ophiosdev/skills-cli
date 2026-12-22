@@ -3,6 +3,7 @@ use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use skills::types::AgentType;
 use std::ffi::OsString;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -50,24 +51,22 @@ fn uses_documented_project_and_global_directories() {
     let agent = get_agent(AgentType::PositAssistant).unwrap();
     assert_eq!(agent.name, "posit-assistant");
     assert_eq!(agent.display_name, "Posit Assistant");
-    assert_eq!(agent.skills_dir, ".posit/assistant/skills");
     assert_eq!(
-        agent.global_skills_dir,
-        Some(
-            home.path()
-                .join(".posit")
-                .join("assistant")
-                .join("skills")
-                .to_string_lossy()
-                .into_owned()
-        )
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(
+            ".posit{MAIN_SEPARATOR}assistant{MAIN_SEPARATOR}skills"
+        ))
+    );
+    assert_eq!(
+        agent.global_skills_dir.as_deref().map(Path::new),
+        Some(home.path().join(".posit").join("assistant").join("skills"),).as_deref()
     );
 }
 
 #[test]
 fn detects_posit_assistant_from_config_directory() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".posit/assistant")).unwrap();
+    std::fs::create_dir_all(home.path().join(format!(".posit{MAIN_SEPARATOR}assistant"))).unwrap();
     assert!(is_posit_assistant_installed(Some(home.path())));
 }
 
@@ -89,12 +88,14 @@ fn discovers_posit_and_standard_project_skills() {
     let project = tempfile::tempdir().unwrap();
     for (dir, name, description) in [
         (
-            ".posit/assistant/skills/posit-skill",
+            format!(
+                ".posit{MAIN_SEPARATOR}assistant{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}posit-skill"
+            ),
             "posit-skill",
             "posit-skill test skill",
         ),
         (
-            "skills/standard-skill",
+            format!("skills{MAIN_SEPARATOR}standard-skill"),
             "standard-skill",
             "standard-skill test skill",
         ),

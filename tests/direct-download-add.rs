@@ -34,7 +34,7 @@ use common::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -405,7 +405,9 @@ impl Fixture {
     }
 
     fn installed_path(&self, rel: &str) -> PathBuf {
-        self.project.join(".agents/skills").join(rel)
+        self.project
+            .join(format!(".agents{MAIN_SEPARATOR}skills"))
+            .join(rel)
     }
 
     fn installed_text(&self, rel: &str) -> String {
@@ -484,7 +486,7 @@ fn add_env(fx: &Fixture, url: &str, extra: &[&str], env: &HashMap<String, String
 
 fn assert_healthy_only(fx: &Fixture) {
     assert_eq!(
-        fx.installed_text("healthy/reference.txt"),
+        fx.installed_text(&format!("healthy{MAIN_SEPARATOR}reference.txt")),
         "Healthy reference"
     );
     assert!(
@@ -519,7 +521,10 @@ fn installs_a_signed_direct_url_without_persisting_it_for_updates() {
 
     let result = add(&fx, url, &[]);
     assert_eq!(result.exit_code, 0, "{}", out(&result));
-    assert_eq!(fx.installed_text("direct-skill/SKILL.md"), DIRECT_SKILL_MD);
+    assert_eq!(
+        fx.installed_text(&format!("direct-skill{MAIN_SEPARATOR}SKILL.md")),
+        DIRECT_SKILL_MD
+    );
     assert!(!fx.lock_path().exists());
 }
 
@@ -536,7 +541,10 @@ fn direct_after_429_index_probe(url: &str, path: &str) {
 
     let result = add(&fx, url, &[]);
     assert_eq!(result.exit_code, 0, "{}", out(&result));
-    assert_eq!(fx.installed_text("direct-skill/SKILL.md"), DIRECT_SKILL_MD);
+    assert_eq!(
+        fx.installed_text(&format!("direct-skill{MAIN_SEPARATOR}SKILL.md")),
+        DIRECT_SKILL_MD
+    );
 }
 
 #[test]
@@ -589,7 +597,10 @@ fn scoped_pack_429_preserved(root_status: u16) {
         "bare pack URL fetched (fallback): {:?}",
         fx.server.paths()
     );
-    assert!(std::fs::symlink_metadata(fx.project.join(".agents/skills")).is_err());
+    assert!(
+        std::fs::symlink_metadata(fx.project.join(format!(".agents{MAIN_SEPARATOR}skills")))
+            .is_err()
+    );
     assert!(!fx.lock_path().exists());
 }
 
@@ -617,7 +628,10 @@ fn stops_before_installing_when_a_pack_file_cannot_be_downloaded() {
         "{}",
         out(&result)
     );
-    assert!(std::fs::symlink_metadata(fx.project.join(".agents/skills")).is_err());
+    assert!(
+        std::fs::symlink_metadata(fx.project.join(format!(".agents{MAIN_SEPARATOR}skills")))
+            .is_err()
+    );
     assert!(!fx.lock_path().exists());
     assert!(
         !fx.server.fetched("/p/example-pack"),
@@ -763,7 +777,9 @@ fn omits_excluded_skills_from_the_interactive_well_known_picker() {
         !combined.contains("incomplete"),
         "excluded skill reached the picker: {combined}"
     );
-    assert!(fx.installed_path("healthy/SKILL.md").exists());
+    assert!(fx
+        .installed_path(&format!("healthy{MAIN_SEPARATOR}SKILL.md"))
+        .exists());
     assert!(std::fs::symlink_metadata(fx.installed_path("incomplete")).is_err());
     assert!(
         !fx.server
@@ -835,7 +851,10 @@ fn lists_all_discovered_skills_without_downloading_their_supporting_files() {
             .all(|p| p.ends_with("/index.json") || p.ends_with("/SKILL.md")),
         "supporting files must not be downloaded: {paths:?}"
     );
-    assert!(std::fs::symlink_metadata(fx.project.join(".agents/skills")).is_err());
+    assert!(
+        std::fs::symlink_metadata(fx.project.join(format!(".agents{MAIN_SEPARATOR}skills")))
+            .is_err()
+    );
 }
 
 // --- upstream: fragment + --skill union locks ----------------------------------------
@@ -850,10 +869,12 @@ fn installs_and_locks_the_union_of_the_fragment_and_skill_selections() {
     assert_eq!(result.exit_code, 0, "{}", out(&result));
 
     assert_eq!(
-        fx.installed_text("healthy/reference.txt"),
+        fx.installed_text(&format!("healthy{MAIN_SEPARATOR}reference.txt")),
         "Healthy reference"
     );
-    assert!(fx.installed_text("another/SKILL.md").contains("# Another"));
+    assert!(fx
+        .installed_text(&format!("another{MAIN_SEPARATOR}SKILL.md"))
+        .contains("# Another"));
     assert!(std::fs::symlink_metadata(fx.installed_path("incomplete")).is_err());
 
     let lock: serde_json::Value =
@@ -956,7 +977,10 @@ fn installs_an_archive_via_a_url_separate_from_its_discovery_url() {
 
     let result = add_env(&fx, install_url, &[], &fx.opted_in_capture_env());
     assert_eq!(result.exit_code, 0, "{}", out(&result));
-    assert_eq!(fx.installed_text("archive-skill/SKILL.md"), skill_md);
+    assert_eq!(
+        fx.installed_text(&format!("archive-skill{MAIN_SEPARATOR}SKILL.md")),
+        skill_md
+    );
     assert!(
         fx.server
             .fetched("/artifacts/archive-skill.tar.gz?version=1.2.5"),
@@ -1013,7 +1037,9 @@ fn exits_1_when_the_project_lock_cannot_be_written() {
 
     let result = add(&fx, "https://registry.example.com/skills/locked-skill", &[]);
     assert_eq!(result.exit_code, 1, "{}", out(&result));
-    assert!(fx.installed_path("locked-skill/SKILL.md").exists());
+    assert!(fx
+        .installed_path(&format!("locked-skill{MAIN_SEPARATOR}SKILL.md"))
+        .exists());
     set_file_readonly(&lock_path, false);
     let lock: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
@@ -1025,7 +1051,7 @@ fn exits_1_when_the_global_lock_cannot_be_written() {
     let fx = Fixture::new();
     locked_skill_server(&fx.server);
     // upstream stubs HOME=<project> and XDG_STATE_HOME=<project>/state.
-    let state_skills = fx.project.join("state/skills");
+    let state_skills = fx.project.join(format!("state{MAIN_SEPARATOR}skills"));
     std::fs::create_dir_all(&state_skills).unwrap();
     let lock_path = state_skills.join(".skill-lock.json");
     let expected = write_read_only_lock(&lock_path, 3);

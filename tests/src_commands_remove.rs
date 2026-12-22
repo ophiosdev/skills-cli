@@ -13,7 +13,7 @@
 mod common;
 use common::*;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 /// upstream `createTestSkill(name, description, targetSkillsDir)`: creates
 /// `<targetSkillsDir>/<name>/SKILL.md`, returns the skill dir.
@@ -24,7 +24,7 @@ fn create_skill(skills_dir: &Path, name: &str, description: &str) -> PathBuf {
 }
 
 fn skills_dir(project: &Path) -> PathBuf {
-    project.join(".agents/skills")
+    project.join(format!(".agents{MAIN_SEPARATOR}skills"))
 }
 
 fn create_agent_skills_dir(project: &Path, agent: &str) -> PathBuf {
@@ -102,7 +102,9 @@ fn home_env(home: &Path) -> std::collections::HashMap<String, String> {
 
 /// Global (v3) lock entry as written by the upstream global-scope cases.
 fn write_global_lock(home: &Path, skills: Value) -> PathBuf {
-    let lock_path = home.join(".local/state/skills/.skill-lock.json");
+    let lock_path = home.join(format!(
+        ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+    ));
     write_file(
         &lock_path,
         &serde_json::json!({ "version": 3, "skills": skills }).to_string(),
@@ -402,7 +404,9 @@ fn keeps_the_selected_skill_visible_before_an_interactive_quiet_confirmation() {
         "stderr={}",
         result.stderr
     );
-    assert!(skills_dir(d.path()).join("managed/SKILL.md").exists());
+    assert!(skills_dir(d.path())
+        .join(format!("managed{MAIN_SEPARATOR}SKILL.md"))
+        .exists());
 }
 
 // ---------------------------------------------------------------------------
@@ -429,8 +433,12 @@ fn should_remove_specific_skill_by_name_with_y_flag() {
     );
 
     assert!(gone(&skills_dir(d.path()).join("skill-one")));
-    assert!(gone(&d.path().join(".claude/skills/skill-one")));
-    assert!(gone(&d.path().join(".cline/skills/skill-one")));
+    assert!(gone(&d.path().join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-one"
+    ))));
+    assert!(gone(&d.path().join(format!(
+        ".cline{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-one"
+    ))));
     assert!(skills_dir(d.path()).join("skill-two").exists());
     assert!(skills_dir(d.path()).join("skill-three").exists());
 }
@@ -949,7 +957,7 @@ fn should_remove_a_skill_from_the_isolated_global_home() {
     let d = project();
     let home = d.path().join("home");
     let global_skill_dir = create_skill(
-        &home.join(".agents/skills"),
+        &home.join(format!(".agents{MAIN_SEPARATOR}skills")),
         "global-skill",
         "A global skill",
     );
@@ -977,8 +985,11 @@ fn should_remove_a_sanitized_folder_and_its_exact_global_lock_key() {
     let d = project();
     let p = d.path();
     let home = p.join("home");
-    let global_skill_dir =
-        create_skill(&home.join(".agents/skills"), "ce-review", "A plugin skill");
+    let global_skill_dir = create_skill(
+        &home.join(format!(".agents{MAIN_SEPARATOR}skills")),
+        "ce-review",
+        "A plugin skill",
+    );
     let lock_path = write_global_lock(
         &home,
         serde_json::json!({
@@ -1020,8 +1031,14 @@ fn should_remove_a_sanitized_folder_and_its_exact_global_lock_key() {
 fn refuses_to_remove_a_globally_tracked_skill_and_points_to_g() {
     let d = project();
     let home = d.path().join("home");
-    let skill_dir = create_skill(&home.join(".agents/skills"), "grilling", "A skill");
-    let lock_path = home.join(".local/state/skills/.skill-lock.json");
+    let skill_dir = create_skill(
+        &home.join(format!(".agents{MAIN_SEPARATOR}skills")),
+        "grilling",
+        "A skill",
+    );
+    let lock_path = home.join(format!(
+        ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+    ));
     let lock = r#"{"version":3,"skills":{"grilling":{"source":"mattpocock/skills","sourceType":"github","sourceUrl":"https://github.com/mattpocock/skills","skillFolderHash":"somehash","installedAt":"2026-10-01T00:00:00.000Z","updatedAt":"2026-10-01T00:00:00.000Z"}}}"#;
     write_file(&lock_path, lock);
 
@@ -1054,7 +1071,11 @@ fn refuses_to_remove_a_globally_tracked_skill_and_points_to_g() {
 fn removes_a_skill_tracked_in_a_project_lock_that_lives_in_home() {
     let d = project();
     let home = d.path().join("home");
-    let skill_dir = create_skill(&home.join(".agents/skills"), "grilling", "A skill");
+    let skill_dir = create_skill(
+        &home.join(format!(".agents{MAIN_SEPARATOR}skills")),
+        "grilling",
+        "A skill",
+    );
     let local_lock_path = home.join("skills-lock.json");
     write_file(
         &local_lock_path,
@@ -1089,11 +1110,17 @@ fn should_not_offer_an_agent_internal_dot_directory_as_an_installed_skill() {
     let d = project();
     let p = d.path();
     let home = p.join("home");
-    let real_skill_dir = create_skill(&home.join(".agents/skills"), "real-skill", "A real skill");
+    let real_skill_dir = create_skill(
+        &home.join(format!(".agents{MAIN_SEPARATOR}skills")),
+        "real-skill",
+        "A real skill",
+    );
 
     // Codex ships its own bundled skills in $CODEX_HOME/skills/.system.
     // It is not something this CLI installed, so it must not be removable.
-    let codex_system_dir = home.join(".codex/skills/.system");
+    let codex_system_dir = home.join(format!(
+        ".codex{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.system"
+    ));
     std::fs::create_dir_all(codex_system_dir.join("imagegen")).unwrap();
     write_file(&codex_system_dir.join(".codex-system-skills.marker"), "");
 
@@ -1175,9 +1202,17 @@ fn should_ignore_directories_without_a_skill_md_when_scanning_agent_skill_dirs()
 
     // A source repo laid out like `skills/<category>/<skill>/SKILL.md`.
     // `skills/` is also OpenClaw's project install dir, so it gets scanned.
-    std::fs::create_dir_all(p.join("skills/templates")).unwrap();
-    write_file(&p.join("skills/templates/base.md"), "authoring template");
-    std::fs::create_dir_all(p.join("skills/.experimental/wip-skill")).unwrap();
+    std::fs::create_dir_all(p.join(format!("skills{MAIN_SEPARATOR}templates"))).unwrap();
+    write_file(
+        &p.join(format!(
+            "skills{MAIN_SEPARATOR}templates{MAIN_SEPARATOR}base.md"
+        )),
+        "authoring template",
+    );
+    std::fs::create_dir_all(p.join(format!(
+        "skills{MAIN_SEPARATOR}.experimental{MAIN_SEPARATOR}wip-skill"
+    )))
+    .unwrap();
 
     let result = run_cli(&["remove", "--all"], Some(p), None, None, None);
 
@@ -1187,8 +1222,16 @@ fn should_ignore_directories_without_a_skill_md_when_scanning_agent_skill_dirs()
         "stdout={}",
         result.stdout
     );
-    assert!(p.join("skills/templates/base.md").exists());
-    assert!(p.join("skills/.experimental/wip-skill").exists());
+    assert!(p
+        .join(format!(
+            "skills{MAIN_SEPARATOR}templates{MAIN_SEPARATOR}base.md"
+        ))
+        .exists());
+    assert!(p
+        .join(format!(
+            "skills{MAIN_SEPARATOR}.experimental{MAIN_SEPARATOR}wip-skill"
+        ))
+        .exists());
     assert!(gone(&skills_dir(p).join("installed-skill")));
 }
 
@@ -1210,7 +1253,7 @@ fn all_removes_tracked_and_lock_only_entries_skips_untracked_dirs() {
     symlink(&tracked_dir, &claude_link);
     let mine_dir = create_skill(&skills_dir(p), "mine", "A test skill called mine");
     let other_dir = create_skill(
-        &p.join(".claude/skills"),
+        &p.join(format!(".claude{MAIN_SEPARATOR}skills")),
         "other-mine",
         "A test skill called other-mine",
     );
@@ -1334,7 +1377,9 @@ fn remove_all_keeps_the_repos_own_skills_source_after_installing_it() {
         read(&source_dir.join("notes.md")),
         "uncommitted work in progress"
     );
-    assert!(gone(&p.join(".claude/skills/my-skill")));
+    assert!(gone(&p.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
+    ))));
     assert!(gone(&skills_dir(p).join("my-skill")));
     assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
 }
@@ -1390,7 +1435,7 @@ fn removes_an_unmodified_openclaw_copy_install() {
         "stdout={} stderr={}",
         add.stdout, add.stderr
     );
-    let copy_dir = p.join("skills/copied-skill");
+    let copy_dir = p.join(format!("skills{MAIN_SEPARATOR}copied-skill"));
     let meta = std::fs::symlink_metadata(&copy_dir).expect("copy dir should exist");
     assert!(meta.is_dir() && !meta.file_type().is_symlink());
 
@@ -1400,7 +1445,9 @@ fn removes_an_unmodified_openclaw_copy_install() {
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(!combined.contains("Kept"), "combined={combined}");
     assert!(gone(&copy_dir));
-    assert!(source_root.join("copied-skill/SKILL.md").exists());
+    assert!(source_root
+        .join(format!("copied-skill{MAIN_SEPARATOR}SKILL.md"))
+        .exists());
     assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
 }
 
@@ -1429,7 +1476,7 @@ fn keeps_an_openclaw_copy_install_that_was_edited_after_install() {
         "stdout={} stderr={}",
         add.stdout, add.stderr
     );
-    let copy_dir = p.join("skills/copied-skill");
+    let copy_dir = p.join(format!("skills{MAIN_SEPARATOR}copied-skill"));
     write_file(&copy_dir.join("local-edit.md"), "edited in place");
 
     let result = run_cli(&["remove", "copied-skill", "-y"], Some(p), None, None, None);
@@ -1748,7 +1795,9 @@ fn subset_keeps_the_lock_entry_when_another_agent_still_uses_the_skill() {
     make_skill(&canonical, skill_name, "shared between two agents");
 
     // Claude Code's own copy, the one being removed.
-    let claude_copy = project_dir.join(".claude/skills").join(skill_name);
+    let claude_copy = project_dir
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     make_skill(&claude_copy, skill_name, "shared between two agents");
 
     let lock_path = project_dir.join("skills-lock.json");
@@ -1795,12 +1844,16 @@ fn subset_removes_canonical_copy_and_lock_entry_when_g_a_targets_a_canonical_age
     let p = d.path();
     let fake_home = subset_home(p);
     let skill_name = "webapp-testing";
-    std::fs::create_dir_all(fake_home.join(".pi/agent")).unwrap();
+    std::fs::create_dir_all(fake_home.join(format!(".pi{MAIN_SEPARATOR}agent"))).unwrap();
 
-    let canonical = fake_home.join(".agents/skills").join(skill_name);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     make_skill(&canonical, skill_name, "shared skill");
 
-    let claude_link = fake_home.join(".claude/skills").join(skill_name);
+    let claude_link = fake_home
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     symlink(&canonical, &claude_link);
 
     let lock_path = write_global_lock_one(
@@ -1849,16 +1902,24 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
     let p = d.path();
     let fake_home = subset_home(p);
     let skill_name = "webapp-testing";
-    std::fs::create_dir_all(fake_home.join(".pi/agent")).unwrap();
-    std::fs::create_dir_all(fake_home.join(".codeium/windsurf")).unwrap();
+    std::fs::create_dir_all(fake_home.join(format!(".pi{MAIN_SEPARATOR}agent"))).unwrap();
+    std::fs::create_dir_all(fake_home.join(format!(".codeium{MAIN_SEPARATOR}windsurf"))).unwrap();
 
-    let canonical = fake_home.join(".agents/skills").join(skill_name);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     make_skill(&canonical, skill_name, "shared skill");
 
-    let claude_link = fake_home.join(".claude/skills").join(skill_name);
+    let claude_link = fake_home
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill_name);
     symlink(&canonical, &claude_link);
 
-    let windsurf_link = fake_home.join(".codeium/windsurf/skills").join(skill_name);
+    let windsurf_link = fake_home
+        .join(format!(
+            ".codeium{MAIN_SEPARATOR}windsurf{MAIN_SEPARATOR}skills"
+        ))
+        .join(skill_name);
     symlink(&canonical, &windsurf_link);
 
     let lock_path = write_global_lock_one(
@@ -1921,15 +1982,19 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
     let poisoned_key = "\u{1b}]52;c;cHdu\u{7}evil-skill";
     let sanitized_dir = "52-c-chdu-evil-skill";
     let project_dir = fake_home.join("project");
-    std::fs::create_dir_all(fake_home.join(".codeium/windsurf")).unwrap();
-    std::fs::create_dir_all(project_dir.join(".claude/skills")).unwrap();
-    std::fs::create_dir_all(project_dir.join(".windsurf/skills")).unwrap();
+    std::fs::create_dir_all(fake_home.join(format!(".codeium{MAIN_SEPARATOR}windsurf"))).unwrap();
+    std::fs::create_dir_all(project_dir.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
+    std::fs::create_dir_all(project_dir.join(format!(".windsurf{MAIN_SEPARATOR}skills"))).unwrap();
 
     let canonical = skills_dir(&project_dir).join(sanitized_dir);
     make_skill(&canonical, sanitized_dir, "shared skill");
-    let claude_link = project_dir.join(".claude/skills").join(sanitized_dir);
+    let claude_link = project_dir
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(sanitized_dir);
     symlink(&canonical, &claude_link);
-    let windsurf_link = project_dir.join(".windsurf/skills").join(sanitized_dir);
+    let windsurf_link = project_dir
+        .join(format!(".windsurf{MAIN_SEPARATOR}skills"))
+        .join(sanitized_dir);
     symlink(&canonical, &windsurf_link);
 
     let lock_path = project_dir.join("skills-lock.json");
@@ -1982,15 +2047,17 @@ fn mirrored_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = project();
     let p = d.path();
     let fake_home = p.join("home");
-    std::fs::create_dir_all(fake_home.join(".gemini/antigravity")).unwrap();
-    std::fs::create_dir_all(fake_home.join(".gemini/config")).unwrap();
+    std::fs::create_dir_all(fake_home.join(format!(".gemini{MAIN_SEPARATOR}antigravity"))).unwrap();
+    std::fs::create_dir_all(fake_home.join(format!(".gemini{MAIN_SEPARATOR}config"))).unwrap();
     std::fs::create_dir_all(fake_home.join(".claude")).unwrap();
 
-    let canonical_skills_dir = fake_home.join(".agents/skills");
+    let canonical_skills_dir = fake_home.join(format!(".agents{MAIN_SEPARATOR}skills"));
     std::fs::create_dir_all(&canonical_skills_dir).unwrap();
     symlink(
         &canonical_skills_dir,
-        &fake_home.join(".gemini/config/skills"),
+        &fake_home.join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        )),
     );
 
     let canonical = canonical_skills_dir.join(MIRRORED_SKILL);
@@ -2002,7 +2069,9 @@ fn mirrored_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
 
     // A second agent keeps the skill installed, so the canonical cleanup at the
     // end of the removal loop must stay out of the way of these assertions.
-    let claude_copy = fake_home.join(".claude/skills").join(MIRRORED_SKILL);
+    let claude_copy = fake_home
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(MIRRORED_SKILL);
     make_skill(
         &claude_copy,
         MIRRORED_SKILL,
@@ -2024,7 +2093,9 @@ fn mirrored_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
 /// Replace the canonical dir with a symlink to a dotfiles copy (upstream cases 2-3).
 #[cfg(unix)]
 fn symlink_canonical_to_dotfiles(fake_home: &Path, test_root: &Path) -> PathBuf {
-    let canonical = fake_home.join(".agents/skills").join(MIRRORED_SKILL);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(MIRRORED_SKILL);
     let source = test_root.join("dotfiles").join(MIRRORED_SKILL);
     std::fs::create_dir_all(test_root.join("dotfiles")).unwrap();
     std::fs::rename(&canonical, &source).unwrap();
@@ -2053,11 +2124,15 @@ fn mirror_does_not_delete_the_canonical_skill_through_the_symlinked_parent_direc
     );
 
     assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
-    let canonical = fake_home.join(".agents/skills").join(MIRRORED_SKILL);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(MIRRORED_SKILL);
     assert!(canonical.exists());
     assert!(canonical.join("SKILL.md").exists());
     assert!(fake_home
-        .join(".gemini/config/skills")
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        ))
         .join(MIRRORED_SKILL)
         .join("SKILL.md")
         .exists());
@@ -2070,7 +2145,9 @@ fn mirror_does_not_delete_the_canonical_skill_through_the_symlinked_parent_direc
 fn mirror_does_not_unlink_a_canonical_skill_that_is_itself_a_symlink() {
     let (d, fake_home, lock_path) = mirrored_fixture();
     let source = symlink_canonical_to_dotfiles(&fake_home, d.path());
-    let canonical = fake_home.join(".agents/skills").join(MIRRORED_SKILL);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(MIRRORED_SKILL);
 
     let result = run_cli(
         &[
@@ -2098,7 +2175,9 @@ fn mirror_does_not_unlink_a_canonical_skill_that_is_itself_a_symlink() {
 fn mirror_removes_a_symlinked_canonical_skill_without_touching_its_target_once_no_agent_uses_it() {
     let (d, fake_home, lock_path) = mirrored_fixture();
     let source = symlink_canonical_to_dotfiles(&fake_home, d.path());
-    let canonical = fake_home.join(".agents/skills").join(MIRRORED_SKILL);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(MIRRORED_SKILL);
 
     let result = run_cli(
         &["remove", MIRRORED_SKILL, "--global", "-y"],
@@ -2119,11 +2198,13 @@ fn mirror_removes_a_symlinked_canonical_skill_without_touching_its_target_once_n
 #[test]
 fn mirror_still_removes_a_per_skill_symlink_that_points_at_the_canonical_skill() {
     let (_d, fake_home, lock_path) = mirrored_fixture();
-    let claude_skills_dir = fake_home.join(".claude/skills");
+    let claude_skills_dir = fake_home.join(format!(".claude{MAIN_SEPARATOR}skills"));
     std::fs::remove_dir_all(claude_skills_dir.join(MIRRORED_SKILL)).unwrap();
     let claude_link = claude_skills_dir.join(MIRRORED_SKILL);
     symlink(
-        &fake_home.join(".agents/skills").join(MIRRORED_SKILL),
+        &fake_home
+            .join(format!(".agents{MAIN_SEPARATOR}skills"))
+            .join(MIRRORED_SKILL),
         &claude_link,
     );
 
@@ -2144,7 +2225,9 @@ fn mirror_still_removes_a_per_skill_symlink_that_points_at_the_canonical_skill()
 
     assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
     assert!(gone(&claude_link));
-    let canonical = fake_home.join(".agents/skills").join(MIRRORED_SKILL);
+    let canonical = fake_home
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(MIRRORED_SKILL);
     assert!(canonical.exists());
     assert!(canonical.join("SKILL.md").exists());
     assert!(lock_has(&lock_path, MIRRORED_SKILL));

@@ -3,6 +3,7 @@ use skills::agents::definitions::get_agent;
 use skills::commands::add::targets::skip_agents_without_global_dir;
 use skills::types::AgentType;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 
 fn add_inside_agent(
     agent_args: &[&str],
@@ -10,7 +11,9 @@ fn add_inside_agent(
     let root = tempfile::tempdir().expect("temp root");
     let home = root.path().join("home");
     fs::create_dir_all(home.join(".claude")).expect("Claude marker");
-    let source = root.path().join("source/probe-skill");
+    let source = root
+        .path()
+        .join(format!("source{MAIN_SEPARATOR}probe-skill"));
     common::write_file(
         &source.join("SKILL.md"),
         "---\nname: probe-skill\ndescription: Probe\n---\n",
@@ -118,8 +121,16 @@ fn global_cli_install_skips_default_promptscript_without_failure() {
             .count(),
         1
     );
-    assert!(home.join(".agents/skills/probe-skill/SKILL.md").exists());
-    assert!(home.join(".claude/skills/probe-skill").exists());
+    assert!(home
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
+    assert!(home
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+        ))
+        .exists());
 }
 
 #[test]

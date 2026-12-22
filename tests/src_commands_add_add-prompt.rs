@@ -34,7 +34,7 @@
 
 mod common;
 use common::*;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 const SKILL: &str = "agent-prompt-skill";
 
@@ -68,13 +68,18 @@ impl Fixture {
             ("USERPROFILE", self.home.to_str().unwrap()),
             (
                 "XDG_STATE_HOME",
-                self.home.join(".local/state").to_str().unwrap(),
+                self.home
+                    .join(format!(".local{MAIN_SEPARATOR}state"))
+                    .to_str()
+                    .unwrap(),
             ),
         ])
     }
 
     fn global_lock(&self) -> PathBuf {
-        self.home.join(".local/state/skills/.skill-lock.json")
+        self.home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        ))
     }
 
     /// upstream `getLastSelectedAgents` mock value, seeded as the lock field the
@@ -124,11 +129,15 @@ impl Fixture {
     }
 
     fn project_canonical_skill(&self) -> PathBuf {
-        self.project.join(".agents/skills").join(SKILL)
+        self.project
+            .join(format!(".agents{MAIN_SEPARATOR}skills"))
+            .join(SKILL)
     }
 
     fn global_canonical_skill(&self) -> PathBuf {
-        self.home.join(".agents/skills").join(SKILL)
+        self.home
+            .join(format!(".agents{MAIN_SEPARATOR}skills"))
+            .join(SKILL)
     }
 }
 
@@ -330,11 +339,15 @@ fn prompt_for_agents_saves_selected_agents_if_not_cancelled() {
     assert_eq!(f.saved_agents(), vec!["opencode".to_string()]);
     assert!(f
         .project
-        .join(".agents/skills")
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
         .join(SKILL)
         .join("SKILL.md")
         .exists()); // opencode is universal: canonical .agents/skills (upstream asserts saved agents only)
-    assert!(gone(&f.project.join(".claude/skills").join(SKILL)));
+    assert!(gone(
+        &f.project
+            .join(format!(".claude{MAIN_SEPARATOR}skills"))
+            .join(SKILL)
+    ));
     assert!(f.project_canonical_skill().join("SKILL.md").exists());
 }
 
@@ -433,7 +446,11 @@ fn select_agents_interactive_keeps_the_project_prompt_unchanged_with_default_opt
         result.stdout
     );
     assert!(f.project_canonical_skill().join("SKILL.md").exists());
-    assert!(f.project.join(".claude/skills").join(SKILL).exists());
+    assert!(f
+        .project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
 }
 
 #[test]
@@ -545,7 +562,13 @@ fn select_agents_interactive_offers_antigravity_as_a_selectable_agent_in_global_
         "stdout={}",
         result.stdout
     );
-    assert!(f.home.join(".gemini/config/skills").join(SKILL).exists());
+    assert!(f
+        .home
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        ))
+        .join(SKILL)
+        .exists());
     assert!(f.global_canonical_skill().join("SKILL.md").exists());
     let saved = f.saved_agents();
     assert!(
@@ -577,10 +600,16 @@ fn select_agents_interactive_prechecks_a_remembered_antigravity_selection_in_glo
     // installs into its own global dir.
     assert!(global
         .home
-        .join(".gemini/config/skills")
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        ))
         .join(SKILL)
         .exists());
-    assert!(global.home.join(".claude/skills").join(SKILL).exists());
+    assert!(global
+        .home
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
     let saved = global.saved_agents();
     assert!(
         saved.contains(&"antigravity".to_string()),
@@ -612,7 +641,12 @@ fn select_agents_interactive_prechecks_a_remembered_antigravity_selection_in_glo
     );
     assert!(project.project_canonical_skill().join("SKILL.md").exists());
     assert!(gone(
-        &project.home.join(".gemini/config/skills").join(SKILL)
+        &project
+            .home
+            .join(format!(
+                ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+            ))
+            .join(SKILL)
     ));
     let saved = project.saved_agents();
     assert!(
@@ -633,7 +667,7 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
     global.mark_home(".claude");
     global.mark_home(".aider-desk");
     global.mark_home(".codex");
-    global.mark_home(".gemini/antigravity");
+    global.mark_home(&format!(".gemini{MAIN_SEPARATOR}antigravity"));
     let result = run_cli_with_input(
         &["add", global.source.to_str().unwrap(), "--copy", "--global"],
         SUBMIT_AND_CONFIRM,
@@ -645,11 +679,21 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
         "stdout={}\nstderr={}",
         result.stdout, result.stderr
     );
-    assert!(global.home.join(".claude/skills").join(SKILL).exists());
-    assert!(global.home.join(".aider-desk/skills").join(SKILL).exists());
     assert!(global
         .home
-        .join(".gemini/config/skills")
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
+    assert!(global
+        .home
+        .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
+    assert!(global
+        .home
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+        ))
         .join(SKILL)
         .exists());
     assert!(global.global_canonical_skill().join("SKILL.md").exists());
@@ -663,7 +707,7 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
     let project = Fixture::new();
     project.mark_home(".claude");
     project.mark_home(".codex");
-    project.mark_home(".gemini/antigravity");
+    project.mark_home(&format!(".gemini{MAIN_SEPARATOR}antigravity"));
     let result = run_cli_with_input(
         &[
             "add",
@@ -680,10 +724,19 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
         "stdout={}\nstderr={}",
         result.stdout, result.stderr
     );
-    assert!(project.project.join(".claude/skills").join(SKILL).exists());
+    assert!(project
+        .project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
     assert!(project.project_canonical_skill().join("SKILL.md").exists());
     assert!(gone(
-        &project.home.join(".gemini/config/skills").join(SKILL)
+        &project
+            .home
+            .join(format!(
+                ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"
+            ))
+            .join(SKILL)
     ));
     let saved = project.saved_agents();
     assert!(
@@ -724,7 +777,11 @@ fn select_agents_interactive_keeps_prior_history_over_detected_agents_even_when_
         result.stdout
     );
     // Detected claude-code was NOT preselected: no claude global install.
-    assert!(gone(&f.home.join(".claude/skills").join(SKILL)));
+    assert!(gone(
+        &f.home
+            .join(format!(".claude{MAIN_SEPARATOR}skills"))
+            .join(SKILL)
+    ));
     // Locked universal agents still install the canonical copy.
     assert!(f.global_canonical_skill().join("SKILL.md").exists());
     let saved = f.saved_agents();
@@ -769,9 +826,17 @@ fn select_agents_interactive_does_not_preselect_global_unsupported_agents_in_glo
         "stdout={}",
         result.stdout
     );
-    assert!(f.home.join(".claude/skills").join(SKILL).exists());
+    assert!(f
+        .home
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
     assert!(f.global_canonical_skill().join("SKILL.md").exists());
-    assert!(gone(&f.project.join("agent/skills").join(SKILL)));
+    assert!(gone(
+        &f.project
+            .join(format!("agent{MAIN_SEPARATOR}skills"))
+            .join(SKILL)
+    ));
     let saved = f.saved_agents();
     assert!(
         saved.contains(&"claude-code".to_string()),
@@ -818,7 +883,11 @@ fn choose_target_agents_passes_detected_agents_to_the_interactive_prompt() {
     );
     // Detected claude-code preselected by the untouched submit;
     // promptscript (detected but global-unsupported) is not.
-    assert!(f.home.join(".claude/skills").join(SKILL).exists());
+    assert!(f
+        .home
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(SKILL)
+        .exists());
     assert!(f.global_canonical_skill().join("SKILL.md").exists());
     let saved = f.saved_agents();
     assert!(

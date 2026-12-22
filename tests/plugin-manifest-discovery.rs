@@ -1,5 +1,6 @@
 use skills::skills::discovery::discover_skills;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 fn skill(root: &std::path::Path, dir: &str, name: &str, desc: &str) {
     let p = root.join(dir);
     fs::create_dir_all(&p).unwrap();
@@ -31,7 +32,9 @@ fn discovers_marketplace_declared_skill() {
     );
     skill(
         d.path(),
-        "plugins/test-plugin/skills/test-skill",
+        &format!(
+            "plugins{MAIN_SEPARATOR}test-plugin{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}test-skill"
+        ),
         "manifest-skill",
         "Skill discovered via manifest",
     );
@@ -47,7 +50,7 @@ fn respects_metadata_plugin_root() {
     );
     skill(
         d.path(),
-        "plugins/my-plugin/skills/my-skill",
+        &format!("plugins{MAIN_SEPARATOR}my-plugin{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"),
         "pluginroot-skill",
         "Test",
     );
@@ -63,7 +66,7 @@ fn discovers_plugin_json_skill() {
     );
     skill(
         d.path(),
-        "skills/single-skill",
+        &format!("skills{MAIN_SEPARATOR}single-skill"),
         "single-plugin-skill",
         "Test",
     );
@@ -97,7 +100,12 @@ fn deduplicates_manifest_and_priority_skill() {
         "plugin.json",
         r#"{"skills":["./skills/dupe-skill"]}"#,
     );
-    skill(d.path(), "skills/dupe-skill", "dupe-skill", "Test");
+    skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}dupe-skill"),
+        "dupe-skill",
+        "Test",
+    );
     assert_eq!(names(d.path()).len(), 1);
 }
 #[test]
@@ -109,11 +117,20 @@ fn discovers_skills_from_multiple_plugins() {
         r#"{"plugins":[{"name":"plugin-a","source":"./plugin-a","skills":["./skills/skill-1","./skills/skill-2"]},{"name":"plugin-b","source":"./plugin-b","skills":["./skills/skill-3"]}]}"#,
     );
     for (p, n) in [
-        ("plugin-a/skills/skill-1", "skill-1"),
-        ("plugin-a/skills/skill-2", "skill-2"),
-        ("plugin-b/skills/skill-3", "skill-3"),
+        (
+            format!("plugin-a{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-1"),
+            "skill-1",
+        ),
+        (
+            format!("plugin-a{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-2"),
+            "skill-2",
+        ),
+        (
+            format!("plugin-b{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-3"),
+            "skill-3",
+        ),
     ] {
-        skill(d.path(), p, n, "Test");
+        skill(d.path(), &p, n, "Test");
     }
     let mut n = names(d.path());
     n.sort();
@@ -127,7 +144,12 @@ fn handles_root_level_plugin_without_source() {
         "marketplace.json",
         r#"{"plugins":[{"name":"root-plugin","skills":["./skills/root-skill"]}]}"#,
     );
-    skill(d.path(), "skills/root-skill", "root-skill", "Test");
+    skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}root-skill"),
+        "root-skill",
+        "Test",
+    );
     assert_eq!(names(d.path()), ["root-skill"]);
 }
 #[test]
@@ -140,7 +162,7 @@ fn discovers_adjacent_skills_when_plugin_json_omits_array() {
     );
     skill(
         d.path(),
-        "skills/undeclared-skill",
+        &format!("skills{MAIN_SEPARATOR}undeclared-skill"),
         "undeclared-skill",
         "Discovered from conventional skills/ directory",
     );
@@ -156,7 +178,7 @@ fn discovers_adjacent_skills_when_plugin_array_is_empty() {
     );
     skill(
         d.path(),
-        "skills/empty-array-skill",
+        &format!("skills{MAIN_SEPARATOR}empty-array-skill"),
         "empty-array-skill",
         "Test",
     );
@@ -172,7 +194,7 @@ fn discovers_marketplace_plugin_without_skills_array() {
     );
     skill(
         d.path(),
-        "my-plugin/skills/auto-discovered",
+        &format!("my-plugin{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}auto-discovered"),
         "auto-discovered",
         "Found via conventional skills/ in plugin",
     );
@@ -188,13 +210,13 @@ fn discovers_explicit_and_conventional_skills_together() {
     );
     skill(
         d.path(),
-        "mixed/custom-skills/explicit-skill",
+        &format!("mixed{MAIN_SEPARATOR}custom-skills{MAIN_SEPARATOR}explicit-skill"),
         "explicit-skill",
         "Explicitly declared",
     );
     skill(
         d.path(),
-        "mixed/skills/conventional-skill",
+        &format!("mixed{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}conventional-skill"),
         "conventional-skill",
         "Found via convention",
     );
@@ -212,7 +234,7 @@ fn rejects_manifest_traversal_outside_base() {
     );
     skill(
         d.path(),
-        "legit/skills/valid-skill",
+        &format!("legit{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}valid-skill"),
         "valid-skill",
         "A valid skill inside basePath",
     );
@@ -228,7 +250,7 @@ fn rejects_absolute_manifest_paths() {
     );
     skill(
         d.path(),
-        "skills/safe-skill",
+        &format!("skills{MAIN_SEPARATOR}safe-skill"),
         "safe-skill",
         "Safe skill in conventional location",
     );
@@ -244,13 +266,13 @@ fn rejects_plugin_root_without_dot_slash() {
     );
     skill(
         d.path(),
-        "custom-plugins/my-plugin/custom-skills/my-skill",
+        &format!("custom-plugins{MAIN_SEPARATOR}my-plugin{MAIN_SEPARATOR}custom-skills{MAIN_SEPARATOR}my-skill"),
         "unreachable-skill",
         "Should not be found - pluginRoot lacks ./",
     );
     skill(
         d.path(),
-        "skills/standard-skill",
+        &format!("skills{MAIN_SEPARATOR}standard-skill"),
         "standard-skill",
         "Found via standard location",
     );
@@ -266,13 +288,13 @@ fn rejects_plugin_source_without_dot_slash() {
     );
     skill(
         d.path(),
-        "bare-plugin/skills/skill1",
+        &format!("bare-plugin{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill1"),
         "bare-skill",
         "Should not be found",
     );
     skill(
         d.path(),
-        "valid-plugin/skills/skill2",
+        &format!("valid-plugin{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill2"),
         "valid-skill",
         "Should be found",
     );
@@ -288,19 +310,19 @@ fn rejects_skill_path_without_dot_slash() {
     );
     skill(
         d.path(),
-        "invalid-loc/bare-skill",
+        &format!("invalid-loc{MAIN_SEPARATOR}bare-skill"),
         "bare-skill",
         "Should not be found - path lacks ./",
     );
     skill(
         d.path(),
-        "valid-loc/valid-skill",
+        &format!("valid-loc{MAIN_SEPARATOR}valid-skill"),
         "valid-skill",
         "Should be found - path has ./",
     );
     skill(
         d.path(),
-        "skills/standard",
+        &format!("skills{MAIN_SEPARATOR}standard"),
         "standard-skill",
         "Standard location",
     );
@@ -316,10 +338,15 @@ fn discovers_nested_manifest_directories() {
         "plugin.json",
         r#"{"name":"nested-plugin","skills":["./skills/group-a/","./skills/group-a/subgroup/"]}"#,
     );
-    skill(d.path(), "skills/group-a/skill-1", "skill-1", "Test");
     skill(
         d.path(),
-        "skills/group-a/subgroup/skill-2",
+        &format!("skills{MAIN_SEPARATOR}group-a{MAIN_SEPARATOR}skill-1"),
+        "skill-1",
+        "Test",
+    );
+    skill(
+        d.path(),
+        &format!("skills{MAIN_SEPARATOR}group-a{MAIN_SEPARATOR}subgroup{MAIN_SEPARATOR}skill-2"),
         "skill-2",
         "Test",
     );
@@ -335,16 +362,23 @@ fn discovers_nested_nonstandard_manifest_directories() {
         "plugin.json",
         r#"{"name":"custom-nested-plugin","skills":["./custom-skills/group-a/","./custom-skills/group-a/subgroup/"]}"#,
     );
-    skill(d.path(), "custom-skills/group-a/skill-1", "skill-1", "Test");
     skill(
         d.path(),
-        "custom-skills/group-a/subgroup/skill-2",
+        &format!("custom-skills{MAIN_SEPARATOR}group-a{MAIN_SEPARATOR}skill-1"),
+        "skill-1",
+        "Test",
+    );
+    skill(
+        d.path(),
+        &format!(
+            "custom-skills{MAIN_SEPARATOR}group-a{MAIN_SEPARATOR}subgroup{MAIN_SEPARATOR}skill-2"
+        ),
         "skill-2",
         "Test",
     );
     skill(
         d.path(),
-        "skills/standard",
+        &format!("skills{MAIN_SEPARATOR}standard"),
         "standard-skill",
         "Standard location",
     );
@@ -362,13 +396,13 @@ fn does_not_discover_undeclared_siblings() {
     );
     skill(
         d.path(),
-        "custom-skills/declared-skill",
+        &format!("custom-skills{MAIN_SEPARATOR}declared-skill"),
         "declared-skill",
         "Declared directly",
     );
     skill(
         d.path(),
-        "custom-skills/undeclared-sibling",
+        &format!("custom-skills{MAIN_SEPARATOR}undeclared-sibling"),
         "undeclared-sibling",
         "Should not be discovered",
     );

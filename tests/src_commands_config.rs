@@ -2,6 +2,7 @@
 //! assertions compare against the harness-stripped values (see report).
 mod common;
 use common::*;
+use std::path::MAIN_SEPARATOR;
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -17,7 +18,7 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::create_dir_all(&home).unwrap();
     make_skill(
-        &source.join("skills/demo-skill"),
+        &source.join(format!("skills{MAIN_SEPARATOR}demo-skill")),
         "demo-skill",
         "Demo skill for config tests",
     );
@@ -56,7 +57,12 @@ fn config_init_set_get_list_unset_path_and_validate() {
         run(&["config", "set", "-g", "scope", "global"]).exit_code,
         0
     );
-    assert!(f.home.join(".config/skills/config.yaml").exists());
+    assert!(f
+        .home
+        .join(format!(
+            ".config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}config.yaml"
+        ))
+        .exists());
     let audit_local = run(&["config", "set", "audit.exclude", "acme-org/internal-skills"]);
     assert_eq!(audit_local.exit_code, 1);
     assert!(
@@ -185,7 +191,9 @@ fn local_config_defaults_apply_to_add_with_cli_overrides() {
         None,
     );
     assert_eq!(ok.exit_code, 0, "{}", ok.stdout + &ok.stderr);
-    let claude_skill = f.project.join(".claude/skills/demo-skill");
+    let claude_skill = f.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo-skill"
+    ));
     assert!(claude_skill.join("SKILL.md").exists());
     assert!(!std::fs::symlink_metadata(&claude_skill)
         .unwrap()
@@ -211,10 +219,12 @@ fn local_config_defaults_apply_to_add_with_cli_overrides() {
 #[test]
 fn global_scope_config_controls_add_and_list_with_project_override() {
     let f = fixture();
-    std::fs::create_dir_all(f.home.join(".config/skills")).unwrap();
+    std::fs::create_dir_all(f.home.join(format!(".config{MAIN_SEPARATOR}skills"))).unwrap();
     std::fs::create_dir_all(f.home.join(".claude")).unwrap();
     write_file(
-        &f.home.join(".config/skills/config.yaml"),
+        &f.home.join(format!(
+            ".config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}config.yaml"
+        )),
         "scope: global\nagents:\n  default: [claude-code]\n",
     );
     let env = env_for(&f.home);
@@ -226,10 +236,17 @@ fn global_scope_config_controls_add_and_list_with_project_override() {
         None,
     );
     assert_eq!(add.exit_code, 0, "{}", add.stdout + &add.stderr);
-    assert!(f.home.join(".claude/skills/demo-skill/SKILL.md").exists());
+    assert!(f
+        .home
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     assert!(!f
         .project
-        .join(".claude/skills/demo-skill/SKILL.md")
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
         .exists());
     let list = run_cli(
         &["list", "--json"],

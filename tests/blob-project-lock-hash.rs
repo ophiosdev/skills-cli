@@ -9,7 +9,7 @@ use skills::types::{AgentType, InstallMode};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -422,7 +422,8 @@ fn run_row(row: Row) {
         let expected = if fx.root_skill {
             compute_skill_file_hash(&fx.repo, "SKILL.md").expect("repo file hash")
         } else {
-            compute_skill_folder_hash(&fx.repo.join("skills/example")).expect("repo folder hash")
+            compute_skill_folder_hash(&fx.repo.join(format!("skills{MAIN_SEPARATOR}example")))
+                .expect("repo folder hash")
         };
         assert_eq!(
             entry["computedHash"].as_str(),
@@ -431,7 +432,10 @@ fn run_row(row: Row) {
             row.label
         );
     }
-    let installed_dir = fx.project.join(".agents/skills").join(installed_name);
+    let installed_dir = fx
+        .project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(installed_name);
     let installed_hash = compute_skill_folder_hash(&installed_dir).expect("installed hash");
     assert_eq!(
         entry["computedHash"].as_str(),

@@ -4,7 +4,7 @@ use skills::agents::definitions::{
 use skills::lock::global::get_skill_lock_path;
 use skills::types::AgentType;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -52,8 +52,8 @@ fn home_guard(home: &Path) -> EnvGuard {
 fn assert_global(agent: AgentType, expected: PathBuf) {
     let agent = get_agent(agent).unwrap();
     assert_eq!(
-        agent.global_skills_dir,
-        Some(expected.to_string_lossy().into_owned())
+        agent.global_skills_dir.as_deref().map(Path::new),
+        Some(expected.as_path())
     );
 }
 
@@ -129,7 +129,10 @@ fn goose_uses_universal_project_path_and_keeps_legacy_discovery() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
     let agent = get_agent(AgentType::Goose).unwrap();
-    assert_eq!(agent.skills_dir, ".agents/skills");
+    assert_eq!(
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
+    );
     assert!(is_universal_agent(AgentType::Goose));
     assert!(reads_canonical_globally(AgentType::Goose));
     assert!(AGENT_PROJECT_SKILL_DIRS.contains(&".goose/skills"));

@@ -1,6 +1,7 @@
 mod common;
 use common::*;
 use skills::utils::test_utils as stub;
+use std::path::MAIN_SEPARATOR;
 use std::{collections::HashMap, path::Path};
 
 #[test]
@@ -16,10 +17,11 @@ fn strips_logo_without_changing_surviving_line_endings() {
 
 #[test]
 fn redirects_grok_and_sarvam_homes() {
-    let env = create_test_home_environment(Path::new("/tmp/isolated-skills-home"));
-    assert_eq!(env["GROK_HOME"], "/tmp/isolated-skills-home/.grok");
-    assert_eq!(env["SARVAM_HOME"], "/tmp/isolated-skills-home/.sarvam");
-    let _ = stub::create_test_home_environment(Path::new("/tmp/isolated-skills-home"));
+    let home = format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}isolated-skills-home");
+    let env = create_test_home_environment(Path::new(&home));
+    assert_eq!(env["GROK_HOME"], format!("{home}{MAIN_SEPARATOR}.grok"));
+    assert_eq!(env["SARVAM_HOME"], format!("{home}{MAIN_SEPARATOR}.sarvam"));
+    let _ = stub::create_test_home_environment(Path::new(&home));
 }
 #[test]
 fn common_harness_drops_ambient_vars_for_cli() {
@@ -65,8 +67,14 @@ fn filters_ambient_agent_proxy_xdg_and_ci_vars() {
     let ambient = HashMap::from([
         ("OPENCODE".into(), "1".into()),
         ("CLAUDECODE".into(), "1".into()),
-        ("GROK_HOME".into(), "/tmp/x".into()),
-        ("XDG_CONFIG_HOME".into(), "/tmp/y".into()),
+        (
+            "GROK_HOME".into(),
+            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}x"),
+        ),
+        (
+            "XDG_CONFIG_HOME".into(),
+            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}y"),
+        ),
         ("NODE_USE_ENV_PROXY".into(), "1".into()),
         ("CI".into(), "true".into()),
     ]);
@@ -92,8 +100,14 @@ fn drops_each_ambient_environment_override() {
     let ambient = HashMap::from([
         ("OPENCODE".into(), "1".into()),
         ("CLAUDECODE".into(), "1".into()),
-        ("GROK_HOME".into(), "/tmp/x".into()),
-        ("XDG_CONFIG_HOME".into(), "/tmp/y".into()),
+        (
+            "GROK_HOME".into(),
+            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}x"),
+        ),
+        (
+            "XDG_CONFIG_HOME".into(),
+            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}y"),
+        ),
         ("NODE_USE_ENV_PROXY".into(), "1".into()),
         ("CI".into(), "true".into()),
     ]);
@@ -113,8 +127,11 @@ fn drops_each_ambient_environment_override() {
 #[test]
 fn retains_explicit_overrides() {
     let overrides = env_of(&[
-        ("HOME", "/tmp/home"),
-        ("XDG_CONFIG_HOME", "/tmp/override"),
+        ("HOME", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}home")),
+        (
+            "XDG_CONFIG_HOME",
+            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}override"),
+        ),
         ("INSTALL_INTERNAL_SKILLS", "1"),
         ("CI", "true"),
     ]);
@@ -123,7 +140,10 @@ fn retains_explicit_overrides() {
         assert_eq!(env.get(k), Some(v));
     }
     let stub_env = stub::create_cli_test_environment(Some(&overrides));
-    assert_eq!(stub_env.get("HOME"), Some(&"/tmp/home".to_string()));
+    assert_eq!(
+        stub_env.get("HOME"),
+        Some(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}home"))
+    );
 }
 #[test]
 fn lists_ambient_agent_and_ci_variables() {
@@ -131,8 +151,8 @@ fn lists_ambient_agent_and_ci_variables() {
         ("OPENCODE", "1"),
         ("claudecode", "1"),
         ("CI", "true"),
-        ("PATH", "/bin"),
-        ("HOME", "/h"),
+        ("PATH", &format!("{MAIN_SEPARATOR}bin")),
+        ("HOME", &format!("{MAIN_SEPARATOR}h")),
     ]);
     let mut keys = ambient_agent_env_keys(&env);
     keys.sort();

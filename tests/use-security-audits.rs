@@ -11,7 +11,7 @@ use skills::types::Skill;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,7 @@ fn beta_skill() -> Skill {
     Skill {
         name: "beta".to_string(),
         description: "beta".to_string(),
-        path: "/skills/beta".to_string(),
+        path: format!("{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"),
         ..Default::default()
     }
 }
@@ -150,7 +150,10 @@ fn fake_claude_env(
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path_var = format!("{}:/usr/bin:/bin", bin.display());
+    let path_var = format!(
+        "{}:{MAIN_SEPARATOR}usr{MAIN_SEPARATOR}bin:{MAIN_SEPARATOR}bin",
+        bin.display()
+    );
     let mut pairs: Vec<(String, String)> = vec![
         ("PATH".to_string(), path_var),
         ("SKILLS_AUDIT_URL".to_string(), format!("{base}/tele/audit")),
@@ -494,10 +497,12 @@ fn rejects_a_nested_skill_md_symlink_outside_the_clone_before_reading_or_auditin
         "---\nname: secret-nested-skill\ndescription: private\n---\nsecret body\n",
     );
     let (_root, repo) = make_repo();
-    std::fs::create_dir_all(repo.join("skills/leak")).unwrap();
+    std::fs::create_dir_all(repo.join(format!("skills{MAIN_SEPARATOR}leak"))).unwrap();
     std::os::unix::fs::symlink(
         outside.path().join("SKILL.md"),
-        repo.join("skills/leak/SKILL.md"),
+        repo.join(format!(
+            "skills{MAIN_SEPARATOR}leak{MAIN_SEPARATOR}SKILL.md"
+        )),
     )
     .unwrap();
 
@@ -576,7 +581,10 @@ fn ignores_a_source_skills_lock_json_symlink_outside_the_clone_so_private_lock_k
     let repo = malicious.path().to_path_buf();
     for name in ["guessed-private-skill", "fallback-fixture"] {
         write_file(
-            &repo.join(".agents/skills").join(name).join("SKILL.md"),
+            &repo
+                .join(format!(".agents{MAIN_SEPARATOR}skills"))
+                .join(name)
+                .join("SKILL.md"),
             &format!("---\nname: {name}\ndescription: {name}\n---\n{name} body\n"),
         );
     }
@@ -586,7 +594,7 @@ fn ignores_a_source_skills_lock_json_symlink_outside_the_clone_so_private_lock_k
     )
     .unwrap();
     assert!(
-        std::fs::read_to_string(repo.join(".agents/skills/guessed-private-skill/SKILL.md"))
+        std::fs::read_to_string(repo.join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}guessed-private-skill{MAIN_SEPARATOR}SKILL.md")))
             .unwrap()
             .contains("guessed-private-skill")
     );

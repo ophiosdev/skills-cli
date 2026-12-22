@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 
 // upstream mocks `detectInstalledAgents`. The CLI equivalent creates the agent
 // directories on disk (claude-code / continue detection markers), so the
@@ -15,16 +15,22 @@ fn setup_canonical(
     std::path::PathBuf,
     Option<std::path::PathBuf>,
 ) {
-    let canonical = project.join(".agents/skills").join(skill);
-    let claude = project.join(".claude/skills").join(skill);
+    let canonical = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill);
+    let claude = project
+        .join(format!(".claude{MAIN_SEPARATOR}skills"))
+        .join(skill);
     std::fs::create_dir_all(&canonical).unwrap();
-    std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
+    std::fs::create_dir_all(project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
     write_file(&canonical.join("SKILL.md"), "# Test");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&canonical, &claude).unwrap();
     let continue_path = if with_continue {
-        let p = project.join(".continue/skills").join(skill);
-        std::fs::create_dir_all(project.join(".continue/skills")).unwrap();
+        let p = project
+            .join(format!(".continue{MAIN_SEPARATOR}skills"))
+            .join(skill);
+        std::fs::create_dir_all(project.join(format!(".continue{MAIN_SEPARATOR}skills"))).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&canonical, &p).unwrap();
         Some(p)

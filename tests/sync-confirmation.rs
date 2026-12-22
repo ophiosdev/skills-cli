@@ -14,7 +14,7 @@ mod common;
 use common::*;
 use std::fs;
 use std::io::{Read, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -26,7 +26,9 @@ const SKILL_NEW: &str = "---\nname: new-skill\ndescription: New skill\n---\n";
 fn setup_project() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
-    let note = project.join(".claude/skills/gone/local-note.md");
+    let note = project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone{MAIN_SEPARATOR}local-note.md"
+    ));
     write_file(&note, "local changes");
     let lock_path = project.join("skills-lock.json");
     write_file(&lock_path, LOCK);
@@ -227,7 +229,7 @@ fn declined_keeps_stale_skills(has_work: bool) {
         },
     );
     if has_work {
-        let pkg = project.join("node_modules/new-lib");
+        let pkg = project.join(format!("node_modules{MAIN_SEPARATOR}new-lib"));
         write_file(
             &pkg.join("package.json"),
             r#"{"name":"new-lib","version":"1.0.0"}"#,
@@ -312,7 +314,7 @@ fn does_not_let_colliding_remote_request_overwrite_stale_skill_replaced_during_c
         &serde_json::json!({ "skills": [repo_url.as_str()] }).to_string(),
     );
 
-    let canonical_gone = project.join(".agents/skills/gone");
+    let canonical_gone = project.join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"));
     let explicit_skill_md =
         "---\nname: gone\ndescription: Explicit user skill\n---\nUser content\n";
     let replacement = r#"{"version":2,"skills":{"gone":{"source":"org/explicit","sourceType":"github","computedHash":"new-hash"}}}"#;
@@ -409,14 +411,16 @@ fn does_not_let_pending_node_modules_install_overwrite_a_skill_replaced_during_c
         &project.join("package.json"),
         r#"{"dependencies":{"new-lib":"1.0.0"}}"#,
     );
-    let pkg = project.join("node_modules/new-lib");
+    let pkg = project.join(format!("node_modules{MAIN_SEPARATOR}new-lib"));
     write_file(
         &pkg.join("package.json"),
         r#"{"name":"new-lib","version":"1.0.0"}"#,
     );
     write_file(&pkg.join("SKILL.md"), SKILL_NEW);
 
-    let explicit_note = project.join(".claude/skills/new-skill/mine.md");
+    let explicit_note = project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}new-skill{MAIN_SEPARATOR}mine.md"
+    ));
     let replacement = r#"{"version":2,"skills":{"gone":{"source":"old-lib","sourceType":"node_modules","computedHash":"x"},"new-skill":{"source":"org/explicit","sourceType":"github","computedHash":"explicit-hash"}}}"#;
 
     let (result, prompt_seen) = run_sync_with_confirm(

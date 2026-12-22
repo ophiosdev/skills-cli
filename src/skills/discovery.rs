@@ -1705,12 +1705,13 @@ pub fn discover_skills(
 #[cfg(test)]
 mod glob_tests {
     use super::*;
+    use std::path::MAIN_SEPARATOR;
 
     fn skill_named(name: &str) -> Skill {
         Skill {
             name: name.to_string(),
             description: "desc".to_string(),
-            path: "/tmp/skill".to_string(),
+            path: format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
             ..Default::default()
         }
     }

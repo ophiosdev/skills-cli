@@ -8,7 +8,7 @@ use skills::agents::installer::copy_directory;
 use skills::skills::hash::{compute_skill_folder_hash, is_allowed_link_target};
 use skills::sources::clone_marker::{find_clone_root, mark_clone, unmark_clone};
 use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 mod common;
 use common::run_cli;
@@ -52,38 +52,63 @@ fn build_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     let repo = root_path.join("repo");
     let project = root_path.join("project");
     std::fs::create_dir_all(root_path.join("outside")).expect("mkdir outside");
-    std::fs::write(root_path.join("outside/secret.txt"), SECRET).expect("write outside secret");
+    std::fs::write(
+        root_path.join(format!("outside{MAIN_SEPARATOR}secret.txt")),
+        SECRET,
+    )
+    .expect("write outside secret");
 
-    let linked = repo.join("skills/linked");
+    let linked = repo.join(format!("skills{MAIN_SEPARATOR}linked"));
     std::fs::create_dir_all(&linked).expect("mkdir linked skill");
-    std::fs::create_dir_all(repo.join("website/docs")).expect("mkdir docs");
+    std::fs::create_dir_all(repo.join(format!("website{MAIN_SEPARATOR}docs"))).expect("mkdir docs");
     std::fs::write(
         linked.join("SKILL.md"),
         "---\nname: linked\ndescription: Linked\n---\n",
     )
     .expect("write linked SKILL.md");
-    std::fs::write(repo.join("website/docs/guide.md"), "guide\n").expect("write guide");
+    std::fs::write(
+        repo.join(format!(
+            "website{MAIN_SEPARATOR}docs{MAIN_SEPARATOR}guide.md"
+        )),
+        "guide\n",
+    )
+    .expect("write guide");
     std::fs::write(repo.join("package.json"), "{ \"name\": \"repo\" }\n")
         .expect("write package.json");
-    symlink("../../website/docs", linked.join("docs")).expect("symlink docs");
-    symlink("../../package.json", linked.join("package.json")).expect("symlink package.json");
-    symlink("../../.git/config", linked.join("git-config")).expect("symlink git-config");
     symlink(
-        root_path.join("outside/secret.txt"),
+        format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}website{MAIN_SEPARATOR}docs"),
+        linked.join("docs"),
+    )
+    .expect("symlink docs");
+    symlink(
+        format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}package.json"),
+        linked.join("package.json"),
+    )
+    .expect("symlink package.json");
+    symlink(
+        format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}.git{MAIN_SEPARATOR}config"),
+        linked.join("git-config"),
+    )
+    .expect("symlink git-config");
+    symlink(
+        root_path.join(format!("outside{MAIN_SEPARATOR}secret.txt")),
         linked.join("secret.txt"),
     )
     .expect("symlink secret");
-    symlink("../..", linked.join("up")).expect("symlink up");
+    symlink(format!("..{MAIN_SEPARATOR}.."), linked.join("up")).expect("symlink up");
 
-    let mirror = repo.join("skills/mirror");
+    let mirror = repo.join(format!("skills{MAIN_SEPARATOR}mirror"));
     std::fs::create_dir_all(&mirror).expect("mkdir mirror skill");
-    std::fs::create_dir_all(repo.join("packages/mirror")).expect("mkdir mirror target");
+    std::fs::create_dir_all(repo.join(format!("packages{MAIN_SEPARATOR}mirror")))
+        .expect("mkdir mirror target");
     std::fs::write(
-        repo.join("packages/mirror/SKILL.md"),
+        repo.join(format!(
+            "packages{MAIN_SEPARATOR}mirror{MAIN_SEPARATOR}SKILL.md"
+        )),
         "---\nname: mirror\ndescription: Mirror\n---\n",
     )
     .expect("write mirror SKILL.md");
-    symlink("../../packages/mirror/SKILL.md", mirror.join("SKILL.md"))
+    symlink(format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}packages{MAIN_SEPARATOR}mirror{MAIN_SEPARATOR}SKILL.md"), mirror.join("SKILL.md"))
         .expect("symlink mirror SKILL.md");
 
     git_ok(&repo, &["init", "-q"]);
@@ -107,7 +132,9 @@ fn add(source: &str, skill: &str, project: &Path) -> common::CliResult {
 
 #[cfg(unix)]
 fn installed(project: &Path, skill: &str, rest: &[&str]) -> PathBuf {
-    let mut path = project.join(".agents/skills").join(skill);
+    let mut path = project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(skill);
     for part in rest {
         path = path.join(part);
     }
@@ -226,7 +253,8 @@ fn keeps_the_skill_folder_as_the_limit_for_a_local_path_with_a_forged_marker() {
     let (_root, repo, project, _repo_url) = build_fixture();
     // A forged on-disk marker must not turn a local path into a "clone":
     // clone provenance is recorded in memory by mark_clone only.
-    std::fs::write(repo.join(".git/skills-clone"), "").expect("write forged marker");
+    std::fs::write(repo.join(format!(".git{MAIN_SEPARATOR}skills-clone")), "")
+        .expect("write forged marker");
 
     let result = add(&repo.to_string_lossy(), "linked", &project);
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
@@ -234,7 +262,8 @@ fn keeps_the_skill_folder_as_the_limit_for_a_local_path_with_a_forged_marker() {
     assert!(!installed(&project, "linked", &["docs"]).exists());
     assert!(!installed(&project, "linked", &["package.json"]).exists());
     assert_eq!(
-        compute_skill_folder_hash(&repo.join("skills/linked")).expect("hash source skill"),
+        compute_skill_folder_hash(&repo.join(format!("skills{MAIN_SEPARATOR}linked")))
+            .expect("hash source skill"),
         compute_skill_folder_hash(&installed(&project, "linked", &[])).expect("hash installed")
     );
 }
@@ -244,12 +273,13 @@ fn keeps_the_skill_folder_as_the_limit_for_a_local_path_with_a_forged_marker() {
 fn hashes_a_cloned_skill_like_the_copy_the_installer_writes() {
     let (root, repo, _project, repo_url) = build_fixture();
     let clone = clone_repo(&repo_url, None, &CloneOptions::default()).expect("cloneRepo");
-    let skill_dir = clone.join("skills/linked");
+    let skill_dir = clone.join(format!("skills{MAIN_SEPARATOR}linked"));
     let copy = root.path().join("copy");
     copy_directory(&skill_dir, &copy, None).expect("copyDirectory");
 
     assert_eq!(
-        std::fs::read_to_string(copy.join("docs/guide.md")).expect("read copied guide"),
+        std::fs::read_to_string(copy.join(format!("docs{MAIN_SEPARATOR}guide.md")))
+            .expect("read copied guide"),
         "guide\n"
     );
     assert!(!copy.join("git-config").exists());
@@ -258,7 +288,8 @@ fn hashes_a_cloned_skill_like_the_copy_the_installer_writes() {
         compute_skill_folder_hash(&copy).expect("hash copy")
     );
     assert_ne!(
-        compute_skill_folder_hash(&repo.join("skills/linked")).expect("hash source repo skill"),
+        compute_skill_folder_hash(&repo.join(format!("skills{MAIN_SEPARATOR}linked")))
+            .expect("hash source repo skill"),
         compute_skill_folder_hash(&skill_dir).expect("hash clone skill")
     );
     cleanup_temp_dir(&clone).expect("cleanup clone");
@@ -284,10 +315,11 @@ fn realpath(path: &Path) -> PathBuf {
 fn find_clone_root_finds_a_marked_clone_above_the_path() {
     let (_root, root_path) = clone_root_fixture();
     mark_clone(&root_path).expect("markClone");
-    std::fs::create_dir_all(root_path.join("skills/a")).expect("mkdir skills/a");
+    std::fs::create_dir_all(root_path.join(format!("skills{MAIN_SEPARATOR}a")))
+        .expect("mkdir skills/a");
 
     assert_eq!(
-        find_clone_root(&root_path.join("skills/a")),
+        find_clone_root(&root_path.join(format!("skills{MAIN_SEPARATOR}a"))),
         Some(realpath(&root_path))
     );
     unmark_clone(&root_path).expect("unmarkClone");
@@ -297,10 +329,14 @@ fn find_clone_root_finds_a_marked_clone_above_the_path() {
 fn find_clone_root_returns_null_after_unmarking_a_clone_root() {
     let (_root, root_path) = clone_root_fixture();
     mark_clone(&root_path).expect("markClone");
-    std::fs::create_dir_all(root_path.join("skills/a")).expect("mkdir skills/a");
+    std::fs::create_dir_all(root_path.join(format!("skills{MAIN_SEPARATOR}a")))
+        .expect("mkdir skills/a");
     unmark_clone(&root_path).expect("unmarkClone");
 
-    assert_eq!(find_clone_root(&root_path.join("skills/a")), None);
+    assert_eq!(
+        find_clone_root(&root_path.join(format!("skills{MAIN_SEPARATOR}a"))),
+        None
+    );
 }
 
 #[test]
@@ -315,10 +351,15 @@ fn find_clone_root_returns_null_for_a_repository_without_the_marker() {
 fn find_clone_root_stops_at_an_unmarked_repository_inside_a_marked_clone() {
     let (_root, root_path) = clone_root_fixture();
     mark_clone(&root_path).expect("markClone");
-    std::fs::create_dir_all(root_path.join("nested/.git")).expect("mkdir nested .git");
-    std::fs::create_dir_all(root_path.join("nested/skills")).expect("mkdir nested skills");
+    std::fs::create_dir_all(root_path.join(format!("nested{MAIN_SEPARATOR}.git")))
+        .expect("mkdir nested .git");
+    std::fs::create_dir_all(root_path.join(format!("nested{MAIN_SEPARATOR}skills")))
+        .expect("mkdir nested skills");
 
-    assert_eq!(find_clone_root(&root_path.join("nested/skills")), None);
+    assert_eq!(
+        find_clone_root(&root_path.join(format!("nested{MAIN_SEPARATOR}skills"))),
+        None
+    );
     unmark_clone(&root_path).expect("unmarkClone");
 }
 
@@ -326,15 +367,16 @@ fn find_clone_root_stops_at_an_unmarked_repository_inside_a_marked_clone() {
 fn find_clone_root_walks_past_the_git_file_of_a_submodule() {
     let (_root, root_path) = clone_root_fixture();
     mark_clone(&root_path).expect("markClone");
-    std::fs::create_dir_all(root_path.join("vendor/lib")).expect("mkdir vendor/lib");
+    std::fs::create_dir_all(root_path.join(format!("vendor{MAIN_SEPARATOR}lib")))
+        .expect("mkdir vendor/lib");
     std::fs::write(
-        root_path.join("vendor/lib/.git"),
+        root_path.join(format!("vendor{MAIN_SEPARATOR}lib{MAIN_SEPARATOR}.git")),
         "gitdir: ../../.git/modules/lib\n",
     )
     .expect("write submodule .git file");
 
     assert_eq!(
-        find_clone_root(&root_path.join("vendor/lib")),
+        find_clone_root(&root_path.join(format!("vendor{MAIN_SEPARATOR}lib"))),
         Some(realpath(&root_path))
     );
     unmark_clone(&root_path).expect("unmarkClone");
@@ -345,7 +387,11 @@ fn find_clone_root_ignores_a_forged_git_skills_clone_file_on_disk() {
     let (_root, root_path) = clone_root_fixture();
     let other = tempfile::tempdir().expect("temp other clone");
     mark_clone(other.path()).expect("markClone other");
-    std::fs::write(root_path.join(".git/skills-clone"), "").expect("write forged marker");
+    std::fs::write(
+        root_path.join(format!(".git{MAIN_SEPARATOR}skills-clone")),
+        "",
+    )
+    .expect("write forged marker");
     std::fs::create_dir_all(root_path.join("skills")).expect("mkdir skills");
 
     assert_eq!(find_clone_root(&root_path.join("skills")), None);
@@ -358,26 +404,44 @@ fn find_clone_root_ignores_a_forged_git_skills_clone_file_on_disk() {
 
 #[test]
 fn is_allowed_link_target_allows_root_and_paths_inside_it() {
-    let root = Path::new("/clone");
+    let root_path = format!("{MAIN_SEPARATOR}clone");
+    let root = Path::new(&root_path);
     assert!(is_allowed_link_target(root, root));
-    assert!(is_allowed_link_target(root, &root.join("website/docs")));
+    assert!(is_allowed_link_target(
+        root,
+        &root.join(format!("website{MAIN_SEPARATOR}docs"))
+    ));
     assert!(is_allowed_link_target(root, &root.join("docs.git")));
 }
 
 #[test]
 fn is_allowed_link_target_refuses_paths_outside_the_root() {
-    let root = Path::new("/clone");
-    assert!(!is_allowed_link_target(root, Path::new("/etc/passwd")));
+    let root_path = format!("{MAIN_SEPARATOR}clone");
+    let root = Path::new(&root_path);
     assert!(!is_allowed_link_target(
         root,
-        Path::new("/clone-other/file")
+        Path::new(&format!("{MAIN_SEPARATOR}etc{MAIN_SEPARATOR}passwd"))
+    ));
+    assert!(!is_allowed_link_target(
+        root,
+        Path::new(&format!("{MAIN_SEPARATOR}clone-other{MAIN_SEPARATOR}file"))
     ));
 }
 
 #[test]
 fn is_allowed_link_target_refuses_paths_in_a_dotgit_folder_any_case() {
-    let root = Path::new("/clone");
-    assert!(!is_allowed_link_target(root, &root.join(".git/config")));
-    assert!(!is_allowed_link_target(root, &root.join(".GIT/config")));
-    assert!(!is_allowed_link_target(root, &root.join("vendor/lib/.Git")));
+    let root_path = format!("{MAIN_SEPARATOR}clone");
+    let root = Path::new(&root_path);
+    assert!(!is_allowed_link_target(
+        root,
+        &root.join(format!(".git{MAIN_SEPARATOR}config"))
+    ));
+    assert!(!is_allowed_link_target(
+        root,
+        &root.join(format!(".GIT{MAIN_SEPARATOR}config"))
+    ));
+    assert!(!is_allowed_link_target(
+        root,
+        &root.join(format!("vendor{MAIN_SEPARATOR}lib{MAIN_SEPARATOR}.Git"))
+    ));
 }

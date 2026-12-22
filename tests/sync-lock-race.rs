@@ -20,6 +20,7 @@
 mod common;
 use common::*;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,7 +33,7 @@ fn keeps_lock_entries_added_by_another_process_while_sync_prunes() {
     let project = root.path().join("project");
     write_file(&project.join("package.json"), r#"{"name":"test-project"}"#);
 
-    let gone_dir = project.join(".agents/skills/gone");
+    let gone_dir = project.join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"));
     write_file(
         &gone_dir.join("SKILL.md"),
         "---\nname: gone\ndescription: Removed dependency\n---\n",

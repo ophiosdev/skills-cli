@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn file_url(path: &Path) -> String {
@@ -158,7 +158,12 @@ fn installs_new_skills_only_when_discover_is_supplied_recording_source_and_ref()
     let commit = lock["beta"]["commit"].as_str().unwrap_or("");
     assert_eq!(commit.len(), 40);
     assert!(commit.chars().all(|c| c.is_ascii_hexdigit()));
-    assert!(fx.project.join(".claude/skills/beta/SKILL.md").exists());
+    assert!(fx
+        .project
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
 }
 
 #[cfg(unix)]
@@ -184,7 +189,9 @@ fn leaves_an_unwritable_lock_and_install_paths_ready_to_retry() {
     fx.skill("beta", "");
     fx.commit("beta");
     let lock_path = fx.project.join("skills-lock.json");
-    let installed = fx.project.join(".agents/skills/beta/SKILL.md");
+    let installed = fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+    ));
     fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o444)).unwrap();
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
     fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -215,7 +222,7 @@ fn updates_a_locked_skill_below_the_discovery_depth_while_installing_a_new_skill
     );
     let skill_path = "docs/a/b/c/d/e/f/alpha/SKILL.md";
     fs::create_dir_all(fx.repo.join(skill_path).parent().unwrap()).unwrap();
-    let _ = fs::remove_dir_all(fx.repo.join("skills/alpha"));
+    let _ = fs::remove_dir_all(fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha")));
     write_file(
         &fx.repo.join(skill_path),
         "---\nname: alpha\ndescription: Updated alpha\n---\n",
@@ -250,11 +257,11 @@ fn updates_a_locked_skill_below_the_discovery_depth_while_installing_a_new_skill
     );
 
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
-    assert!(
-        fs::read_to_string(fx.project.join(".claude/skills/alpha/SKILL.md"))
-            .unwrap()
-            .contains("Updated alpha")
-    );
+    assert!(fs::read_to_string(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .unwrap()
+    .contains("Updated alpha"));
     assert_eq!(
         fx.project_lock()["alpha"]["skillPath"].as_str(),
         Some(skill_path)
@@ -281,7 +288,9 @@ fn does_not_overwrite_a_pre_existing_untracked_directory() {
         .exit_code,
         0
     );
-    let existing = fx.project.join(".agents/skills/beta");
+    let existing = fx
+        .project
+        .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"));
     write_file(&existing.join("notes.txt"), "keep me");
     fx.skill("beta", "");
     fx.commit("beta");
@@ -341,7 +350,9 @@ fn keeps_an_untracked_skill_in_another_agent_directory() {
         .exit_code,
         0
     );
-    let existing = fx.project.join(".windsurf/skills/beta");
+    let existing = fx.project.join(format!(
+        ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
+    ));
     write_file(&existing.join("SKILL.md"), "my own skill");
     fx.skill("beta", "");
     fx.commit("beta");
@@ -378,7 +389,11 @@ fn does_not_install_through_a_project_skills_directory_linked_outside_the_projec
     let outside = fx.root_path.join("outside");
     fs::create_dir_all(&outside).unwrap();
     fs::create_dir_all(fx.project.join(".agents")).unwrap();
-    symlink(&outside, fx.project.join(".agents/skills")).unwrap();
+    symlink(
+        &outside,
+        fx.project.join(format!(".agents{MAIN_SEPARATOR}skills")),
+    )
+    .unwrap();
     fx.skill("beta", "");
     fx.commit("beta");
 
@@ -410,7 +425,7 @@ fn does_not_choose_between_duplicate_upstream_names() {
         0
     );
     fx.skill("beta", "");
-    let duplicate = fx.repo.join("elsewhere/other-beta");
+    let duplicate = fx.repo.join(format!("elsewhere{MAIN_SEPARATOR}other-beta"));
     write_file(
         &duplicate.join("SKILL.md"),
         "---\nname: beta\ndescription: different\n---\n",
@@ -443,7 +458,7 @@ fn installs_only_skills_that_regular_add_discovery_would_find() {
     );
     fx.skill("beta", "");
     write_file(
-        &fx.repo.join(".automations/maintenance/repo-only/SKILL.md"),
+        &fx.repo.join(format!(".automations{MAIN_SEPARATOR}maintenance{MAIN_SEPARATOR}repo-only{MAIN_SEPARATOR}SKILL.md")),
         "---\nname: repo-only\ndescription: Maintainer workflow\n---\n",
     );
     fx.commit("Add a public skill and a maintainer workflow");
@@ -543,7 +558,9 @@ fn does_not_add_a_second_lock_entry_when_a_tracked_file_changes_its_skill_name()
         0
     );
     write_file(
-        &fx.repo.join("skills/alpha/SKILL.md"),
+        &fx.repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
         "---\nname: renamed-alpha\ndescription: Updated alpha\n---\n",
     );
     fx.commit("change name at existing path");
@@ -578,8 +595,8 @@ fn does_not_install_a_second_copy_when_update_relocates_a_tracked_skill() {
         0
     );
     fs::rename(
-        fx.repo.join("skills/team_tools"),
-        fx.repo.join("skills/team-tools"),
+        fx.repo.join(format!("skills{MAIN_SEPARATOR}team_tools")),
+        fx.repo.join(format!("skills{MAIN_SEPARATOR}team-tools")),
     )
     .unwrap();
     fx.skill("team-tools", "");
@@ -623,7 +640,7 @@ fn discovers_from_each_tracked_ref_and_records_the_ref_that_supplied_the_skill()
     gamma["ref"] = serde_json::json!("other");
     gamma["skillPath"] = serde_json::json!("skills/gamma/SKILL.md");
     gamma["computedHash"] = serde_json::json!(skills::skills::hash::compute_skill_folder_hash(
-        &fx.repo.join("skills/gamma")
+        &fx.repo.join(format!("skills{MAIN_SEPARATOR}gamma"))
     )
     .unwrap());
     locked["skills"]["gamma"] = gamma;
@@ -665,7 +682,10 @@ fn keeps_check_read_only_even_with_discover() {
         fs::read_to_string(fx.project.join("skills-lock.json")).unwrap(),
         before
     );
-    assert!(!fx.project.join(".agents/skills/beta").exists());
+    assert!(!fx
+        .project
+        .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"))
+        .exists());
 }
 
 #[test]
@@ -696,7 +716,7 @@ fn also_installs_newly_discovered_skills_in_global_scope() {
                     "source": fx.url, "sourceUrl": fx.url, "sourceType": "git",
                     "skillPath": "skills/alpha/SKILL.md",
                     "skillFolderHash": skills::skills::hash::compute_skill_folder_hash(
-                        &fx.repo.join("skills/alpha")
+                        &fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha"))
                     ).unwrap(),
                     "installedAt": "", "updatedAt": ""
                 }
@@ -764,7 +784,8 @@ fn records_git_tree_hashes_and_plugin_names_for_newly_discovered_global_github_s
     );
     fx.skill("beta", "");
     write_file(
-        &fx.repo.join(".claude-plugin/plugin.json"),
+        &fx.repo
+            .join(format!(".claude-plugin{MAIN_SEPARATOR}plugin.json")),
         &serde_json::json!({"name": "demo-plugin", "skills": ["./skills/alpha", "./skills/beta"]})
             .to_string(),
     );
@@ -829,7 +850,7 @@ fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_ma
         "{}",
         String::from_utf8_lossy(&clone_out.stderr)
     );
-    let other_dir = other.join("skills/gamma");
+    let other_dir = other.join(format!("skills{MAIN_SEPARATOR}gamma"));
     write_file(
         &other_dir.join("SKILL.md"),
         "---\nname: gamma\ndescription: gamma\n---\n",
@@ -850,7 +871,12 @@ fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_ma
     };
     git_other(&["add", "."]);
     git_other(&["commit", "-qm", "gamma"]);
-    copy_dir(&other_dir, &fx.home.join(".claude/skills/gamma"));
+    copy_dir(
+        &other_dir,
+        &fx.home.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gamma"
+        )),
+    );
     let other_url = file_url(&other);
     let lock_path = fx.global_lock_path();
     let entry = serde_json::json!({"source": "same/name", "sourceType": "git", "installedAt": "", "updatedAt": ""});
@@ -858,7 +884,7 @@ fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_ma
     alpha["sourceUrl"] = serde_json::json!(fx.url);
     alpha["skillPath"] = serde_json::json!("skills/alpha/SKILL.md");
     alpha["skillFolderHash"] = serde_json::json!(skills::skills::hash::compute_skill_folder_hash(
-        &fx.repo.join("skills/alpha")
+        &fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha"))
     )
     .unwrap());
     let mut gamma = entry;

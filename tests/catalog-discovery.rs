@@ -1,6 +1,7 @@
 use skills::skills::discovery::discover_skills;
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 fn write(root: &std::path::Path, p: &str, n: &str) {
     let d = root.join(p);
     fs::create_dir_all(&d).unwrap();
@@ -32,12 +33,26 @@ fn tree(paths: &[&str]) -> RepoTree {
 fn discovers_catalogs_with_varied_categories() {
     let d = tempfile::tempdir().unwrap();
     for (p, n) in [
-        ("skills/build/check", "check"),
-        ("skills/dist/release", "release"),
-        ("skills/design/review", "review"),
-        ("skills/node_modules/pkg/pkg-skill", "pkg-skill"),
+        (
+            format!("skills{MAIN_SEPARATOR}build{MAIN_SEPARATOR}check"),
+            "check",
+        ),
+        (
+            format!("skills{MAIN_SEPARATOR}dist{MAIN_SEPARATOR}release"),
+            "release",
+        ),
+        (
+            format!("skills{MAIN_SEPARATOR}design{MAIN_SEPARATOR}review"),
+            "review",
+        ),
+        (
+            format!(
+                "skills{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}pkg{MAIN_SEPARATOR}pkg-skill"
+            ),
+            "pkg-skill",
+        ),
     ] {
-        write(d.path(), p, n)
+        write(d.path(), &p, n)
     }
     let mut ns = discover_skills(d.path(), None, &Default::default())
         .unwrap()
@@ -51,9 +66,17 @@ fn discovers_catalogs_with_varied_categories() {
 fn treats_skills_search_path_as_container() {
     let d = tempfile::tempdir().unwrap();
     let c = d.path().join("skills");
-    write(&c, "build/check", "check");
-    write(&c, "frontend/react/hooks", "react-hooks");
-    write(&c, "level-1/level-2/level-3/deep", "too-deep");
+    write(&c, &format!("build{MAIN_SEPARATOR}check"), "check");
+    write(
+        &c,
+        &format!("frontend{MAIN_SEPARATOR}react{MAIN_SEPARATOR}hooks"),
+        "react-hooks",
+    );
+    write(
+        &c,
+        &format!("level-1{MAIN_SEPARATOR}level-2{MAIN_SEPARATOR}level-3{MAIN_SEPARATOR}deep"),
+        "too-deep",
+    );
     let dot = c.join(".");
     let root = d.path().to_path_buf();
     for path in [&c, &dot, &root] {
@@ -75,8 +98,8 @@ fn treats_skills_search_path_as_container() {
 fn preserves_repo_root_behavior() {
     let d = tempfile::tempdir().unwrap();
     let c = d.path().join("skills");
-    write(&c, "skills/real", "real");
-    write(&c, "examples/demo", "demo");
+    write(&c, &format!("skills{MAIN_SEPARATOR}real"), "real");
+    write(&c, &format!("examples{MAIN_SEPARATOR}demo"), "demo");
     let got = discover_skills(&c, None, &Default::default()).unwrap();
     assert_eq!(
         got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -88,8 +111,12 @@ fn direct_child_does_not_hide_nested_skills() {
     let d = tempfile::tempdir().unwrap();
     let c = d.path().join("skills");
     write(&c, "aaa-probe", "aaa-probe");
-    write(&c, "foundation/scope", "scope");
-    write(&c, "production/deploy/deploy-app", "deploy-app");
+    write(&c, &format!("foundation{MAIN_SEPARATOR}scope"), "scope");
+    write(
+        &c,
+        &format!("production{MAIN_SEPARATOR}deploy{MAIN_SEPARATOR}deploy-app"),
+        "deploy-app",
+    );
     let mut ns = discover_skills(&c, None, &Default::default())
         .unwrap()
         .iter()

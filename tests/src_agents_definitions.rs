@@ -1,5 +1,6 @@
 use skills::agents::definitions::*;
 use skills::types::AgentType;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -15,7 +16,7 @@ fn imports_registry_without_eager_filesystem_observable_contract() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(
         get_openclaw_global_skills_dir(Some(home.path())),
-        home.path().join(".openclaw/skills")
+        home.path().join(format!(".openclaw{MAIN_SEPARATOR}skills"))
     );
 }
 
@@ -83,12 +84,15 @@ fn resolves_environment_dependent_global_directories() {
         get_agent(AgentType::Opencode)
             .unwrap()
             .global_skills_dir
-            .as_deref(),
-        Some(xdg.join("opencode/skills").to_str().unwrap())
+            .as_deref()
+            .map(Path::new),
+        Some(xdg.join(format!("opencode{MAIN_SEPARATOR}skills"))).as_deref()
     );
     assert_eq!(
-        get_agent_skills_dir_map(true, None).get(&AgentType::Opencode),
-        Some(&xdg.join("opencode/skills").to_string_lossy().into_owned())
+        get_agent_skills_dir_map(true, None)
+            .get(&AgentType::Opencode)
+            .map(Path::new),
+        Some(xdg.join(format!("opencode{MAIN_SEPARATOR}skills"))).as_deref()
     );
     for (key, value) in [
         ("CLAUDE_CONFIG_DIR", old_claude),
@@ -144,12 +148,17 @@ fn exposes_agent_capability_helpers() {
         Some(true)
     );
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join("agent/subagents/helper")).unwrap();
+    std::fs::create_dir_all(project.path().join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}helper"
+    )))
+    .unwrap();
     assert_eq!(
         get_all_subagent_skills_dirs(Some(project.path())),
         vec![(
             AgentType::Eve,
-            project.path().join("agent/subagents/helper/skills")
+            project.path().join(format!(
+                "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}helper{MAIN_SEPARATOR}skills"
+            ))
         )]
     );
 }

@@ -40,7 +40,7 @@ use skills::sources::git::{
     normalize_sparse_subpath, parse_github_repo_url, CloneOptions, GitHubRepoUrl,
 };
 use skills::sources::git_env::git_env_for_other_repo;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
@@ -627,7 +627,8 @@ fn allows_hard_coded_lfs_filter_overrides_required_for_clone() {
         std::fs::read_to_string(dir.join("asset.bin")).expect("read asset.bin"),
         "not-an-lfs-pointer\n"
     );
-    let clone_config = std::fs::read_to_string(dir.join(".git/config")).expect("read clone config");
+    let clone_config = std::fs::read_to_string(dir.join(format!(".git{MAIN_SEPARATOR}config")))
+        .expect("read clone config");
     assert!(
         !clone_config.contains("skills-test-missing-lfs"),
         "{clone_config:?}"

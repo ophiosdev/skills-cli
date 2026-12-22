@@ -6,7 +6,7 @@ use skills::lock::local::{
     LocalSkillLockEntry, LocalSkillLockFile,
 };
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 
 fn entry(source: &str, source_type: &str, hash: &str) -> LocalSkillLockEntry {
@@ -25,8 +25,12 @@ fn ordered_keys(value: &serde_json::Value) -> Vec<String> {
 #[test]
 fn returns_lock_path_in_given_directory() {
     assert_eq!(
-        get_local_lock_path(Some(Path::new("/some/project"))),
-        PathBuf::from("/some/project/skills-lock.json")
+        get_local_lock_path(Some(Path::new(&format!(
+            "{MAIN_SEPARATOR}some{MAIN_SEPARATOR}project"
+        )))),
+        PathBuf::from(format!(
+            "{MAIN_SEPARATOR}some{MAIN_SEPARATOR}project{MAIN_SEPARATOR}skills-lock.json"
+        ))
     );
 }
 
@@ -601,9 +605,17 @@ fn includes_nested_files_in_folder_hash() {
     let skill = dir.path().join("my-skill");
     fs::create_dir_all(skill.join("sub")).unwrap();
     fs::write(skill.join("SKILL.md"), "root").unwrap();
-    fs::write(skill.join("sub/helper.md"), "nested").unwrap();
+    fs::write(
+        skill.join(format!("sub{MAIN_SEPARATOR}helper.md")),
+        "nested",
+    )
+    .unwrap();
     let first = compute_skill_folder_hash(&skill).unwrap();
-    fs::write(skill.join("sub/helper.md"), "changed").unwrap();
+    fs::write(
+        skill.join(format!("sub{MAIN_SEPARATOR}helper.md")),
+        "changed",
+    )
+    .unwrap();
     assert_ne!(first, compute_skill_folder_hash(&skill).unwrap());
 }
 
@@ -615,9 +627,17 @@ fn ignores_installer_excluded_files_in_folder_hash() {
     fs::write(skill.join("SKILL.md"), "content").unwrap();
     let before = compute_skill_folder_hash(&skill).unwrap();
     fs::create_dir_all(skill.join(".git")).unwrap();
-    fs::write(skill.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+    fs::write(
+        skill.join(format!(".git{MAIN_SEPARATOR}HEAD")),
+        "ref: refs/heads/main",
+    )
+    .unwrap();
     fs::create_dir_all(skill.join("__pycache__")).unwrap();
-    fs::write(skill.join("__pycache__/x.pyc"), "noop").unwrap();
+    fs::write(
+        skill.join(format!("__pycache__{MAIN_SEPARATOR}x.pyc")),
+        "noop",
+    )
+    .unwrap();
     fs::write(skill.join("metadata.json"), "{}").unwrap();
     assert_eq!(before, compute_skill_folder_hash(&skill).unwrap());
 }

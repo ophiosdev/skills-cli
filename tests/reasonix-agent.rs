@@ -3,6 +3,8 @@ use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::types::{AgentType, InstallMode, Skill};
 use std::ffi::OsString;
 use std::path::Path;
+#[cfg(not(windows))]
+use std::path::MAIN_SEPARATOR;
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -58,7 +60,10 @@ fn uses_reasonix_home_path_on_linux_and_darwin_with_appdata_set() {
         ("APPDATA", Some(lossy(&roaming))),
     ]);
     let agent = get_agent(AgentType::Reasonix).unwrap();
-    assert_eq!(agent.skills_dir, ".reasonix/skills");
+    assert_eq!(
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".reasonix{MAIN_SEPARATOR}skills"))
+    );
     assert_eq!(
         agent.global_skills_dir,
         Some(lossy(&home.join(".reasonix").join("skills")))

@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use std::path::MAIN_SEPARATOR;
 
 // upstream mocks `readLocalLock` + `fetchSources`/`installFromSource` and asserts
 // the source handed to install. The CLI equivalent is `--dry-run`: the plan
@@ -42,7 +43,12 @@ fn restores_self_hosted_gitlab_project_locks_from_source_url() {
         "stdout={}",
         result.stdout
     );
-    assert!(!dir.path().join(".agents/skills/skill-a/SKILL.md").exists());
+    assert!(!dir
+        .path()
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-a{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("skills-lock.json")).unwrap(),
         lock
@@ -78,7 +84,12 @@ fn does_not_restore_generic_git_shorthands_as_github_without_source_url() {
         combined.contains("Failed to restore 1 skill from skills-lock.json: skill-a"),
         "combined={combined}"
     );
-    assert!(!dir.path().join(".agents/skills/skill-a/SKILL.md").exists());
+    assert!(!dir
+        .path()
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}skill-a{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("skills-lock.json")).unwrap(),
         lock

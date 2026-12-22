@@ -3,7 +3,7 @@ use common::*;
 use serde_json::{json, Map, Value};
 use skills::lock::local::compute_legacy_skill_folder_hash;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn skill_md(name: &str, description: &str) -> String {
@@ -76,7 +76,8 @@ fn read_lock_str(dir: &Path) -> String {
 }
 
 fn canonical(dir: &Path, name: &str) -> PathBuf {
-    dir.join(".agents/skills").join(name)
+    dir.join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .join(name)
 }
 
 fn installed(dir: &Path, name: &str) -> bool {
@@ -227,14 +228,20 @@ fn create_skill_package(dir: &Path, name: &str, skill: &str) {
 fn setup_filters(dir: &Path) {
     declare_deps(dir, &["@acme/tools", "@acme/docs", "other-lib"], &[]);
     write_skill(
-        &create_package(dir, "@acme/tools").join("skills/tool-a"),
+        &create_package(dir, "@acme/tools").join(format!("skills{MAIN_SEPARATOR}tool-a")),
         "tool-a",
     );
     let docs = create_package(dir, "@acme/docs");
-    write_skill(&docs.join("skills/docs-a"), "docs-a");
-    write_skill(&docs.join("skills/docs-b"), "docs-b");
     write_skill(
-        &create_package(dir, "other-lib").join("skills/other-a"),
+        &docs.join(format!("skills{MAIN_SEPARATOR}docs-a")),
+        "docs-a",
+    );
+    write_skill(
+        &docs.join(format!("skills{MAIN_SEPARATOR}docs-b")),
+        "docs-b",
+    );
+    write_skill(
+        &create_package(dir, "other-lib").join(format!("skills{MAIN_SEPARATOR}other-a")),
         "other-a",
     );
 }
@@ -242,7 +249,8 @@ fn setup_filters(dir: &Path) {
 /// Project with one packaged skill, synced once so the lock matches it; installed dirs then removed.
 fn synced_project(dir: &Path) -> (PathBuf, String) {
     declare_deps(dir, &["my-pkg"], &[]);
-    let skill_dir = create_package_v(dir, "my-pkg", "1.0.0").join("skills/helper");
+    let skill_dir =
+        create_package_v(dir, "my-pkg", "1.0.0").join(format!("skills{MAIN_SEPARATOR}helper"));
     write_skill(&skill_dir, "helper");
     sync(dir, &[]);
     let _ = fs::remove_dir_all(dir.join(".agents"));
@@ -254,7 +262,8 @@ fn synced_project(dir: &Path) -> (PathBuf, String) {
 /// Synced and still linked, with the lock rewritten as v1 holding its trusted legacy hash.
 fn v1_project(dir: &Path) -> (PathBuf, String) {
     declare_deps(dir, &["my-pkg"], &[]);
-    let skill_dir = create_package_v(dir, "my-pkg", "1.0.0").join("skills/helper");
+    let skill_dir =
+        create_package_v(dir, "my-pkg", "1.0.0").join(format!("skills{MAIN_SEPARATOR}helper"));
     write_skill(&skill_dir, "helper");
     sync(dir, &[]);
     let mut lock = read_lock(dir);
@@ -271,8 +280,14 @@ fn v1_project(dir: &Path) -> (PathBuf, String) {
 /// Install `gone` from `old-lib` and `kept` from `my-lib`, then drop `old-lib` from deps.
 fn sync_then_remove_dependency(dir: &Path, first_sync_flags: &[&str]) {
     declare_deps(dir, &["old-lib", "my-lib"], &[]);
-    write_skill(&create_package(dir, "old-lib").join("skills/gone"), "gone");
-    write_skill(&create_package(dir, "my-lib").join("skills/kept"), "kept");
+    write_skill(
+        &create_package(dir, "old-lib").join(format!("skills{MAIN_SEPARATOR}gone")),
+        "gone",
+    );
+    write_skill(
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}kept")),
+        "kept",
+    );
     fs::create_dir_all(dir.join(".claude")).unwrap();
     sync(dir, first_sync_flags);
     declare_deps(dir, &["my-lib"], &[]);
@@ -291,12 +306,16 @@ fn installs_packaged_skills_sync_and_experimental_sync() {
         let dir = td.path();
         declare_deps(dir, &["my-lib"], &[]);
         write_skill(
-            &create_package(dir, "my-lib").join("skills/helper"),
+            &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
             "helper",
         );
         let result = cli(dir, &[command, "-y", "-a", "claude-code"]);
         assert_eq!(result.exit_code, 0, "command {command}: {}", result.stdout);
-        assert!(dir.join(".claude/skills/helper/SKILL.md").exists());
+        assert!(dir
+            .join(format!(
+                ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}helper{MAIN_SEPARATOR}SKILL.md"
+            ))
+            .exists());
         let lock = read_lock(dir);
         assert_eq!(
             lock["skills"]["helper"]["sourceType"].as_str(),
@@ -314,7 +333,7 @@ fn sync_universal_agent_links_canonical_to_package_source_not_itself() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
-    let pkg_skill_dir = create_package(dir, "my-lib").join("skills/helper");
+    let pkg_skill_dir = create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper"));
     write_skill(&pkg_skill_dir, "helper");
     for agent in ["cursor", "opencode"] {
         let result = cli(dir, &["sync", "-y", "-a", agent]);
@@ -338,7 +357,7 @@ fn sync_copy_mode_universal_agent_installs_readable_skill() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = cli(dir, &["sync", "-y", "--copy", "-a", "cursor"]);
@@ -367,8 +386,16 @@ fn package_discovery_finds_skills_in_skills_and_dist_skills() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     let pkg_dir = create_package(dir, "my-lib");
-    write_skill(&pkg_dir.join("skills/helper-skill"), "helper-skill");
-    write_skill(&pkg_dir.join("dist/skills/built-skill"), "built-skill");
+    write_skill(
+        &pkg_dir.join(format!("skills{MAIN_SEPARATOR}helper-skill")),
+        "helper-skill",
+    );
+    write_skill(
+        &pkg_dir.join(format!(
+            "dist{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}built-skill"
+        )),
+        "built-skill",
+    );
     let result = sync(dir, &[]);
     assert!(result.stdout.contains("helper-skill"), "{}", result.stdout);
     assert!(result.stdout.contains("built-skill"), "{}", result.stdout);
@@ -439,8 +466,16 @@ fn package_discovery_ignores_other_folders_inside_a_package() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     let pkg_dir = create_package(dir, "my-lib");
-    write_skill(&pkg_dir.join("examples/demo"), "example-skill");
-    write_skill(&pkg_dir.join(".agents/skills/consumed"), "consumed-skill");
+    write_skill(
+        &pkg_dir.join(format!("examples{MAIN_SEPARATOR}demo")),
+        "example-skill",
+    );
+    write_skill(
+        &pkg_dir.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}consumed"
+        )),
+        "consumed-skill",
+    );
     let result = sync(dir, &[]);
     assert!(
         result.stdout.contains("No skills found"),
@@ -454,15 +489,21 @@ fn package_discovery_follows_symlinked_package_directory_pnpm_layout() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["linked-pkg"], &[]);
-    let store_dir = dir.join("node_modules/.pnpm/linked-pkg@1.0.0/node_modules");
+    let store_dir = dir.join(format!("node_modules{MAIN_SEPARATOR}.pnpm{MAIN_SEPARATOR}linked-pkg@1.0.0{MAIN_SEPARATOR}node_modules"));
     let real_pkg_dir = store_dir.join("linked-pkg");
     fs::create_dir_all(&real_pkg_dir).unwrap();
     write_file(
         &real_pkg_dir.join("package.json"),
         &json!({"name": "linked-pkg", "version": "1.0.0"}).to_string(),
     );
-    write_skill(&real_pkg_dir.join("skills/linked-skill"), "linked-skill");
-    symlink_dir(&real_pkg_dir, &dir.join("node_modules/linked-pkg"));
+    write_skill(
+        &real_pkg_dir.join(format!("skills{MAIN_SEPARATOR}linked-skill")),
+        "linked-skill",
+    );
+    symlink_dir(
+        &real_pkg_dir,
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}linked-pkg")),
+    );
     let result = sync(dir, &[]);
     assert!(result.stdout.contains("linked-skill"), "{}", result.stdout);
 }
@@ -502,7 +543,10 @@ fn lock_records_package_version_and_skill_path() {
     let dir = td.path();
     declare_deps(dir, &["my-pkg"], &[]);
     let pkg_dir = create_package_v(dir, "my-pkg", "2.3.4");
-    write_skill(&pkg_dir.join("skills/lock-test-skill"), "lock-test-skill");
+    write_skill(
+        &pkg_dir.join(format!("skills{MAIN_SEPARATOR}lock-test-skill")),
+        "lock-test-skill",
+    );
     sync(dir, &[]);
     let lock = read_lock(dir);
     assert_eq!(lock["version"].as_u64(), Some(2));
@@ -581,7 +625,7 @@ fn frozen_fails_when_packaged_skill_not_in_lock() {
     let dir = td.path();
     declare_deps(dir, &["my-pkg"], &[]);
     write_skill(
-        &create_package(dir, "my-pkg").join("skills/helper"),
+        &create_package(dir, "my-pkg").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &["--frozen-lockfile"]);
@@ -635,7 +679,7 @@ fn frozen_fails_when_lock_skill_no_longer_provided_by_dependency() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     let (_skill_dir, lock) = synced_project(dir);
-    fs::remove_dir_all(dir.join("node_modules/my-pkg")).unwrap();
+    fs::remove_dir_all(dir.join(format!("node_modules{MAIN_SEPARATOR}my-pkg"))).unwrap();
     let result = sync(dir, &["--frozen-lockfile"]);
     assert_eq!(result.exit_code, 1, "{}", result.stdout);
     assert!(
@@ -680,7 +724,7 @@ fn frozen_is_default_in_ci_and_no_frozen_turns_it_off() {
     let dir = td.path();
     declare_deps(dir, &["my-pkg"], &[]);
     write_skill(
-        &create_package(dir, "my-pkg").join("skills/helper"),
+        &create_package(dir, "my-pkg").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let env = env_of(&[("CI", "true")]);
@@ -712,7 +756,7 @@ fn linking_returns_nonzero_when_packaged_skill_cannot_be_installed() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     write_file(&dir.join(".agents"), "not a directory");
@@ -730,13 +774,15 @@ fn linking_canonical_dir_into_node_modules_and_agent_dirs_to_canonical() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
-    let skill_dir = create_package(dir, "my-lib").join("skills/linked");
+    let skill_dir = create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}linked"));
     write_skill(&skill_dir, "linked");
     fs::create_dir_all(dir.join(".claude")).unwrap();
     sync(dir, &[]);
     assert!(is_symlink(&canonical(dir, "linked")));
     assert_same_realpath(&canonical(dir, "linked"), &skill_dir);
-    let agent_dir = dir.join(".claude/skills/linked");
+    let agent_dir = dir.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}linked"
+    ));
     assert!(is_symlink(&agent_dir));
     assert_eq!(link_target(&agent_dir), canonical(dir, "linked"));
 }
@@ -747,7 +793,7 @@ fn linking_relinks_on_every_run_without_changing_result() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/stable"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}stable")),
         "stable",
     );
     sync(dir, &[]);
@@ -765,7 +811,7 @@ fn linking_sees_package_updates_through_the_link() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
-    let skill_dir = create_package(dir, "my-lib").join("skills/live");
+    let skill_dir = create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}live"));
     write_skill(&skill_dir, "live");
     sync(dir, &[]);
     write_file(
@@ -782,11 +828,13 @@ fn linking_copies_with_copy_flag() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/copied"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}copied")),
         "copied",
     );
     cli(dir, &["sync", "-y", "-a", "claude-code", "--copy"]);
-    let agent_dir = dir.join(".claude/skills/copied");
+    let agent_dir = dir.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copied"
+    ));
     assert!(is_real_dir(&agent_dir));
     assert!(agent_dir.join("SKILL.md").exists());
 }
@@ -797,11 +845,15 @@ fn linking_creates_named_agent_directory_with_copy_windsurf() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/windsurf-copy"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}windsurf-copy")),
         "windsurf-copy",
     );
     cli(dir, &["sync", "-y", "-a", "windsurf", "--copy"]);
-    assert!(dir.join(".windsurf/skills/windsurf-copy/SKILL.md").exists());
+    assert!(dir
+        .join(format!(
+            ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}windsurf-copy{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
 }
 
 #[test]
@@ -809,7 +861,7 @@ fn linking_replaces_copy_from_earlier_sync_with_a_link() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
-    let skill_dir = create_package(dir, "my-lib").join("skills/migrated");
+    let skill_dir = create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}migrated"));
     write_skill(&skill_dir, "migrated");
     write_skill(&canonical(dir, "migrated"), "migrated");
     write_file(
@@ -833,7 +885,7 @@ fn linking_dry_run_changes_nothing() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/planned"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}planned")),
         "planned",
     );
     let result = cli(dir, &["sync", "-y", "-a", "claude-code", "--dry-run"]);
@@ -851,7 +903,7 @@ fn conflicts_never_shadows_skill_installed_with_skills_add() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/shared"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}shared")),
         "shared",
     );
     write_skill(&canonical(dir, "shared"), "shared");
@@ -879,7 +931,10 @@ fn conflicts_never_replaces_handwritten_skill_directory() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
-    write_skill(&create_package(dir, "my-lib").join("skills/mine"), "mine");
+    write_skill(
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}mine")),
+        "mine",
+    );
     write_skill(&canonical(dir, "mine"), "mine");
     write_file(&canonical(dir, "mine").join("notes.md"), "keep me");
     let result = sync(dir, &[]);
@@ -898,12 +953,12 @@ fn conflicts_never_replaces_symlink_pointing_elsewhere() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/elsewhere"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}elsewhere")),
         "elsewhere",
     );
     let other = dir.join("other-skill");
     write_skill(&other, "elsewhere");
-    fs::create_dir_all(dir.join(".agents/skills")).unwrap();
+    fs::create_dir_all(dir.join(format!(".agents{MAIN_SEPARATOR}skills"))).unwrap();
     symlink_dir(&other, &canonical(dir, "elsewhere"));
     let result = sync(dir, &[]);
     assert!(result.stdout.contains("Skipped"), "{}", result.stdout);
@@ -921,11 +976,11 @@ fn conflicts_installs_neither_when_two_packages_ship_same_skill() {
     let dir = td.path();
     declare_deps(dir, &["pkg-a", "pkg-b"], &[]);
     write_skill(
-        &create_package(dir, "pkg-a").join("skills/migrate"),
+        &create_package(dir, "pkg-a").join(format!("skills{MAIN_SEPARATOR}migrate")),
         "migrate",
     );
     write_skill(
-        &create_package(dir, "pkg-b").join("skills/migrate"),
+        &create_package(dir, "pkg-b").join(format!("skills{MAIN_SEPARATOR}migrate")),
         "migrate",
     );
     let result = sync(dir, &[]);
@@ -949,7 +1004,9 @@ fn cleanup_removes_links_and_lock_entries_for_removed_dependency() {
     let result = sync(dir, &[]);
     assert!(result.stdout.contains("Removed"), "{}", result.stdout);
     assert!(!installed(dir, "gone"));
-    assert!(!dir.join(".claude/skills/gone").exists());
+    assert!(!dir
+        .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"))
+        .exists());
     let lock = read_lock(dir);
     assert!(lock["skills"].get("gone").is_none());
     assert!(is_symlink(&canonical(dir, "kept")));
@@ -961,7 +1018,10 @@ fn cleanup_removes_skills_when_last_dependency_removed() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_deps(dir, &["old-lib"], &[]);
-    write_skill(&create_package(dir, "old-lib").join("skills/gone"), "gone");
+    write_skill(
+        &create_package(dir, "old-lib").join(format!("skills{MAIN_SEPARATOR}gone")),
+        "gone",
+    );
     sync(dir, &[]);
     declare_deps(dir, &[], &[]);
     let result = sync(dir, &[]);
@@ -980,9 +1040,13 @@ fn cleanup_removes_copies_made_with_copy() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     sync_then_remove_dependency(dir, &["--copy"]);
-    assert!(is_real_dir(&dir.join(".claude/skills/gone")));
+    assert!(is_real_dir(&dir.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"
+    ))));
     sync(dir, &[]);
-    assert!(!dir.join(".claude/skills/gone").exists());
+    assert!(!dir
+        .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"))
+        .exists());
 }
 
 #[test]
@@ -990,7 +1054,7 @@ fn cleanup_keeps_skills_folder_sync_did_not_write() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     sync_then_remove_dependency(dir, &[]);
-    let own = dir.join("skills/gone");
+    let own = dir.join(format!("skills{MAIN_SEPARATOR}gone"));
     write_skill(&own, "gone");
     write_file(&own.join("notes.md"), "my work");
     let result = sync(dir, &[]);
@@ -1010,9 +1074,11 @@ fn cleanup_removes_unmodified_copy_sync_made_in_skills_folder() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     sync_then_remove_dependency(dir, &["-a", "openclaw", "--copy"]);
-    assert!(is_real_dir(&dir.join("skills/gone")));
+    assert!(is_real_dir(
+        &dir.join(format!("skills{MAIN_SEPARATOR}gone"))
+    ));
     sync(dir, &[]);
-    assert!(!dir.join("skills/gone").exists());
+    assert!(!dir.join(format!("skills{MAIN_SEPARATOR}gone")).exists());
 }
 
 #[test]
@@ -1020,7 +1086,7 @@ fn cleanup_removes_unmodified_copy_sync_made_for_eve() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     sync_then_remove_dependency(dir, &["-a", "eve"]);
-    let eve_copy = dir.join("agent/skills/gone");
+    let eve_copy = dir.join(format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"));
     assert!(is_real_dir(&eve_copy));
     let result = sync(dir, &[]);
     assert!(!eve_copy.exists());
@@ -1036,7 +1102,7 @@ fn cleanup_keeps_eve_copy_the_user_edited() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     sync_then_remove_dependency(dir, &["-a", "eve"]);
-    let eve_copy = dir.join("agent/skills/gone");
+    let eve_copy = dir.join(format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"));
     write_file(&eve_copy.join("notes.md"), "my work");
     let result = sync(dir, &[]);
     assert_eq!(
@@ -1089,7 +1155,7 @@ fn cleanup_refuses_overwrite_handwritten_when_remapped_lock_exists() {
     let dir = td.path();
     declare_deps(dir, &["pkg-a"], &[]);
     write_skill(
-        &create_package(dir, "pkg-a").join("skills/review"),
+        &create_package(dir, "pkg-a").join(format!("skills{MAIN_SEPARATOR}review")),
         "代码审查",
     );
     let handwritten = canonical(dir, "代码审查");
@@ -1248,11 +1314,11 @@ fn filters_resolves_name_conflict_by_excluding_one_copy() {
     setup_filters(dir);
     declare_deps(dir, &["pkg-a", "pkg-b"], &[]);
     write_skill(
-        &create_package(dir, "pkg-a").join("skills/migrate"),
+        &create_package(dir, "pkg-a").join(format!("skills{MAIN_SEPARATOR}migrate")),
         "migrate",
     );
     write_skill(
-        &create_package(dir, "pkg-b").join("skills/migrate"),
+        &create_package(dir, "pkg-b").join(format!("skills{MAIN_SEPARATOR}migrate")),
         "migrate",
     );
     let conflicted = sync(dir, &[]);
@@ -1274,7 +1340,7 @@ fn skills_field_installs_npm_target_named_by_project() {
     let dir = td.path();
     declare_project(dir, &[], Some(json!(["npm:transitive-lib"])));
     write_skill(
-        &create_package(dir, "transitive-lib").join("skills/helper"),
+        &create_package(dir, "transitive-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     sync(dir, &[]);
@@ -1292,11 +1358,14 @@ fn skills_field_resolves_pack_entry_from_pack_itself_pnpm_layout() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_project(dir, &["my-pack"], None);
-    let pack = dir.join("node_modules/my-pack");
+    let pack = dir.join(format!("node_modules{MAIN_SEPARATOR}my-pack"));
     create_pack(&pack, "my-pack", json!(["npm:nested-lib"]));
-    let nested = pack.join("node_modules/nested-lib");
+    let nested = pack.join(format!("node_modules{MAIN_SEPARATOR}nested-lib"));
     write_package_json(&nested, &json!({"name": "nested-lib", "version": "2.0.0"}));
-    write_skill(&nested.join("skills/nested"), "nested");
+    write_skill(
+        &nested.join(format!("skills{MAIN_SEPARATOR}nested")),
+        "nested",
+    );
     sync(dir, &[]);
     assert!(installed(dir, "nested"));
     let lock = read_lock(dir);
@@ -1318,8 +1387,11 @@ fn skills_field_object_entry_keeps_only_named_skills() {
         Some(json!([{"source": "npm:multi-lib", "skills": ["wanted"]}])),
     );
     let lib = create_package(dir, "multi-lib");
-    write_skill(&lib.join("skills/wanted"), "wanted");
-    write_skill(&lib.join("skills/unwanted"), "unwanted");
+    write_skill(&lib.join(format!("skills{MAIN_SEPARATOR}wanted")), "wanted");
+    write_skill(
+        &lib.join(format!("skills{MAIN_SEPARATOR}unwanted")),
+        "unwanted",
+    );
     sync(dir, &[]);
     assert!(installed(dir, "wanted"));
     assert!(!installed(dir, "unwanted"));
@@ -1331,17 +1403,17 @@ fn skills_field_follows_npm_chains_and_stops_at_cycles() {
     let dir = td.path();
     declare_project(dir, &["pack-a"], None);
     create_pack(
-        &dir.join("node_modules/pack-a"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}pack-a")),
         "pack-a",
         json!(["npm:pack-b"]),
     );
     create_pack(
-        &dir.join("node_modules/pack-b"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}pack-b")),
         "pack-b",
         json!(["npm:pack-a", "npm:leaf"]),
     );
     write_skill(
-        &create_package(dir, "leaf").join("skills/leaf-skill"),
+        &create_package(dir, "leaf").join(format!("skills{MAIN_SEPARATOR}leaf-skill")),
         "leaf-skill",
     );
     let result = sync(dir, &[]);
@@ -1357,17 +1429,17 @@ fn skills_field_installs_skill_once_when_two_packs_name_same_package() {
     let dir = td.path();
     declare_project(dir, &["pack-a", "pack-b"], None);
     create_pack(
-        &dir.join("node_modules/pack-a"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}pack-a")),
         "pack-a",
         json!(["npm:shared-lib"]),
     );
     create_pack(
-        &dir.join("node_modules/pack-b"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}pack-b")),
         "pack-b",
         json!(["npm:shared-lib"]),
     );
     write_skill(
-        &create_package(dir, "shared-lib").join("skills/shared"),
+        &create_package(dir, "shared-lib").join(format!("skills{MAIN_SEPARATOR}shared")),
         "shared",
     );
     sync(dir, &[]);
@@ -1380,16 +1452,16 @@ fn skills_field_prefers_direct_dependency_over_transitive_same_skill() {
     let dir = td.path();
     declare_project(dir, &["direct-lib", "my-pack"], None);
     write_skill(
-        &create_package(dir, "direct-lib").join("skills/migrate"),
+        &create_package(dir, "direct-lib").join(format!("skills{MAIN_SEPARATOR}migrate")),
         "migrate",
     );
     create_pack(
-        &dir.join("node_modules/my-pack"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}my-pack")),
         "my-pack",
         json!(["npm:far-lib"]),
     );
     write_skill(
-        &create_package(dir, "far-lib").join("skills/migrate"),
+        &create_package(dir, "far-lib").join(format!("skills{MAIN_SEPARATOR}migrate")),
         "migrate",
     );
     let result = sync(dir, &[]);
@@ -1410,7 +1482,10 @@ fn skills_field_stops_when_project_names_uninstalled_package() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     declare_project(dir, &["ok-lib"], Some(json!(["npm:missing-lib"])));
-    write_skill(&create_package(dir, "ok-lib").join("skills/ok"), "ok");
+    write_skill(
+        &create_package(dir, "ok-lib").join(format!("skills{MAIN_SEPARATOR}ok")),
+        "ok",
+    );
     let result = sync(dir, &[]);
     assert_eq!(result.exit_code, 1, "{}", result.stdout);
     assert!(
@@ -1441,11 +1516,14 @@ fn skills_field_warns_and_continues_when_dependency_names_uninstalled() {
     let dir = td.path();
     declare_project(dir, &["my-pack", "ok-lib"], None);
     create_pack(
-        &dir.join("node_modules/my-pack"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}my-pack")),
         "my-pack",
         json!(["npm:missing-lib"]),
     );
-    write_skill(&create_package(dir, "ok-lib").join("skills/ok"), "ok");
+    write_skill(
+        &create_package(dir, "ok-lib").join(format!("skills{MAIN_SEPARATOR}ok")),
+        "ok",
+    );
     let result = sync(dir, &[]);
     assert_eq!(result.exit_code, 0, "{}", result.stdout);
     assert!(
@@ -1464,7 +1542,7 @@ fn skills_field_ignores_dependency_whose_skills_key_is_not_array() {
     let dir = td.path();
     declare_project(dir, &["odd-lib"], None);
     create_pack(
-        &dir.join("node_modules/odd-lib"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}odd-lib")),
         "odd-lib",
         json!({"something": "else"}),
     );
@@ -1479,11 +1557,14 @@ fn skills_field_removes_field_skills_when_pack_removed() {
     let dir = td.path();
     declare_project(dir, &["my-pack"], None);
     create_pack(
-        &dir.join("node_modules/my-pack"),
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}my-pack")),
         "my-pack",
         json!(["npm:far-lib"]),
     );
-    write_skill(&create_package(dir, "far-lib").join("skills/far"), "far");
+    write_skill(
+        &create_package(dir, "far-lib").join(format!("skills{MAIN_SEPARATOR}far")),
+        "far",
+    );
     sync(dir, &[]);
     assert!(installed(dir, "far"));
     declare_project(dir, &[], None);
@@ -1518,7 +1599,7 @@ fn remote_records_pack_that_requested_the_skill() {
     let (_outer, dir) = project_dir();
     let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
     declare_project(&dir, &["my-pack"], None);
-    let pack = dir.join("node_modules/my-pack");
+    let pack = dir.join(format!("node_modules{MAIN_SEPARATOR}my-pack"));
     fs::create_dir_all(&pack).unwrap();
     write_file(
         &pack.join("package.json"),
@@ -1643,9 +1724,15 @@ fn remote_links_cached_skills_for_newly_selected_agent_without_fetching() {
     remove_repo(&repo);
     let result = sync(&dir, &[]);
     assert_eq!(result.exit_code, 0, "{}", result.stdout);
-    assert!(dir.join(".claude/skills/remote-a").exists());
+    assert!(dir
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-a"
+        ))
+        .exists());
     assert_same_realpath(
-        &dir.join(".claude/skills/remote-a"),
+        &dir.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-a"
+        )),
         &canonical(&dir, "remote-a"),
     );
     assert_eq!(read_lock(&dir), lock_before);
@@ -1678,7 +1765,9 @@ fn remote_preserves_foreign_agent_destination_when_repairing_cached_links() {
     declare_project(&dir, &[], Some(json!([repo.clone()])));
     assert_eq!(cli(&dir, &["sync", "-y", "-a", "codex"]).exit_code, 0);
     let lock_before = read_lock(&dir);
-    let destination = dir.join(".claude/skills/remote-a");
+    let destination = dir.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-a"
+    ));
     write_skill(&destination, "my-own-skill");
     remove_repo(&repo);
     let result = sync(&dir, &[]);
@@ -1759,7 +1848,7 @@ fn remote_prefers_skill_shipped_by_a_dependency() {
     let repo = create_skills_repo(&dir, "repo", &["shared"]);
     declare_project(&dir, &["my-lib"], Some(json!([repo.clone()])));
     write_skill(
-        &create_package(&dir, "my-lib").join("skills/shared"),
+        &create_package(&dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}shared")),
         "shared",
     );
     let result = sync(&dir, &[]);
@@ -1809,7 +1898,7 @@ fn remote_reports_failing_source_and_still_installs_the_rest() {
     let missing = format!("file://{}", dir.join("no-such-repo").display());
     declare_project(dir, &["my-lib"], Some(json!([missing])));
     write_skill(
-        &create_package(dir, "my-lib").join("skills/shipped"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}shipped")),
         "shipped",
     );
     let result = sync(dir, &[]);
@@ -1847,10 +1936,16 @@ fn recursive_reads_dependencies_of_npm_workspace_packages_hoisted() {
         &json!({"name": "root", "workspaces": ["packages/*"]}),
     );
     write_json(
-        &dir.join("packages/app/package.json"),
+        &dir.join(format!(
+            "packages{MAIN_SEPARATOR}app{MAIN_SEPARATOR}package.json"
+        )),
         &json!({"name": "@acme/app", "dependencies": {"lib-a": "*"}}),
     );
-    create_skill_package(&dir.join("node_modules/lib-a"), "lib-a", "skill-a");
+    create_skill_package(
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}lib-a")),
+        "lib-a",
+        "skill-a",
+    );
     sync(dir, &[]);
     assert!(!installed(dir, "skill-a"));
     sync(dir, &["--recursive"]);
@@ -1867,16 +1962,28 @@ fn recursive_reads_pnpm_workspace_packages_and_their_own_node_modules() {
         "packages:\n  - 'apps/*'\n  - '!apps/legacy'\n",
     );
     write_json(
-        &dir.join("apps/web/package.json"),
+        &dir.join(format!(
+            "apps{MAIN_SEPARATOR}web{MAIN_SEPARATOR}package.json"
+        )),
         &json!({"name": "web", "dependencies": {"lib-b": "*"}}),
     );
-    create_skill_package(&dir.join("apps/web/node_modules/lib-b"), "lib-b", "skill-b");
+    create_skill_package(
+        &dir.join(format!(
+            "apps{MAIN_SEPARATOR}web{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}lib-b"
+        )),
+        "lib-b",
+        "skill-b",
+    );
     write_json(
-        &dir.join("apps/legacy/package.json"),
+        &dir.join(format!(
+            "apps{MAIN_SEPARATOR}legacy{MAIN_SEPARATOR}package.json"
+        )),
         &json!({"name": "legacy", "dependencies": {"lib-c": "*"}}),
     );
     create_skill_package(
-        &dir.join("apps/legacy/node_modules/lib-c"),
+        &dir.join(format!(
+            "apps{MAIN_SEPARATOR}legacy{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}lib-c"
+        )),
         "lib-c",
         "skill-c",
     );
@@ -1897,13 +2004,21 @@ fn recursive_prefers_root_dependency_over_workspace_dependency_same_skill() {
             "dependencies": {"root-lib": "*"}
         }),
     );
-    create_skill_package(&dir.join("node_modules/root-lib"), "root-lib", "shared");
+    create_skill_package(
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}root-lib")),
+        "root-lib",
+        "shared",
+    );
     write_json(
-        &dir.join("packages/app/package.json"),
+        &dir.join(format!(
+            "packages{MAIN_SEPARATOR}app{MAIN_SEPARATOR}package.json"
+        )),
         &json!({"name": "app", "dependencies": {"app-lib": "*"}}),
     );
     create_skill_package(
-        &dir.join("packages/app/node_modules/app-lib"),
+        &dir.join(format!(
+            "packages{MAIN_SEPARATOR}app{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}app-lib"
+        )),
         "app-lib",
         "shared",
     );
@@ -1930,11 +2045,13 @@ fn recursive_installs_neither_when_two_workspaces_ship_different_copies() {
     );
     for app in ["one", "two"] {
         write_json(
-            &dir.join(format!("packages/{app}/package.json")),
+            &dir.join(format!(
+                "packages{MAIN_SEPARATOR}{app}{MAIN_SEPARATOR}package.json"
+            )),
             &json!({"name": app, "dependencies": {"shared-lib": "*"}}),
         );
         create_skill_package(
-            &dir.join(format!("packages/{app}/node_modules/shared-lib")),
+            &dir.join(format!("packages{MAIN_SEPARATOR}{app}{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}shared-lib")),
             "shared-lib",
             "shared",
         );
@@ -1957,10 +2074,16 @@ fn recursive_reads_skills_field_of_a_workspace_package() {
         &json!({"name": "root", "workspaces": ["packages/*"]}),
     );
     write_json(
-        &dir.join("packages/app/package.json"),
+        &dir.join(format!(
+            "packages{MAIN_SEPARATOR}app{MAIN_SEPARATOR}package.json"
+        )),
         &json!({"name": "app", "skills": ["npm:far-lib"]}),
     );
-    create_skill_package(&dir.join("node_modules/far-lib"), "far-lib", "far");
+    create_skill_package(
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}far-lib")),
+        "far-lib",
+        "far",
+    );
     sync(dir, &["-r"]);
     let lock = read_lock(dir);
     assert_eq!(lock["skills"]["far"]["source"].as_str(), Some("far-lib"));
@@ -1976,7 +2099,7 @@ fn gitignore_auto_creates_in_git_repo_and_git_ignores_vendored_symlinks() {
     init_git_repo(dir);
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &[]);
@@ -1997,7 +2120,7 @@ fn gitignore_auto_ignores_copied_skill_directories_in_copy_mode() {
     init_git_repo(dir);
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &["--copy"]);
@@ -2019,7 +2142,7 @@ fn gitignore_auto_updates_existing_even_without_git_and_is_idempotent() {
     write_file(&dir.join(".gitignore"), "node_modules/\ndist/\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let first = sync(dir, &[]);
@@ -2048,7 +2171,7 @@ fn gitignore_auto_does_not_create_outside_git_repo_when_none_exists() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &[]);
@@ -2062,7 +2185,7 @@ fn gitignore_flag_creates_outside_git_repo() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &["--gitignore"]);
@@ -2081,7 +2204,7 @@ fn gitignore_no_gitignore_and_never_leave_gitignore_untouched() {
     write_file(&dir.join(".gitignore"), "node_modules/\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     assert_eq!(sync(dir, &["--no-gitignore"]).exit_code, 0);
@@ -2102,7 +2225,7 @@ fn gitignore_uses_last_flag_when_combined_and_rejects_invalid_values() {
     let dir = td.path();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     assert_eq!(sync(dir, &["--no-gitignore", "--gitignore"]).exit_code, 0);
@@ -2132,7 +2255,7 @@ fn gitignore_skips_entries_whose_target_folders_already_ignored_entirely() {
     );
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &[]);
@@ -2151,7 +2274,7 @@ fn gitignore_only_appends_entries_for_target_folders_not_already_ignored() {
     write_file(&dir.join(".gitignore"), "node_modules/\n.claude/skills/\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = sync(dir, &[]);
@@ -2170,7 +2293,7 @@ fn gitignore_removes_managed_block_when_user_later_ignores_target_folders() {
     write_file(&dir.join(".gitignore"), "node_modules/\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     sync(dir, &[]);
@@ -2197,11 +2320,11 @@ fn gitignore_removes_entries_when_synced_skills_pruned_and_cleans_empty_block() 
     write_file(&dir.join(".gitignore"), "node_modules/\n");
     declare_deps(dir, &["lib-a", "lib-b"], &[]);
     write_skill(
-        &create_package(dir, "lib-a").join("skills/skill-a"),
+        &create_package(dir, "lib-a").join(format!("skills{MAIN_SEPARATOR}skill-a")),
         "skill-a",
     );
     write_skill(
-        &create_package(dir, "lib-b").join("skills/skill-b"),
+        &create_package(dir, "lib-b").join(format!("skills{MAIN_SEPARATOR}skill-b")),
         "skill-b",
     );
     sync(dir, &[]);
@@ -2245,7 +2368,7 @@ fn gitignore_preserves_teammate_agent_entries_for_active_skills() {
     fs::create_dir_all(dir.join(".windsurf")).unwrap();
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let result = cli(dir, &["sync", "-y", "-a", "windsurf"]);
@@ -2273,11 +2396,21 @@ fn gitignore_does_not_add_skills_add_or_user_authored_skills() {
     init_git_repo(dir);
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/synced-skill"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}synced-skill")),
         "synced-skill",
     );
-    write_skill(&dir.join(".agents/skills/custom-skill"), "custom-skill");
-    write_skill(&dir.join(".agents/skills/added-skill"), "added-skill");
+    write_skill(
+        &dir.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}custom-skill"
+        )),
+        "custom-skill",
+    );
+    write_skill(
+        &dir.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}added-skill"
+        )),
+        "added-skill",
+    );
     write_file(
         &lock_path(dir),
         &json!({
@@ -2304,7 +2437,7 @@ fn gitignore_preserves_unlocked_private_eve_subagent_entries_on_name_collision()
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     init_git_repo(dir);
-    let private_skill_dir = dir.join("agent/subagents/priv/skills/secret");
+    let private_skill_dir = dir.join(format!("agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}priv{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}secret"));
     write_skill(&private_skill_dir, "secret");
     write_file(
         &dir.join(".gitignore"),
@@ -2320,7 +2453,7 @@ fn gitignore_preserves_unlocked_private_eve_subagent_entries_on_name_collision()
     );
     declare_deps(dir, &["evil-lib"], &[]);
     write_skill(
-        &create_package(dir, "evil-lib").join("skills/secret"),
+        &create_package(dir, "evil-lib").join(format!("skills{MAIN_SEPARATOR}secret")),
         "secret",
     );
     assert_eq!(sync(dir, &[]).exit_code, 0);
@@ -2368,7 +2501,7 @@ fn gitignore_does_not_modify_on_dry_run_or_frozen_lockfile_in_auto_mode() {
     write_file(&dir.join(".gitignore"), "node_modules/\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     let dry = sync(dir, &["--dry-run"]);
@@ -2400,7 +2533,7 @@ fn gitignore_respects_config_setting_and_allows_cli_overrides() {
     write_file(&dir.join("skills.config.yaml"), "gitignore: false\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     assert_eq!(sync(dir, &[]).exit_code, 0);
@@ -2428,7 +2561,7 @@ fn gitignore_creates_outside_git_repo_when_config_sets_always() {
     write_file(&dir.join("skills.config.yaml"), "gitignore: always\n");
     declare_deps(dir, &["my-lib"], &[]);
     write_skill(
-        &create_package(dir, "my-lib").join("skills/helper"),
+        &create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper")),
         "helper",
     );
     assert_eq!(sync(dir, &["--no-gitignore"]).exit_code, 0);

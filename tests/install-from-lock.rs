@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use skills::lock::local::{compute_legacy_skill_folder_hash, compute_skill_folder_hash};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 fn write_skill(dir: &Path, name: &str) {
     std::fs::create_dir_all(dir).unwrap();
@@ -44,21 +44,26 @@ fn read_lock(dir: &Path) -> serde_json::Value {
 
 /// Lock pointing at `./src-a/alpha` with its real content hash.
 fn write_matching_lock(dir: &Path) -> String {
-    write_skill(&dir.join("src-a/alpha"), "alpha");
-    let hash = compute_skill_folder_hash(&dir.join("src-a/alpha")).unwrap();
-    write_lock(dir, &[("alpha", "./src-a", &hash)]);
+    write_skill(&dir.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    let hash = compute_skill_folder_hash(&dir.join(format!("src-a{MAIN_SEPARATOR}alpha"))).unwrap();
+    write_lock(dir, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), &hash)]);
     read_lock_raw(dir)
 }
 
 fn installed(dir: &Path, name: &str) -> bool {
-    dir.join(".agents/skills")
+    dir.join(format!(".agents{MAIN_SEPARATOR}skills"))
         .join(name)
         .join("SKILL.md")
         .exists()
 }
 
 fn installed_content(dir: &Path, name: &str) -> String {
-    std::fs::read_to_string(dir.join(".agents/skills").join(name).join("SKILL.md")).unwrap()
+    std::fs::read_to_string(
+        dir.join(format!(".agents{MAIN_SEPARATOR}skills"))
+            .join(name)
+            .join("SKILL.md"),
+    )
+    .unwrap()
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -90,9 +95,17 @@ fn setup_matching_installed(dir: &Path) {
 fn upgrades_a_v1_lock_in_place_keeping_installed_skills_that_match_it() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_skill(&d.join(".agents/skills/alpha"), "alpha");
-    let legacy = compute_legacy_skill_folder_hash(&d.join(".agents/skills/alpha")).unwrap();
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_skill(
+        &d.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        )),
+        "alpha",
+    );
+    let legacy = compute_legacy_skill_folder_hash(&d.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap();
     write_v1_lock(d, &legacy);
 
     let result = run_install(d, &[]);
@@ -111,7 +124,10 @@ fn upgrades_a_v1_lock_in_place_keeping_installed_skills_that_match_it() {
     assert_eq!(lock["version"], 2);
     assert_eq!(
         lock["skills"]["alpha"]["computedHash"].as_str().unwrap(),
-        compute_skill_folder_hash(&d.join(".agents/skills/alpha")).unwrap()
+        compute_skill_folder_hash(&d.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        )))
+        .unwrap()
     );
 }
 
@@ -119,8 +135,13 @@ fn upgrades_a_v1_lock_in_place_keeping_installed_skills_that_match_it() {
 fn restores_an_installed_skill_that_no_longer_matches_its_v1_hash() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_file(
+        &d.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
+        "edited",
+    );
     write_v1_lock(d, "v1");
 
     let result = run_install(d, &[]);
@@ -137,9 +158,15 @@ fn restores_an_installed_skill_that_no_longer_matches_its_v1_hash() {
 fn restores_every_source_in_the_lock() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_skill(&d.join("src-b/beta"), "beta");
-    write_lock(d, &[("alpha", "./src-a", "x"), ("beta", "./src-b", "x")]);
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_skill(&d.join(format!("src-b{MAIN_SEPARATOR}beta")), "beta");
+    write_lock(
+        d,
+        &[
+            ("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x"),
+            ("beta", &format!(".{MAIN_SEPARATOR}src-b"), "x"),
+        ],
+    );
 
     let result = run_install(d, &[]);
 
@@ -160,8 +187,8 @@ fn restores_every_source_in_the_lock() {
 fn prints_the_plan_and_writes_nothing_with_dry_run() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_lock(d, &[("alpha", "./src-a", "x")]);
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_lock(d, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")]);
     let before = read_lock_raw(d);
 
     let result = run_install(d, &["--dry-run"]);
@@ -185,8 +212,14 @@ fn prints_the_plan_and_writes_nothing_with_dry_run() {
 fn keeps_restoring_after_a_source_fails_leaving_its_lock_entry_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-b/beta"), "beta");
-    write_lock(d, &[("alpha", "./missing", "x"), ("beta", "./src-b", "x")]);
+    write_skill(&d.join(format!("src-b{MAIN_SEPARATOR}beta")), "beta");
+    write_lock(
+        d,
+        &[
+            ("alpha", &format!(".{MAIN_SEPARATOR}missing"), "x"),
+            ("beta", &format!(".{MAIN_SEPARATOR}src-b"), "x"),
+        ],
+    );
     let before_alpha = read_lock(d)["skills"]["alpha"].clone();
 
     let result = run_install(d, &[]);
@@ -216,8 +249,14 @@ fn keeps_restoring_after_a_source_fails_leaving_its_lock_entry_as_it_was() {
 fn fails_an_entry_whose_skill_is_no_longer_in_its_source() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_lock(d, &[("alpha", "./src-a", "x"), ("renamed", "./src-a", "x")]);
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_lock(
+        d,
+        &[
+            ("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x"),
+            ("renamed", &format!(".{MAIN_SEPARATOR}src-a"), "x"),
+        ],
+    );
     let before_renamed = read_lock(d)["skills"]["renamed"].clone();
 
     let result = run_install(d, &[]);
@@ -268,7 +307,12 @@ fn already_installed_are_restored_when_their_files_differ_from_the_lock() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     setup_matching_installed(d);
-    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+    write_file(
+        &d.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
+        "edited",
+    );
 
     let result = run_install(d, &[]);
 
@@ -292,7 +336,12 @@ fn already_installed_are_only_reported_as_modified_with_dry_run() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     setup_matching_installed(d);
-    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+    write_file(
+        &d.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
+        "edited",
+    );
 
     let result = run_install(d, &["--dry-run"]);
 
@@ -314,7 +363,10 @@ fn already_installed_are_restored_when_the_folder_has_no_skill_md() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     setup_matching_installed(d);
-    std::fs::remove_file(d.join(".agents/skills/alpha/SKILL.md")).unwrap();
+    std::fs::remove_file(d.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    )))
+    .unwrap();
 
     assert_eq!(run_install(d, &[]).exit_code, 0);
     assert!(installed_content(d, "alpha").contains("name: alpha"));
@@ -344,7 +396,8 @@ fn already_installed_are_reinstalled_with_force() {
 // -- agent links -----------------------------------------------------------
 
 fn link_path(dir: &Path, agent_dir: &str) -> PathBuf {
-    dir.join(agent_dir).join("skills/alpha")
+    dir.join(agent_dir)
+        .join(format!("skills{MAIN_SEPARATOR}alpha"))
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -364,8 +417,14 @@ fn agent_setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let project = root.path().to_path_buf();
     let home = project.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    write_skill(&project.join("src-a/alpha"), "alpha");
-    write_lock(&project, &[("alpha", "./src-a", "x")]);
+    write_skill(
+        &project.join(format!("src-a{MAIN_SEPARATOR}alpha")),
+        "alpha",
+    );
+    write_lock(
+        &project,
+        &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")],
+    );
     (root, project, home)
 }
 
@@ -376,7 +435,9 @@ fn restore(project: &Path, home: &Path, extra: &[&str]) -> CliResult {
 fn write_last_selected_agents(home: &Path, agent_list: &[&str]) {
     let list: Vec<String> = agent_list.iter().map(|a| format!("{a:?}")).collect();
     write_file(
-        &home.join(".local/state/skills/.skill-lock.json"),
+        &home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        )),
         &format!(
             "{{\"version\":3,\"skills\":{{}},\"lastSelectedAgents\":[{}]}}",
             list.join(",")
@@ -534,8 +595,8 @@ fn frozen_restores_skills_that_match_the_lock_without_touching_it() {
 fn frozen_fails_without_installing_when_a_skill_differs_from_the_lock() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_lock(d, &[("alpha", "./src-a", "x")]);
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_lock(d, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")]);
     let before = read_lock_raw(d);
 
     let result = run_install(d, &["--frozen-lockfile"]);
@@ -563,7 +624,7 @@ fn frozen_fails_without_installing_when_a_skill_differs_from_the_lock() {
 fn frozen_fails_for_an_entry_migrated_from_a_v1_lock_without_its_skill_installed() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
     write_v1_lock(d, "v1");
     let before = read_lock_raw(d);
 
@@ -590,7 +651,12 @@ fn frozen_restores_over_an_installed_skill_that_differs_from_the_lock() {
     write_matching_lock(d);
     assert_eq!(run_install(d, &[]).exit_code, 0);
     let before = read_lock_raw(d);
-    write_file(&d.join(".agents/skills/alpha/SKILL.md"), "edited");
+    write_file(
+        &d.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
+        "edited",
+    );
 
     let result = run_install(d, &["--frozen-lockfile"]);
 
@@ -625,8 +691,8 @@ fn frozen_fails_when_the_lock_is_absent() {
 fn frozen_is_the_default_in_ci_and_no_frozen_lockfile_turns_it_off() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write_skill(&d.join("src-a/alpha"), "alpha");
-    write_lock(d, &[("alpha", "./src-a", "x")]);
+    write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_lock(d, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")]);
     let ci = env_of(&[("CI", "true")]);
 
     let frozen = run_install_env(d, &[], &ci);

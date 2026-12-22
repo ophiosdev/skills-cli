@@ -11,7 +11,7 @@ use skills::config::paths::{get_global_config_path, get_local_config_path, CONFI
 use skills::config::schema::is_audit_excluded;
 use skills::sources::wellknown::{get_well_known_max_index_bytes, set_well_known_max_index_bytes};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{PathBuf, MAIN_SEPARATOR};
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -84,18 +84,22 @@ fn env_with(f: &Fixture, pairs: &[(&str, &str)]) -> HashMap<String, String> {
 #[test]
 fn uses_xdg_or_home_fallback_for_global_path_and_local_path() {
     let f = fixture();
+    let home = f._root.path().join("home");
     let env = HashMap::from([
-        ("XDG_CONFIG_HOME".to_string(), "/tmp/xdg".to_string()),
-        ("HOME".to_string(), "/tmp/h".to_string()),
+        (
+            "XDG_CONFIG_HOME".to_string(),
+            f.xdg_config_home.to_string_lossy().into_owned(),
+        ),
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
     ]);
     assert_eq!(
         get_global_config_path(Some(&env)),
-        Path::new("/tmp/xdg/skills/config.yaml")
+        f.xdg_config_home.join("skills").join("config.yaml")
     );
-    let env_no_xdg = HashMap::from([("HOME".to_string(), "/tmp/h".to_string())]);
+    let env_no_xdg = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
     assert_eq!(
         get_global_config_path(Some(&env_no_xdg)),
-        Path::new("/tmp/h/.config/skills/config.yaml")
+        home.join(".config").join("skills").join("config.yaml")
     );
     assert_eq!(
         get_local_config_path(Some(&f.cwd)),
@@ -122,7 +126,7 @@ fn merges_global_local_and_curated_env_with_per_subkey_merging() {
     let f = fixture();
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
     write_file(
-        &f.xdg_config_home.join("skills/config.yaml"),
+        &f.xdg_config_home.join(format!("skills{MAIN_SEPARATOR}config.yaml")),
         "scope: global\nmode: symlink\ngitignore: true\naudit:\n  enabled: true\n  exclude:\n    - global-org/skills\nagents:\n  exclude:\n    - windsurf\n  default:\n    - codex\nexclude:\n  - global-skip\n",
     );
     write_file(
@@ -151,7 +155,8 @@ fn allows_exclude_in_both_layers_and_lets_local_override_global_per_key() {
     let f = fixture();
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
     write_file(
-        &f.xdg_config_home.join("skills/config.yaml"),
+        &f.xdg_config_home
+            .join(format!("skills{MAIN_SEPARATOR}config.yaml")),
         "exclude:\n  - alpha\n  - beta\n",
     );
     let global_only = load(&f);
@@ -184,7 +189,8 @@ fn ignores_global_only_keys_in_local_config_with_warning() {
     let f = fixture();
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
     write_file(
-        &f.xdg_config_home.join("skills/config.yaml"),
+        &f.xdg_config_home
+            .join(format!("skills{MAIN_SEPARATOR}config.yaml")),
         "scope: project\naudit: true\n",
     );
     write_file(
@@ -515,7 +521,8 @@ fn supports_local_and_global_well_known_max_index_size_ignoring_env_var() {
     let f = fixture();
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
     write_file(
-        &f.xdg_config_home.join("skills/config.yaml"),
+        &f.xdg_config_home
+            .join(format!("skills{MAIN_SEPARATOR}config.yaml")),
         "wellKnown:\n  maxIndexSize: 4MiB\n",
     );
     let env = env_with(&f, &[("SKILLS_MAX_INDEX_SIZE", "32MiB")]);

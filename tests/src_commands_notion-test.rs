@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -573,7 +573,7 @@ fn stages_selected_packs_as_one_grouped_local_install_source() {
         prepared.downloads[0]
             .root_dir
             .to_string_lossy()
-            .ends_with("packs/pack-1-company-wide"),
+            .ends_with(&format!("packs{MAIN_SEPARATOR}pack-1-company-wide")),
         "root_dir={}",
         prepared.downloads[0].root_dir.display()
     );

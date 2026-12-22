@@ -4,17 +4,20 @@ use skills::utils::gitignore::{
     add_paths_to_gitignore, find_git_root, find_managed_block, strip_managed_block,
     update_managed_block, AddPathsToGitignoreOptions, SyncedSkillPath, UserGitignoreChecker,
 };
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 
 #[test]
 fn returns_none_outside_git_repository() {
-    assert_eq!(find_git_root(Path::new("/tmp")), None);
+    assert_eq!(
+        find_git_root(Path::new(&format!("{MAIN_SEPARATOR}tmp"))),
+        None
+    );
 }
 #[test]
 fn finds_git_directory_in_cwd_or_ancestor() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".git")).unwrap();
-    let nested = dir.path().join("packages/web");
+    let nested = dir.path().join(format!("packages{MAIN_SEPARATOR}web"));
     std::fs::create_dir_all(&nested).unwrap();
     assert_eq!(find_git_root(&nested), Some(dir.path().to_path_buf()));
 }
@@ -239,8 +242,13 @@ fn ignores_entries_inside_managed_block() {
 #[test]
 fn detects_nested_gitignore_files_inside_target_folders() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join(".agents/skills")).unwrap();
-    write_file(&dir.path().join(".agents/skills/.gitignore"), "*\n");
+    std::fs::create_dir_all(dir.path().join(format!(".agents{MAIN_SEPARATOR}skills"))).unwrap();
+    write_file(
+        &dir.path().join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.gitignore"
+        )),
+        "*\n",
+    );
     let checker = UserGitignoreChecker::new(dir.path(), Some(dir.path()), Some("node_modules\n"));
     assert!(checker.is_covered_by_user_rules(".agents/skills/foo", false));
     assert!(!checker.is_covered_by_user_rules(".claude/skills/foo", false));
@@ -249,7 +257,7 @@ fn detects_nested_gitignore_files_inside_target_folders() {
 fn respects_ancestor_gitignore_in_monorepo_subdirectories() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".git")).unwrap();
-    let sub_dir = dir.path().join("packages/web");
+    let sub_dir = dir.path().join(format!("packages{MAIN_SEPARATOR}web"));
     std::fs::create_dir_all(&sub_dir).unwrap();
     write_file(
         &dir.path().join(".gitignore"),
@@ -264,20 +272,29 @@ fn matches_real_git_status_behavior_for_symlinks_and_directories() {
     let dir = tempfile::tempdir().unwrap();
     write_file(
         &dir.path()
-            .join("node_modules/pkg/skills/sym-skill/SKILL.md"),
+            .join(format!("node_modules{MAIN_SEPARATOR}pkg{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}sym-skill{MAIN_SEPARATOR}SKILL.md")),
         "hi",
     );
-    std::fs::create_dir_all(dir.path().join(".agents/skills")).unwrap();
-    let sym_link = dir.path().join(".agents/skills/sym-skill");
+    std::fs::create_dir_all(dir.path().join(format!(".agents{MAIN_SEPARATOR}skills"))).unwrap();
+    let sym_link = dir.path().join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}sym-skill"
+    ));
     #[cfg(unix)]
-    std::os::unix::fs::symlink("../../node_modules/pkg/skills/sym-skill", &sym_link).unwrap();
+    std::os::unix::fs::symlink(format!("..{MAIN_SEPARATOR}..{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}pkg{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}sym-skill"), &sym_link).unwrap();
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(
-        dir.path().join("node_modules/pkg/skills/sym-skill"),
+        dir.path().join(format!(
+            "node_modules{MAIN_SEPARATOR}pkg{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}sym-skill"
+        )),
         &sym_link,
     )
     .unwrap();
-    write_file(&dir.path().join(".claude/skills/copy-skill/SKILL.md"), "hi");
+    write_file(
+        &dir.path().join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-skill{MAIN_SEPARATOR}SKILL.md"
+        )),
+        "hi",
+    );
 
     let mut cases: Vec<(&str, &str, bool, bool)> = vec![
         (".agents/", ".agents/skills/sym-skill", false, true),

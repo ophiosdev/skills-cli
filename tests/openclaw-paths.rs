@@ -1,4 +1,5 @@
 use skills::agents::definitions::get_openclaw_global_skills_dir;
+use std::path::MAIN_SEPARATOR;
 
 #[test]
 fn prefers_openclaw_when_present() {
@@ -8,7 +9,7 @@ fn prefers_openclaw_when_present() {
     std::fs::create_dir_all(home.path().join(".moltbot")).unwrap();
     assert_eq!(
         get_openclaw_global_skills_dir(Some(home.path())),
-        home.path().join(".openclaw/skills")
+        home.path().join(format!(".openclaw{MAIN_SEPARATOR}skills"))
     );
 }
 
@@ -19,7 +20,7 @@ fn falls_back_to_clawdbot_when_openclaw_missing() {
     std::fs::create_dir_all(home.path().join(".moltbot")).unwrap();
     assert_eq!(
         get_openclaw_global_skills_dir(Some(home.path())),
-        home.path().join(".clawdbot/skills")
+        home.path().join(format!(".clawdbot{MAIN_SEPARATOR}skills"))
     );
 }
 
@@ -29,7 +30,7 @@ fn falls_back_to_moltbot_when_only_legacy_path_exists() {
     std::fs::create_dir_all(home.path().join(".moltbot")).unwrap();
     assert_eq!(
         get_openclaw_global_skills_dir(Some(home.path())),
-        home.path().join(".moltbot/skills")
+        home.path().join(format!(".moltbot{MAIN_SEPARATOR}skills"))
     );
 }
 
@@ -38,6 +39,6 @@ fn defaults_to_openclaw_when_no_known_path_exists() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(
         get_openclaw_global_skills_dir(Some(home.path())),
-        home.path().join(".openclaw/skills")
+        home.path().join(format!(".openclaw{MAIN_SEPARATOR}skills"))
     );
 }

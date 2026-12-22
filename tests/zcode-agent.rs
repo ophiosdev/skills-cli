@@ -1,4 +1,5 @@
 use skills::agents::definitions::is_zcode_installed;
+use std::path::{Path, MAIN_SEPARATOR};
 
 #[test]
 fn uses_zcode_global_and_project_directories() {
@@ -6,10 +7,13 @@ fn uses_zcode_global_and_project_directories() {
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME set by test runner"));
     assert_eq!(agent.name, "zcode");
     assert_eq!(agent.display_name, "ZCode");
-    assert_eq!(agent.skills_dir, ".zcode/skills");
     assert_eq!(
-        agent.global_skills_dir.as_deref(),
-        Some(home.join(".zcode").join("skills").to_str().unwrap())
+        Path::new(&agent.skills_dir),
+        Path::new(&format!(".zcode{MAIN_SEPARATOR}skills"))
+    );
+    assert_eq!(
+        agent.global_skills_dir.as_deref().map(Path::new),
+        Some(home.join(".zcode").join("skills")).as_deref()
     );
 }
 

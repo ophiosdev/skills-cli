@@ -19,7 +19,7 @@ use common::cli_bin;
 use skills::ui::color::color_enabled;
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 
@@ -190,8 +190,8 @@ fn source_files() -> Vec<(String, PathBuf)> {
                     .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
                     .expect("under src")
                     .to_string_lossy()
-                    .replace('\\', "/");
-                if rel == "utils/test_utils.rs" {
+                    .into_owned();
+                if rel == format!("utils{MAIN_SEPARATOR}test_utils.rs") {
                     continue;
                 }
                 out.push((rel, path));
@@ -210,17 +210,17 @@ fn keeps_raw_ansi_literals_out_of_the_rest_of_src() {
     // - skills/sanitize.rs: regexes that strip escapes from untrusted metadata
     // - commands/find.rs, ui/search_multiselect.rs: cursor control for
     //   interactive pickers, which only run on a TTY
-    let allowed: HashSet<&str> = HashSet::from([
-        "ui/color.rs",
-        "ui/prompts.rs",
-        "skills/sanitize.rs",
-        "commands/find.rs",
-        "ui/search_multiselect.rs",
+    let allowed: HashSet<String> = HashSet::from([
+        format!("ui{MAIN_SEPARATOR}color.rs"),
+        format!("ui{MAIN_SEPARATOR}prompts.rs"),
+        format!("skills{MAIN_SEPARATOR}sanitize.rs"),
+        format!("commands{MAIN_SEPARATOR}find.rs"),
+        format!("ui{MAIN_SEPARATOR}search_multiselect.rs"),
     ]);
     let needles = [r"\x1b[", r"\u{1b}[", r"\u001b[", r"\033[", r"\e["];
     let mut offenders: Vec<String> = Vec::new();
     for (rel, path) in source_files() {
-        if allowed.contains(rel.as_str()) {
+        if allowed.contains(&rel) {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("read source");
@@ -235,7 +235,7 @@ fn keeps_raw_ansi_literals_out_of_the_rest_of_src() {
 fn routes_picocolors_through_ui_color() {
     let mut offenders: Vec<String> = Vec::new();
     for (rel, path) in source_files() {
-        if rel == "ui/color.rs" {
+        if rel == format!("ui{MAIN_SEPARATOR}color.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("read source");

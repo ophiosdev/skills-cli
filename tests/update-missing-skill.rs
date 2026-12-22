@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 use std::process::Command;
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf, String) {
@@ -9,7 +9,9 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let project = root.path().join("project");
     let repo = root.path().join("repo");
     write_file(
-        &repo.join("skills/alpha/SKILL.md"),
+        &repo.join(format!(
+            "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        )),
         "---\nname: alpha\ndescription: alpha\n---\n# alpha\n",
     );
     assert!(Command::new("git")
@@ -45,11 +47,18 @@ fn add(project: &Path, source: &str) -> CliResult {
 fn reinstalls_project_skill_whose_folder_was_deleted() {
     let (_root, project, source) = fixture();
     assert_eq!(add(&project, &source).exit_code, 0);
-    fs::remove_dir_all(project.join(".claude/skills/alpha")).unwrap();
+    fs::remove_dir_all(project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap();
     let result = run_cli(&["update", "-y"], Some(&project), None, None, None);
     assert_eq!(result.exit_code, 0);
     assert!(result.stdout.contains("Updated alpha"));
-    assert!(project.join(".claude/skills/alpha/SKILL.md").exists());
+    assert!(project
+        .join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        ))
+        .exists());
 }
 
 #[test]

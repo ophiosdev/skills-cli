@@ -26,7 +26,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -706,7 +706,9 @@ impl CliFixture {
     }
 
     fn global_lock_path(&self) -> PathBuf {
-        self.home.join(".local/state/skills/.skill-lock.json")
+        self.home.join(format!(
+            ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
+        ))
     }
 
     fn write_global_lock(&self, skills: serde_json::Value) {
