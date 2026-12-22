@@ -1,8 +1,8 @@
 mod common;
 use common::*;
 use skills::utils::test_utils as stub;
+use std::collections::HashMap;
 use std::path::MAIN_SEPARATOR;
-use std::{collections::HashMap, path::Path};
 
 #[test]
 fn strips_logo_without_changing_surviving_line_endings() {
@@ -17,11 +17,17 @@ fn strips_logo_without_changing_surviving_line_endings() {
 
 #[test]
 fn redirects_grok_and_sarvam_homes() {
-    let home = format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}isolated-skills-home");
-    let env = create_test_home_environment(Path::new(&home));
-    assert_eq!(env["GROK_HOME"], format!("{home}{MAIN_SEPARATOR}.grok"));
-    assert_eq!(env["SARVAM_HOME"], format!("{home}{MAIN_SEPARATOR}.sarvam"));
-    let _ = stub::create_test_home_environment(Path::new(&home));
+    let home = tempfile::tempdir().unwrap();
+    let env = create_test_home_environment(home.path());
+    assert_eq!(
+        env["GROK_HOME"],
+        home.path().join(".grok").to_string_lossy()
+    );
+    assert_eq!(
+        env["SARVAM_HOME"],
+        home.path().join(".sarvam").to_string_lossy()
+    );
+    let _ = stub::create_test_home_environment(home.path());
 }
 #[test]
 fn common_harness_drops_ambient_vars_for_cli() {
@@ -69,11 +75,17 @@ fn filters_ambient_agent_proxy_xdg_and_ci_vars() {
         ("CLAUDECODE".into(), "1".into()),
         (
             "GROK_HOME".into(),
-            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}x"),
+            std::env::temp_dir()
+                .join("x")
+                .to_string_lossy()
+                .into_owned(),
         ),
         (
             "XDG_CONFIG_HOME".into(),
-            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}y"),
+            std::env::temp_dir()
+                .join("y")
+                .to_string_lossy()
+                .into_owned(),
         ),
         ("NODE_USE_ENV_PROXY".into(), "1".into()),
         ("CI".into(), "true".into()),
@@ -102,11 +114,17 @@ fn drops_each_ambient_environment_override() {
         ("CLAUDECODE".into(), "1".into()),
         (
             "GROK_HOME".into(),
-            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}x"),
+            std::env::temp_dir()
+                .join("x")
+                .to_string_lossy()
+                .into_owned(),
         ),
         (
             "XDG_CONFIG_HOME".into(),
-            format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}y"),
+            std::env::temp_dir()
+                .join("y")
+                .to_string_lossy()
+                .into_owned(),
         ),
         ("NODE_USE_ENV_PROXY".into(), "1".into()),
         ("CI".into(), "true".into()),
@@ -126,11 +144,13 @@ fn drops_each_ambient_environment_override() {
 }
 #[test]
 fn retains_explicit_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
     let overrides = env_of(&[
-        ("HOME", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}home")),
+        ("HOME", &home.to_string_lossy()),
         (
             "XDG_CONFIG_HOME",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}override"),
+            &root.path().join("override").to_string_lossy(),
         ),
         ("INSTALL_INTERNAL_SKILLS", "1"),
         ("CI", "true"),
@@ -140,10 +160,7 @@ fn retains_explicit_overrides() {
         assert_eq!(env.get(k), Some(v));
     }
     let stub_env = stub::create_cli_test_environment(Some(&overrides));
-    assert_eq!(
-        stub_env.get("HOME"),
-        Some(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}home"))
-    );
+    assert_eq!(stub_env.get("HOME"), overrides.get("HOME"));
 }
 #[test]
 fn lists_ambient_agent_and_ci_variables() {

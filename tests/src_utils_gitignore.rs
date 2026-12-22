@@ -4,14 +4,12 @@ use skills::utils::gitignore::{
     add_paths_to_gitignore, find_git_root, find_managed_block, strip_managed_block,
     update_managed_block, AddPathsToGitignoreOptions, SyncedSkillPath, UserGitignoreChecker,
 };
-use std::path::{Path, MAIN_SEPARATOR};
+use std::path::MAIN_SEPARATOR;
 
 #[test]
 fn returns_none_outside_git_repository() {
-    assert_eq!(
-        find_git_root(Path::new(&format!("{MAIN_SEPARATOR}tmp"))),
-        None
-    );
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(find_git_root(dir.path()), None);
 }
 #[test]
 fn finds_git_directory_in_cwd_or_ancestor() {

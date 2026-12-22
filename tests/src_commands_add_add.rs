@@ -2869,7 +2869,10 @@ fn format_project_exclusive_prompt_message_describes_selected_skills_as_for_the_
     let skill = Skill {
         name: "eve-skill".to_string(),
         description: "Skill for eve wording".to_string(),
-        path: format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}eve-skill"),
+        path: std::env::temp_dir()
+            .join("eve-skill")
+            .to_string_lossy()
+            .into_owned(),
         ..Default::default()
     };
     let message = format_project_exclusive_prompt_message(AgentType::Eve, &[skill]);

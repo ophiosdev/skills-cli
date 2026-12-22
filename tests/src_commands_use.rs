@@ -322,11 +322,12 @@ fn prompt_inlines_skill_md_without_support_directory() {
 
 #[test]
 fn prompt_includes_support_directory_when_supporting_files_exist() {
+    let root = tempfile::tempdir().unwrap();
+    let support_dir = root.path().join("my-skill");
+    let support_path = support_dir.to_string_lossy();
     let prompt = build_use_prompt(&BuildUsePromptInput {
         skill_md: "# Skill".into(),
-        support_dir: Some(PathBuf::from(format!(
-            "{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skills-use-abc{MAIN_SEPARATOR}my-skill"
-        ))),
+        support_dir: Some(support_dir.clone()),
         has_supporting_files: true,
     });
     assert_eq!(
@@ -336,13 +337,11 @@ fn prompt_includes_support_directory_when_supporting_files_exist() {
          Use the following SKILL.md as your instructions:\n\n\
          <SKILL.md>\n# Skill\n</SKILL.md>\n\n\
          Supporting files for this skill were downloaded to:\n\
-         {MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skills-use-abc{MAIN_SEPARATOR}my-skill\n\n\
+         {support_path}\n\n\
          When the SKILL.md references relative paths, read them from that directory.\n"
         )
     );
-    assert!(prompt.contains(&format!(
-        "{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skills-use-abc{MAIN_SEPARATOR}my-skill"
-    )));
+    assert!(prompt.contains(support_path.as_ref()));
     assert!(prompt.contains("When the SKILL.md references relative paths"));
 }
 

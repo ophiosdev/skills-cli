@@ -837,7 +837,7 @@ fn prune_skip_reason_global_literal() {
             "alpha",
             true,
             Some(&lock),
-            Some(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo"))
+            Some(&std::env::temp_dir().join("repo").to_string_lossy())
         )
         .as_deref(),
         Some("the global lock does not contain a portable installed-content hash")
@@ -866,7 +866,7 @@ fn prune_skip_reason_reserved_name_literal() {
             "*",
             false,
             Some(&lock),
-            Some(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo"))
+            Some(&std::env::temp_dir().join("repo").to_string_lossy())
         )
         .as_deref(),
         Some("the installed name is reserved by the remove command")
@@ -882,7 +882,7 @@ fn prune_skip_reason_without_trusted_hash_literal() {
             "alpha",
             false,
             None,
-            Some(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo"))
+            Some(&std::env::temp_dir().join("repo").to_string_lossy())
         )
         .as_deref(),
         Some("no trusted installed-content hash is available")
@@ -898,7 +898,7 @@ fn prune_skip_reason_without_trusted_hash_literal() {
             "alpha",
             false,
             Some(&lock),
-            Some(&format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}repo"))
+            Some(&std::env::temp_dir().join("repo").to_string_lossy())
         )
         .as_deref(),
         Some("no trusted installed-content hash is available")

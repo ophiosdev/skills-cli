@@ -4,11 +4,14 @@ use skills::skills::discovery::{
 use skills::types::Skill;
 use std::fs;
 use std::path::MAIN_SEPARATOR;
-fn skill(name: &str, path: &str) -> Skill {
+fn skill(name: &str) -> Skill {
     Skill {
         name: name.into(),
         description: "desc".into(),
-        path: path.into(),
+        path: std::env::temp_dir()
+            .join("skill")
+            .to_string_lossy()
+            .into_owned(),
         ..Default::default()
     }
 }
@@ -17,26 +20,17 @@ fn names(v: &[Skill]) -> Vec<String> {
 }
 #[test]
 fn matches_exact_name() {
-    let ss = vec![skill(
-        "foo",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("foo")];
     assert_eq!(names(&filter_skills(&ss, &["foo".into()])), ["foo"]);
 }
 #[test]
 fn matches_case_insensitive_name() {
-    let ss = vec![skill(
-        "foo",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("foo")];
     assert_eq!(names(&filter_skills(&ss, &["FOO".into()])), ["foo"]);
 }
 #[test]
 fn matches_kebab_case_name() {
-    let ss = vec![skill(
-        "convex-best-practices",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("convex-best-practices")];
     assert_eq!(
         names(&filter_skills(&ss, &["convex-best-practices".into()])),
         ["convex-best-practices"]
@@ -44,20 +38,14 @@ fn matches_kebab_case_name() {
 }
 #[test]
 fn matches_multiple_names() {
-    let ss = vec![
-        skill("foo", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
-        skill("bar", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
-    ];
+    let ss = vec![skill("foo"), skill("bar")];
     let mut got = names(&filter_skills(&ss, &["foo".into(), "bar".into()]));
     got.sort();
     assert_eq!(got, ["bar", "foo"]);
 }
 #[test]
 fn matches_quoted_multiword_name() {
-    let ss = vec![skill(
-        "Convex Best Practices",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("Convex Best Practices")];
     assert_eq!(
         names(&filter_skills(&ss, &["Convex Best Practices".into()])),
         ["Convex Best Practices"]
@@ -65,10 +53,7 @@ fn matches_quoted_multiword_name() {
 }
 #[test]
 fn matches_quoted_multiword_name_case_insensitively() {
-    let ss = vec![skill(
-        "Convex Best Practices",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("Convex Best Practices")];
     assert_eq!(
         names(&filter_skills(&ss, &["convex best practices".into()])),
         ["Convex Best Practices"]
@@ -76,32 +61,17 @@ fn matches_quoted_multiword_name_case_insensitively() {
 }
 #[test]
 fn rejects_unquoted_multiword_args() {
-    let ss = vec![skill(
-        "Convex Best Practices",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("Convex Best Practices")];
     assert!(filter_skills(&ss, &["Convex".into(), "Best".into(), "Practices".into()]).is_empty());
 }
 #[test]
 fn rejects_partial_words() {
-    let ss = vec![skill(
-        "Convex Best Practices",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("Convex Best Practices")];
     assert!(filter_skills(&ss, &["Convex".into(), "Best".into()]).is_empty());
 }
 #[test]
 fn matches_space_and_underscore_slugs() {
-    let ss = vec![
-        skill(
-            "Web Design Guidelines",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill(
-            "pr_review",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-    ];
+    let ss = vec![skill("Web Design Guidelines"), skill("pr_review")];
     assert_eq!(
         names(&filter_skills(
             &ss,
@@ -113,18 +83,9 @@ fn matches_space_and_underscore_slugs() {
 #[test]
 fn exact_name_wins_over_slug_match() {
     let ss = vec![
-        skill(
-            "Web Design Guidelines",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill(
-            "pr_review",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill(
-            "pr-review",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
+        skill("Web Design Guidelines"),
+        skill("pr_review"),
+        skill("pr-review"),
     ];
     assert_eq!(
         names(&filter_skills(
@@ -136,10 +97,7 @@ fn exact_name_wins_over_slug_match() {
 }
 #[test]
 fn does_not_return_skill_twice_for_name_and_slug() {
-    let ss = vec![skill(
-        "pr_review",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    )];
+    let ss = vec![skill("pr_review")];
     assert_eq!(
         names(&filter_skills(
             &ss,
@@ -150,25 +108,11 @@ fn does_not_return_skill_twice_for_name_and_slug() {
 }
 #[test]
 fn returns_empty_for_no_match() {
-    assert!(filter_skills(
-        &[skill(
-            "foo",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")
-        )],
-        &["nonexistent".into()]
-    )
-    .is_empty());
+    assert!(filter_skills(&[skill("foo")], &["nonexistent".into()]).is_empty());
 }
 #[test]
 fn returns_empty_for_empty_selector_input() {
-    assert!(filter_skills(
-        &[skill(
-            "foo",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")
-        )],
-        &[]
-    )
-    .is_empty());
+    assert!(filter_skills(&[skill("foo")], &[]).is_empty());
 }
 #[test]
 fn rejects_numeric_name() {
@@ -236,20 +180,11 @@ fn accepts_string_name_and_description() {
 #[test]
 fn direct_and_quoted_matching() {
     let ss = vec![
-        skill(
-            "convex-best-practices",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill(
-            "Convex Best Practices",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill(
-            "simple-skill",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill("foo", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
-        skill("bar", &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill")),
+        skill("convex-best-practices"),
+        skill("Convex Best Practices"),
+        skill("simple-skill"),
+        skill("foo"),
+        skill("bar"),
     ];
     for (q, expected) in [
         (vec!["foo"], vec!["foo"]),
@@ -274,23 +209,11 @@ fn direct_and_quoted_matching() {
 }
 #[test]
 fn slug_match_preference_and_dedup() {
-    let ss = vec![
-        skill(
-            "Web Design Guidelines",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-        skill(
-            "pr_review",
-            &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-        ),
-    ];
+    let ss = vec![skill("Web Design Guidelines"), skill("pr_review")];
     let selectors = vec!["web-design-guidelines".into(), "pr-review".into()];
     assert_eq!(names(&filter_skills(&ss, &selectors)), names(&ss));
     let mut with = ss.clone();
-    with.push(skill(
-        "pr-review",
-        &format!("{MAIN_SEPARATOR}tmp{MAIN_SEPARATOR}skill"),
-    ));
+    with.push(skill("pr-review"));
     let sels = vec!["pr-review".into(), "web-design-guidelines".into()];
     assert_eq!(
         names(&filter_skills(&with, &sels)),

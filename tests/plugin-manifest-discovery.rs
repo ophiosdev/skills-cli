@@ -243,10 +243,20 @@ fn rejects_manifest_traversal_outside_base() {
 #[test]
 fn rejects_absolute_manifest_paths() {
     let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    skill(
+        outside.path(),
+        "malicious-skill",
+        "malicious-skill",
+        "Absolute manifest paths must not escape the search root",
+    );
     manifest(
         d.path(),
         "plugin.json",
-        r#"{"skills":["/etc/passwd","/tmp/malicious-skill"]}"#,
+        &serde_json::json!({
+            "skills": ["/etc/passwd", outside.path().join("malicious-skill")]
+        })
+        .to_string(),
     );
     skill(
         d.path(),
