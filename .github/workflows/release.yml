@@ -110,11 +110,12 @@ jobs:
         id: pkg-unix
         if: runner.os != 'Windows'
         run: |
-          archive="skills-${{ matrix.target }}.tar.gz"
-          dir="skills-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "$dir"
-          cp "target/${{ matrix.target }}/release-lto/skills" LICENSE README.md "$dir/"
-          tar -czf "$archive" "$dir"
+          version="${GITHUB_REF_NAME#v}"
+          base="skills-${version}-${{ matrix.target }}"
+          archive="${base}.tar.gz"
+          mkdir -p "$base"
+          cp "target/${{ matrix.target }}/release-lto/skills" LICENSE README.md "$base/"
+          tar -czf "$archive" "$base"
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "$archive" > "${archive}.sha256"
           else
@@ -128,11 +129,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $archive = "skills-${{ matrix.target }}.zip"
-          $dir = "skills-$env:GITHUB_REF_NAME-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release-lto/skills.exe", "LICENSE", "README.md" $dir
-          Compress-Archive -Force -Path $dir -DestinationPath $archive
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $base = "skills-$version-${{ matrix.target }}"
+          $archive = "$base.zip"
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release-lto/skills.exe", "LICENSE", "README.md" $base
+          Compress-Archive -Force -Path $base -DestinationPath $archive
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
           "$hash  $archive" | Out-File "$archive.sha256" -Encoding ascii
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
