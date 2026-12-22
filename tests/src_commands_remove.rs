@@ -56,6 +56,18 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// Path as the CLI child prints it: its cwd is the physical path, so on
+/// macOS tempdir strings gain the `/private` prefix (`/var` symlink).
+fn kept_path(path: &Path) -> String {
+    let mut shown = path.to_path_buf();
+    if cfg!(target_os = "macos") {
+        if let Ok(real) = std::fs::canonicalize(path) {
+            shown = real;
+        }
+    }
+    shown.display().to_string()
+}
+
 /// upstream `writeProjectLock(names)`: example/<name> github entries, hash somehash.
 fn write_project_lock(project: &Path, names: &[&str]) {
     let mut skills = serde_json::Map::new();
@@ -1370,7 +1382,7 @@ fn remove_all_keeps_the_repos_own_skills_source_after_installing_it() {
     );
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(
-        combined.contains(&format!("Kept {}", source_dir.display())),
+        combined.contains(&format!("Kept {}", kept_path(&source_dir))),
         "combined={combined}"
     );
     assert_eq!(
@@ -1401,7 +1413,7 @@ fn keeps_a_user_directory_that_shares_its_name_with_a_lock_tracked_skill() {
     assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(
-        combined.contains(&format!("Kept {}", user_dir.display())),
+        combined.contains(&format!("Kept {}", kept_path(&user_dir))),
         "combined={combined}"
     );
     assert!(user_dir.join("SKILL.md").exists());
@@ -1484,7 +1496,7 @@ fn keeps_an_openclaw_copy_install_that_was_edited_after_install() {
     assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(
-        combined.contains(&format!("Kept {}", copy_dir.display())),
+        combined.contains(&format!("Kept {}", kept_path(&copy_dir))),
         "combined={combined}"
     );
     assert_eq!(read(&copy_dir.join("local-edit.md")), "edited in place");

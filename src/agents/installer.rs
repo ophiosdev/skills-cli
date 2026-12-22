@@ -1331,7 +1331,14 @@ pub fn list_installed_skills(options: &ListInstalledOptions) -> Vec<InstalledSki
     let mut scopes: Vec<Scope> = Vec::new();
     let mut scope_index: HashMap<String, usize> = HashMap::new();
     let scope_key = |global: bool, path: &Path| {
-        format!("{}:{}", if global { "g" } else { "p" }, path_str(path))
+        // Separator-insensitive: canonical paths join with MAIN_SEPARATOR
+        // while spec skills_dirs keep '/', so on Windows the same directory
+        // must still dedupe to one scope.
+        format!(
+            "{}:{}",
+            if global { "g" } else { "p" },
+            path_str(path).replace('\\', "/")
+        )
     };
 
     let mut add_scope = |global: bool, path: PathBuf, agent_types: Option<Vec<AgentType>>| {
