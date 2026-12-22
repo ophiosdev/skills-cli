@@ -170,14 +170,15 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
         Err(e) => Err(e),
         Ok(md) => {
             if md.file_type().is_symlink() || !md.is_dir() {
-                // Windows DeleteFile fails on directory symlinks; remove_dir
-                // unlinks the link itself there. Unix remove_file unlinks
-                // a symlink-to-dir without following it.
+                // Windows DeleteFile fails on directory symlinks (including
+                // broken ones); remove_dir unlinks the link itself there.
+                // Unix remove_file unlinks a symlink without following it.
                 #[cfg(windows)]
-                if md.file_type().is_symlink()
-                    && std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
-                {
-                    return std::fs::remove_dir(path);
+                if md.file_type().is_symlink() {
+                    return match std::fs::remove_dir(path) {
+                        Ok(()) => Ok(()),
+                        Err(_) => std::fs::remove_file(path),
+                    };
                 }
                 std::fs::remove_file(path)
             } else {
@@ -272,13 +273,13 @@ pub fn get_agent_base_dir(
             if let Some(global_dir) = agent.global_skills_dir {
                 return PathBuf::from(global_dir);
             }
-            return definitions::join_spec_path(&base, &agent.skills_dir);
+            return base.join(&agent.skills_dir);
         }
     }
     let skills_dir = definitions::get_agent(agent_type)
         .map(|a| a.skills_dir)
         .unwrap_or_default();
-    definitions::join_spec_path(&base, &skills_dir)
+    base.join(skills_dir)
 }
 
 pub fn find_category_dir_skills(path: &Path) -> Vec<String> {

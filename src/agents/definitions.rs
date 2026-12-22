@@ -1713,23 +1713,11 @@ pub fn detect_installed_agents(cwd: Option<&Path>) -> Result<Vec<AgentType>> {
 
 // --- registry ---
 
-/// Join a spec-relative path (`a/b`) component-wise so Windows paths use
-/// native separators instead of preserving the spec string's `/`.
-pub fn join_spec_path(base: &Path, rel: &str) -> PathBuf {
-    let mut out = base.to_path_buf();
-    for part in rel.split('/') {
-        if !part.is_empty() {
-            out.push(part);
-        }
-    }
-    out
-}
-
 fn resolve_global(s: &Spec, home: &Path, config_home: &Path) -> Option<String> {
     match s.global {
         GlobalDir::None => None,
-        GlobalDir::HomeRel(rel) => Some(lossy(&join_spec_path(home, rel))),
-        GlobalDir::ConfigHome(rel) => Some(lossy(&join_spec_path(config_home, rel))),
+        GlobalDir::HomeRel(rel) => Some(lossy(&home.join(rel))),
+        GlobalDir::ConfigHome(rel) => Some(lossy(&config_home.join(rel))),
         GlobalDir::EnvHome { env, fallback } => {
             Some(lossy(&env_home(env, fallback, home).join("skills")))
         }
@@ -1826,7 +1814,7 @@ pub fn get_agent_skills_dir_map(
     } else {
         let cwd = cwd_or_current(cwd);
         for s in SPECS {
-            dirs.insert(s.ty, lossy(&join_spec_path(&cwd, s.skills_dir)));
+            dirs.insert(s.ty, lossy(&cwd.join(s.skills_dir)));
         }
     }
     dirs
