@@ -606,6 +606,182 @@ pub fn prompt_pushback(bytes: &[u8]) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Space,
+    Backspace,
+    Up,
+    Down,
+    CtrlN,
+    Left,
+    Right,
+    Tab,
+    CtrlA,
+    CtrlC,
+    Escape,
+    Eof,
+    Other,
+}
+
+pub fn prompt_confirm(message: &str, initial: bool) -> Option<bool> {
+    let _raw_guard = crate::ui::prompts::RawModeGuard::new();
+    crate::ui::prompts::discard_pending_terminal_events();
+    let tty = crate::ui::prompts::stdout_is_tty();
+    let mut value = initial;
+    // TTY: frame-managed render so toggles redraw in place instead of
+    // changing state invisibly. Pipe: single static frame (unchanged bytes).
+    let frame = |value: bool| -> Vec<String> {
+        vec![
+            format!("{}│", crate::ui::color::HIDE_CURSOR),
+            format!("◆  {message}"),
+            format!(
+                "│  {} Yes / {} No",
+                if value { "●" } else { "○" },
+                if value { "○" } else { "●" }
+            ),
+            "└".to_string(),
+        ]
+    };
+    if tty {
+        crate::ui::prompts::print_frame_tty(&frame(value));
+    } else {
+        print!(
+            "{}│\n◆  {}\n│  {} Yes / {} No\n└\n",
+            crate::ui::color::HIDE_CURSOR,
+            message,
+            if value { "●" } else { "○" },
+            if value { "○" } else { "●" }
+        );
+        let _ = std::io::stdout().flush();
+    }
+    let finish = |value: bool| {
+        if tty {
+            crate::ui::prompts::finish_frame_tty(&[
+                format!("◇  {message}"),
+                format!("│  {}", if value { "Yes" } else { "No" }),
+            ]);
+        }
+    };
+    loop {
+        match prompt_read_key() {
+            Key::CtrlC | Key::Eof | Key::Escape => {
+                if tty {
+                    crate::ui::prompts::finish_frame_tty(&[]);
+                }
+                return None;
+            }
+            Key::Char('y') | Key::Char('Y') => {
+                finish(true);
+                return Some(true);
+            }
+            Key::Char('n') | Key::Char('N') => {
+                finish(false);
+                return Some(false);
+            }
+            Key::Char('h') | Key::Char('l') | Key::Left | Key::Right | Key::Tab | Key::Space => {
+                value = !value;
+                if tty {
+                    crate::ui::prompts::print_frame_tty(&frame(value));
+                }
+            }
+            Key::Enter => {
+                finish(value);
+                return Some(value);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn prompt_read_key() -> Key {
+    let Some(b) = prompt_read_byte() else {
+        return Key::Eof;
+    };
+    match b {
+        0x03 => Key::CtrlC,
+        0x01 => Key::CtrlA,
+        0x09 => Key::Tab,
+        b'\r' | b'\n' => Key::Enter,
+        b' ' => Key::Space,
+        0x7f | 0x08 => Key::Backspace,
+        0x0e => Key::CtrlN,
+        0x10 => Key::Up,
+        0x1b => {
+            let Some(b2) = prompt_read_byte() else {
+                return Key::Escape;
+            };
+            match b2 {
+                b'[' => {
+                    let mut final_byte = 0u8;
+                    for _ in 0..16 {
+                        match prompt_read_byte() {
+                            Some(c) => {
+                                final_byte = c;
+                                if (0x40..=0x7e).contains(&c) {
+                                    break;
+                                }
+                            }
+                            None => return Key::Eof,
+                        }
+                    }
+                    match final_byte {
+                        b'A' | b'Z' => Key::Up,
+                        b'B' => Key::Down,
+                        b'C' => Key::Right,
+                        b'D' => Key::Left,
+                        _ => Key::Other,
+                    }
+                }
+                b'O' => match prompt_read_byte() {
+                    Some(b'A') => Key::Up,
+                    Some(b'B') => Key::Down,
+                    Some(b'C') => Key::Right,
+                    Some(b'D') => Key::Left,
+                    _ => Key::Other,
+                },
+                0x03 => Key::CtrlC,
+                other => {
+                    prompt_unread_byte(other);
+                    Key::Other
+                }
+            }
+        }
+        _ if b < 0x80 => {
+            if b >= 0x20 {
+                Key::Char(b as char)
+            } else {
+                Key::Other
+            }
+        }
+        _ => {
+            // UTF-8 lead byte: gather continuation bytes.
+            let extra = if b >= 0xf0 {
+                3
+            } else if b >= 0xe0 {
+                2
+            } else {
+                1
+            };
+            let mut bytes = vec![b];
+            for _ in 0..extra {
+                match prompt_read_byte() {
+                    Some(c) => bytes.push(c),
+                    None => break,
+                }
+            }
+            match std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|s| s.chars().next())
+            {
+                Some(c) => Key::Char(c),
+                None => Key::Other,
+            }
+        }
+    }
+}
+
 /// TTY frame redraw: move cursor to the first line of the previous frame
 /// and clear below, then print the new frame. No-op off-TTY.
 pub fn print_frame_tty(lines: &[String]) {

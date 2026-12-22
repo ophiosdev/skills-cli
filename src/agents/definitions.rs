@@ -1758,6 +1758,12 @@ pub fn agents() -> Vec<AgentConfig> {
     get_agent_ids().into_iter().filter_map(get_agent).collect()
 }
 
+pub(crate) fn agent_display_name(agent: AgentType) -> String {
+    get_agent(agent)
+        .map(|c| c.display_name)
+        .unwrap_or_else(|| agent.as_str().to_string())
+}
+
 pub fn get_universal_agents() -> Vec<AgentType> {
     SPECS
         .iter()

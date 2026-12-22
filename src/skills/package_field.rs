@@ -28,44 +28,6 @@ fn diag(code: &str, message: String) -> Diagnostic {
     Diagnostic::new(code, message)
 }
 
-fn unsafe_subpath(subpath: &str) -> Diagnostic {
-    diag(
-        "SKILLS_UNSAFE_SUBPATH",
-        format!(
-            "Unsafe subpath: \"{subpath}\" contains path traversal segments. Subpaths must not contain \"..\" components."
-        ),
-    )
-}
-
-fn sanitize_subpath(subpath: &str) -> Result<String> {
-    if subpath.replace('\\', "/").split('/').any(|seg| seg == "..") {
-        return Err(unsafe_subpath(subpath));
-    }
-    Ok(subpath.to_string())
-}
-
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-            match u8::from_str_radix(hex, 16) {
-                Ok(b) => {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-                Err(_) => return value.to_string(),
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| value.to_string())
-}
-
 fn get_github_host() -> String {
     let configured = match std::env::var("GH_HOST") {
         Ok(v) => v.trim().to_string(),
@@ -210,17 +172,6 @@ fn web_url_on_host(input: &str, host: &str) -> Option<WebUrl> {
     }
 }
 
-fn tree_ref_and_subpath(segments: &[String]) -> Result<(String, Option<String>)> {
-    let decoded: Vec<String> = segments.iter().map(|s| percent_decode(s)).collect();
-    let r = decoded[0].clone();
-    let subpath = if decoded.len() > 1 {
-        Some(sanitize_subpath(&decoded[1..].join("/"))?)
-    } else {
-        None
-    };
-    Ok((r, subpath))
-}
-
 fn build_source(
     kind: SourceKind,
     url: String,
@@ -253,7 +204,7 @@ fn parse_github_web_url(
     }
     let (tree_ref, tree_subpath) =
         if url.segments.get(2).map(|s| s.as_str()) == Some("tree") && url.segments.len() > 3 {
-            let (r, sp) = tree_ref_and_subpath(&url.segments[3..])?;
+            let (r, sp) = crate::sources::parser::tree_ref_and_subpath(&url.segments[3..])?;
             (Some(r), sp)
         } else {
             (None, None)
@@ -291,7 +242,7 @@ fn parse_gitlab_web_url(
     }
     let (tree_ref, tree_subpath) = match dash {
         Some(d) if is_tree => {
-            let (r, sp) = tree_ref_and_subpath(&url.segments[d + 2..])?;
+            let (r, sp) = crate::sources::parser::tree_ref_and_subpath(&url.segments[d + 2..])?;
             (Some(r), sp)
         }
         _ => (None, None),
@@ -356,7 +307,7 @@ fn parse_gitea_web_url(
         return Ok(None);
     }
     let (tree_ref, tree_subpath) = if let Some(idx) = src_index {
-        let (r, sp) = tree_ref_and_subpath(&url.segments[idx + 2..])?;
+        let (r, sp) = crate::sources::parser::tree_ref_and_subpath(&url.segments[idx + 2..])?;
         (Some(r), sp)
     } else {
         (None, None)
@@ -465,7 +416,7 @@ fn parse_azure_repos_source(
     let mut subpath: Option<String> = None;
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
-            let v_dec = percent_decode(&v.replace('+', " "));
+            let v_dec = crate::utils::url::decode_percent_encoded(&v.replace('+', " "));
             if k == "version" {
                 let lower = v_dec.to_lowercase();
                 if let Some(r) = lower
@@ -477,7 +428,7 @@ fn parse_azure_repos_source(
             } else if k == "path" {
                 let sp = v_dec.trim_start_matches('/');
                 if !sp.is_empty() {
-                    subpath = Some(sanitize_subpath(sp)?);
+                    subpath = Some(crate::sources::parser::sanitize_subpath(sp)?);
                 }
             }
         }
@@ -692,19 +643,19 @@ fn parse_fragment(input: &str) -> (String, bool, Option<String>, Option<String>)
             if r.is_empty() {
                 None
             } else {
-                Some(percent_decode(r))
+                Some(crate::utils::url::decode_percent_encoded(r))
             },
             if s.is_empty() {
                 None
             } else {
-                Some(percent_decode(s))
+                Some(crate::utils::url::decode_percent_encoded(s))
             },
         );
     }
     (
         without.to_string(),
         true,
-        Some(percent_decode(fragment)),
+        Some(crate::utils::url::decode_percent_encoded(fragment)),
         None,
     )
 }
@@ -922,7 +873,9 @@ fn parse_source_inner(
             let owner = parts[0];
             let repo = parts[1];
             let subpath = if parts.len() > 2 {
-                Some(sanitize_subpath(&parts[2..].join("/"))?)
+                Some(crate::sources::parser::sanitize_subpath(
+                    &parts[2..].join("/"),
+                )?)
             } else {
                 None
             };
@@ -1032,7 +985,9 @@ fn parse_ssh_tree(input: &str, frag_skill: Option<&str>) -> Result<Option<Parsed
     let (r, sub) = match after_tree.find('/') {
         Some(idx) => (
             after_tree[..idx].to_string(),
-            Some(sanitize_subpath(&after_tree[idx + 1..])?),
+            Some(crate::sources::parser::sanitize_subpath(
+                &after_tree[idx + 1..],
+            )?),
         ),
         None => (after_tree.to_string(), None),
     };

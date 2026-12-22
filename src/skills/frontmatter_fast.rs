@@ -249,25 +249,12 @@ fn scalar_value(scalar: Scalar) -> Value {
 }
 
 /// Split like upstream `split(/\r?\n/)`.
-fn js_lines(body: &str) -> Vec<String> {
-    let pieces: Vec<&str> = body.split('\n').collect();
-    let mut lines = Vec::with_capacity(pieces.len());
-    for (idx, piece) in pieces.iter().enumerate() {
-        if idx + 1 < pieces.len() {
-            lines.push(piece.strip_suffix('\r').unwrap_or(piece).to_string());
-        } else {
-            lines.push(piece.to_string());
-        }
-    }
-    lines
-}
-
 /// Conservative fast-path parser for simple flat (or 1-level nested) YAML.
 pub fn try_fast_parse_simple_yaml(body: &str) -> Option<Map<String, Value>> {
     if body.contains('\t') {
         return None;
     }
-    let lines = js_lines(body);
+    let lines = crate::skills::frontmatter::js_split_lines(body);
     let mut result: Map<String, Value> = Map::new();
     let mut current_key: Option<String> = None;
     let mut current_has_keys = false;

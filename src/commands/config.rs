@@ -7,7 +7,7 @@ use crate::config::editor::{
 };
 use crate::config::loader::{
     get_effective_config_value, get_raw_config_value, load_config_layers, read_config_file,
-    InternalLoadConfigOptions,
+    InternalLoadConfigOptions, LoadedConfigInternal,
 };
 use crate::config::paths::{discover_config_file, get_global_config_path, get_local_config_path};
 use crate::config::schema::CONFIG_KEY_PATHS;
@@ -156,6 +156,22 @@ struct Flags {
     force: bool,
 }
 
+fn load_config_with_warnings(flags: &Flags, cwd: &Path) -> Result<LoadedConfigInternal> {
+    if flags.json {
+        crate::diagnostics::with_warnings(|| {
+            load_config_layers(&InternalLoadConfigOptions {
+                cwd: Some(cwd.to_path_buf()),
+                ..Default::default()
+            })
+        })
+    } else {
+        load_config_layers(&InternalLoadConfigOptions {
+            cwd: Some(cwd.to_path_buf()),
+            ..Default::default()
+        })
+    }
+}
+
 fn handle_list(flags: &Flags, cwd: &Path) -> Result<i32> {
     if flags.local && flags.global {
         return Err(invalid_scope_diag());
@@ -235,19 +251,7 @@ fn handle_list(flags: &Flags, cwd: &Path) -> Result<i32> {
         return Ok(0);
     }
 
-    let loaded = if flags.json {
-        crate::diagnostics::with_warnings(|| {
-            load_config_layers(&InternalLoadConfigOptions {
-                cwd: Some(cwd.to_path_buf()),
-                ..Default::default()
-            })
-        })?
-    } else {
-        load_config_layers(&InternalLoadConfigOptions {
-            cwd: Some(cwd.to_path_buf()),
-            ..Default::default()
-        })?
-    };
+    let loaded = load_config_with_warnings(flags, cwd)?;
 
     if flags.json {
         let mut effective = Map::new();
@@ -370,19 +374,7 @@ fn handle_get(key: Option<&str>, flags: &Flags, cwd: &Path) -> Result<i32> {
         return Ok(0);
     }
 
-    let loaded = if flags.json {
-        crate::diagnostics::with_warnings(|| {
-            load_config_layers(&InternalLoadConfigOptions {
-                cwd: Some(cwd.to_path_buf()),
-                ..Default::default()
-            })
-        })?
-    } else {
-        load_config_layers(&InternalLoadConfigOptions {
-            cwd: Some(cwd.to_path_buf()),
-            ..Default::default()
-        })?
-    };
+    let loaded = load_config_with_warnings(flags, cwd)?;
     let value = get_effective_config_value(&loaded.config, key);
     let source = loaded
         .origins

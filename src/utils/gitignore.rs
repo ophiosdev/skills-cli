@@ -110,34 +110,6 @@ fn io_diag(e: &std::io::Error) -> Diagnostic {
     Diagnostic::new("SKILLS_GITIGNORE_IO_ERROR", e.to_string())
 }
 
-/// Lexically resolve `path` to an absolute path (Upstream `resolve` without
-/// touching symlinks or the filesystem).
-fn resolve_lexical(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::RootDir => out.push("/"),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        out.push("/");
-    }
-    out
-}
-
 fn component_tokens(path: &Path) -> Vec<String> {
     path.components()
         .map(|c| match c {
@@ -151,8 +123,8 @@ fn component_tokens(path: &Path) -> Vec<String> {
 /// Upstream `path.relative` (both sides resolved first), POSIX separators;
 /// `""` when equal.
 fn relative_posix(from: &Path, to: &Path) -> String {
-    let from = resolve_lexical(from);
-    let to = resolve_lexical(to);
+    let from = crate::utils::paths::resolve_lexical(from);
+    let to = crate::utils::paths::resolve_lexical(to);
     let from_tokens = component_tokens(&from);
     let to_tokens = component_tokens(&to);
     let mut common = 0;
@@ -204,7 +176,7 @@ fn add_candidate(candidates: &mut Vec<(String, bool)>, rel_path: &str, is_dir: b
 /// Walk up from `cwd` looking for `.git` (directory in standard repos or
 /// file in worktrees/submodules). Returns the repository root.
 pub fn find_git_root(cwd: &Path) -> Option<PathBuf> {
-    let mut dir = resolve_lexical(cwd);
+    let mut dir = crate::utils::paths::resolve_lexical(cwd);
     loop {
         if dir.join(".git").exists() {
             return Some(dir);
@@ -574,8 +546,8 @@ pub struct UserGitignoreChecker {
 impl UserGitignoreChecker {
     pub fn new(cwd: &Path, git_root: Option<&Path>, cwd_gitignore_content: Option<&str>) -> Self {
         Self {
-            cwd: resolve_lexical(cwd),
-            git_root: git_root.map(resolve_lexical),
+            cwd: crate::utils::paths::resolve_lexical(cwd),
+            git_root: git_root.map(crate::utils::paths::resolve_lexical),
             cwd_gitignore_content: cwd_gitignore_content.map(strip_managed_block),
         }
     }
@@ -585,7 +557,7 @@ impl UserGitignoreChecker {
     }
 
     fn rules_for_dir(&self, dir: &Path) -> Vec<GitignoreRule> {
-        let resolved = resolve_lexical(dir);
+        let resolved = crate::utils::paths::resolve_lexical(dir);
         // A missing/unreadable .gitignore contributes no rules.
         let disk_content;
         let content = if resolved == self.cwd {
@@ -632,7 +604,7 @@ impl UserGitignoreChecker {
     }
 
     fn evaluate_path(&self, rel_path: &str, is_dir: bool) -> EvalState {
-        let target_abs = resolve_lexical(&self.cwd.join(rel_path));
+        let target_abs = crate::utils::paths::resolve_lexical(&self.cwd.join(rel_path));
         let top = self.top_dir();
         let rel_from_top = relative_posix(&top, &target_abs);
         if rel_from_top.is_empty() || rel_from_top.starts_with("..") {
@@ -694,8 +666,8 @@ pub fn parse_managed_entry_path(entry: &str) -> Option<String> {
 
 /// Whether any directory between `cwd` and `dirname(dest)` is a symlink.
 pub fn has_symlink_parent_dir(dest: &Path, cwd: &Path) -> bool {
-    let cwd_resolved = resolve_lexical(cwd);
-    let dest_resolved = resolve_lexical(dest);
+    let cwd_resolved = crate::utils::paths::resolve_lexical(cwd);
+    let dest_resolved = crate::utils::paths::resolve_lexical(dest);
     let Some(parent) = dest_resolved.parent() else {
         return false;
     };
@@ -719,14 +691,14 @@ pub fn has_symlink_parent_dir(dest: &Path, cwd: &Path) -> bool {
 /// Inspect absolute paths written inside `cwd` and return normalized
 /// POSIX entries for paths that exist and sit under no symlinked parent.
 pub fn collect_installed_paths_for_gitignore(cwd: &Path, paths: &[String]) -> Vec<SyncedSkillPath> {
-    let cwd_resolved = resolve_lexical(cwd);
+    let cwd_resolved = crate::utils::paths::resolve_lexical(cwd);
     let mut seen: HashSet<String> = HashSet::new();
     let mut candidates: Vec<(String, bool)> = Vec::new();
     for dest in paths {
         if !seen.insert(dest.clone()) {
             continue;
         }
-        let dest_resolved = resolve_lexical(Path::new(dest));
+        let dest_resolved = crate::utils::paths::resolve_lexical(Path::new(dest));
         let rel = relative_posix(&cwd_resolved, &dest_resolved);
         if !is_relative_path_inside(&rel) {
             continue;
@@ -787,7 +759,9 @@ fn reconcile_managed_gitignore(
         if candidates.iter().any(|(p, _)| p == &normalized) {
             continue;
         }
-        let stats = std::fs::symlink_metadata(resolve_lexical(&cwd.join(&normalized))).ok();
+        let stats =
+            std::fs::symlink_metadata(crate::utils::paths::resolve_lexical(&cwd.join(&normalized)))
+                .ok();
         if let Some(keep_as_dir) = decide_previous_entry(&normalized, stats.as_ref()) {
             candidates.push((normalized, keep_as_dir));
         }

@@ -7,9 +7,9 @@
 //! the same either way, so no termios handling is needed for the port.
 
 use crate::agents::definitions::{
-    detect_installed_agents, get_agent, get_agent_ids, get_subagent_agents, get_universal_agents,
-    get_visible_universal_agents, is_universal_agent, reads_canonical_globally,
-    supports_global_install,
+    agent_display_name, detect_installed_agents, get_agent, get_agent_ids, get_subagent_agents,
+    get_universal_agents, get_visible_universal_agents, is_universal_agent,
+    reads_canonical_globally, supports_global_install,
 };
 use crate::agents::detect::detect_agent;
 use crate::agents::installer::get_agent_base_dir;
@@ -18,6 +18,7 @@ use crate::lock::global::{get_last_selected_agents, save_selected_agents};
 use crate::skills::discovery::get_skill_display_name;
 use crate::skills::sanitize::strip_terminal_escapes;
 use crate::types::{AgentType, InstallMode, Skill, SkillsConfig};
+use crate::ui::prompts::{prompt_pushback, prompt_read_byte, prompt_read_key, Key};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
@@ -606,110 +607,6 @@ pub fn is_agent_allowed_id(agent: &str, config: &AgentsConfigParsed) -> bool {
 // Stdin keystroke reader (shared buffer across sequential prompts)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
-enum Key {
-    Char(char),
-    Enter,
-    Backspace,
-    Up,
-    Down,
-    CtrlN,
-    Left,
-    Right,
-    CtrlC,
-    CtrlA,
-    Tab,
-    Escape,
-    Eof,
-    Other,
-}
-
-fn pushback_bytes(bytes: &[u8]) {
-    crate::ui::prompts::prompt_pushback(bytes);
-}
-
-fn read_byte() -> Option<u8> {
-    crate::ui::prompts::prompt_read_byte()
-}
-
-fn read_key() -> Key {
-    let Some(b) = read_byte() else {
-        return Key::Eof;
-    };
-    match b {
-        0x03 => Key::CtrlC,
-        0x01 => Key::CtrlA,
-        0x09 => Key::Tab,
-        b'\r' | b'\n' => Key::Enter,
-        0x7f | 0x08 => Key::Backspace,
-        0x0e => Key::CtrlN, // Ctrl+N
-        0x10 => Key::Up,    // Ctrl+P
-        0x1b => {
-            // Escape sequence: ESC [ ... final
-            let Some(b2) = read_byte() else {
-                return Key::Escape;
-            };
-            if b2 != b'[' {
-                return if b2 == 0x03 { Key::CtrlC } else { Key::Other };
-            }
-            let mut final_byte = 0u8;
-            for _ in 0..16 {
-                match read_byte() {
-                    Some(c) => {
-                        final_byte = c;
-                        if (0x40..=0x7e).contains(&c) {
-                            break;
-                        }
-                    }
-                    None => break,
-                }
-            }
-            match final_byte {
-                b'A' => Key::Up,
-                b'B' => Key::Down,
-                b'C' => Key::Right,
-                b'D' => Key::Left,
-                _ => Key::Other,
-            }
-        }
-        _ if b < 0x80 => {
-            if b >= 0x20 {
-                Key::Char(b as char)
-            } else {
-                Key::Other
-            }
-        }
-        _ => {
-            // UTF-8 lead byte: gather continuation bytes.
-            let extra = if b >= 0xf0 {
-                3
-            } else if b >= 0xe0 {
-                2
-            } else {
-                1
-            };
-            let mut bytes = vec![b];
-            for _ in 0..extra {
-                match read_byte() {
-                    Some(c) => bytes.push(c),
-                    None => break,
-                }
-            }
-            match std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|s| s.chars().next())
-            {
-                Some(c) => Key::Char(c),
-                None => Key::Other,
-            }
-        }
-    }
-}
-
-fn print_prompt_frame(lines: &[String]) {
-    crate::ui::prompts::print_frame_tty(lines);
-}
-
 // Prompt item for the searchable multiselect (values are opaque strings).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PromptItem {
@@ -938,12 +835,12 @@ fn multiselect_prompt(
                 }
             }
         }
-        print_prompt_frame(&lines);
+        crate::ui::prompts::print_frame_tty(&lines);
     };
 
     render(&selected, &query, cursor);
     loop {
-        match read_key() {
+        match prompt_read_key() {
             Key::Eof | Key::CtrlC | Key::Escape => exit_installation_cancelled(),
             Key::Enter => {
                 if required && selected.is_empty() && locked_values.is_empty() {
@@ -984,19 +881,19 @@ fn multiselect_prompt(
                 // Ctrl+N followed by Enter submits here and leaves the pair
                 // for the next prompt (piped chains encode prompt-to-prompt
                 // transitions this way).
-                match read_byte() {
+                match prompt_read_byte() {
                     Some(b) if b == b'\r' || b == b'\n' => {
                         if required && selected.is_empty() && locked_values.is_empty() {
-                            pushback_bytes(&[b]);
+                            prompt_pushback(&[b]);
                         } else {
-                            pushback_bytes(&[0x0e, b]);
+                            prompt_pushback(&[0x0e, b]);
                             let mut result = locked_values;
                             result.extend(selected);
                             return result;
                         }
                     }
                     Some(b) => {
-                        pushback_bytes(&[b]);
+                        prompt_pushback(&[b]);
                         let len = filter_items(items, &query).len();
                         if len > 0 {
                             cursor = (cursor + 1).min(len - 1);
@@ -1035,7 +932,7 @@ fn multiselect_prompt(
                     }
                 }
             }
-            Key::Char(' ') => {
+            Key::Space | Key::Char(' ') => {
                 let filtered = filter_items(items, &query);
                 if let Some(item) = filtered.get(cursor) {
                     if let Some(pos) = selected.iter().position(|v| v == &item.value) {
@@ -1102,11 +999,11 @@ fn select_prompt(message: &str, options: &[(String, String, String)]) -> String 
             }
             lines.push("└".to_string());
         }
-        print_prompt_frame(&lines);
+        crate::ui::prompts::print_frame_tty(&lines);
     };
     render(cursor);
     loop {
-        match read_key() {
+        match prompt_read_key() {
             Key::Eof | Key::CtrlC | Key::Escape => exit_installation_cancelled(),
             Key::Enter => {
                 if crate::ui::prompts::stdout_is_tty() {
@@ -1152,7 +1049,7 @@ fn confirm_prompt(message: &str, initial: bool) -> bool {
     let mut value = initial;
     let render = |value: bool| {
         if crate::ui::prompts::stdout_is_tty() {
-            print_prompt_frame(&[
+            crate::ui::prompts::print_frame_tty(&[
                 format!(
                     "{}  {}",
                     crate::ui::color::PC.cyan("◆"),
@@ -1175,7 +1072,7 @@ fn confirm_prompt(message: &str, initial: bool) -> bool {
                 crate::ui::color::PC.dim("└"),
             ]);
         } else {
-            print_prompt_frame(&[
+            crate::ui::prompts::print_frame_tty(&[
                 format!("◇  {message}"),
                 format!(
                     "│  {} / {}",
@@ -1204,7 +1101,7 @@ fn confirm_prompt(message: &str, initial: bool) -> bool {
     };
     render(value);
     loop {
-        match read_key() {
+        match prompt_read_key() {
             Key::Eof | Key::CtrlC | Key::Escape => exit_installation_cancelled(),
             Key::Enter => {
                 finish(value);
@@ -1221,6 +1118,7 @@ fn confirm_prompt(message: &str, initial: bool) -> bool {
             Key::Char('h')
             | Key::Char('l')
             | Key::Char(' ')
+            | Key::Space
             | Key::Left
             | Key::Right
             | Key::Tab => {
@@ -1247,12 +1145,6 @@ pub fn target_display_name(target: &InstallTarget) -> String {
         Some(sub) => format!("{} ({})", display, strip_terminal_escapes(sub)),
         None => display,
     }
-}
-
-fn agent_display_name(agent: AgentType) -> String {
-    get_agent(agent)
-        .map(|a| a.display_name)
-        .unwrap_or_else(|| agent.as_str().to_string())
 }
 
 /// Stable key used to deduplicate / index per-target state.

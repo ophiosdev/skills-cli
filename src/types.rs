@@ -412,6 +412,53 @@ pub struct SkillsConfig {
     pub extra: Map<String, Value>,
 }
 
+pub struct AgentsCfg {
+    pub include: Option<Vec<String>>,
+    pub exclude: Vec<String>,
+    pub default: Vec<String>,
+}
+
+pub fn agents_cfg(config: &SkillsConfig) -> AgentsCfg {
+    let get_list = |key: &str| -> Vec<String> {
+        config
+            .extra
+            .get("agents")
+            .and_then(|v| v.get(key))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let include_raw = config
+        .extra
+        .get("agents")
+        .and_then(|v| v.get("include"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+        });
+    AgentsCfg {
+        include: include_raw,
+        exclude: get_list("exclude"),
+        default: get_list("default"),
+    }
+}
+
+pub fn agent_allowed(id: &AgentType, cfg: &AgentsCfg) -> bool {
+    let id_str = id.as_str();
+    if let Some(include) = &cfg.include {
+        if !include.iter().any(|a| a == id_str) {
+            return false;
+        }
+    }
+    !cfg.exclude.iter().any(|a| a == id_str)
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentConfig {
     pub name: String,

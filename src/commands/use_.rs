@@ -1,4 +1,4 @@
-use crate::agents::definitions::get_agent;
+use crate::agents::definitions::{agent_display_name, get_agent};
 use crate::agents::installer::{copy_directory, sanitize_name};
 use crate::commands::args::{
     bool_spec, parse_cli_args, spec, value_bool, value_list, value_string, ParseCliArgsOptions,
@@ -15,7 +15,7 @@ use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
 use crate::types::{AgentType, ParsedSource, Skill, SourceKind};
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct UseOptions {
@@ -139,23 +139,55 @@ fn io_diag(e: &std::io::Error) -> Diag {
     diag("SKILLS_IO_ERROR", e.to_string())
 }
 
-fn display_name(agent: AgentType) -> String {
-    get_agent(agent)
-        .map(|c| c.display_name)
-        .unwrap_or_else(|| agent.as_str().to_string())
+fn no_matching_skill_diag(query: &str, names: &[String]) -> Diag {
+    diag(
+        "SKILLS_USE_NO_MATCHING_SKILL",
+        format!(
+            "No matching skill found for: {query}\nAvailable skills:\n{}",
+            names
+                .iter()
+                .map(|n| format!("  - {n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
+}
+
+fn ambiguous_skill_diag(query: &str) -> Diag {
+    diag(
+        "SKILLS_AMBIGUOUS_SKILL_SELECTOR",
+        format!("Skill selector \"{query}\" matched multiple skills."),
+    )
+}
+
+fn multiple_skills_diag(names: &[String]) -> Diag {
+    diag(
+        "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
+        format!(
+            "This source contains multiple skills. Specify exactly one skill:\n{}",
+            names
+                .iter()
+                .map(|n| format!("  - {n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
 }
 
 fn unsupported_agent_diag(agent: AgentType) -> Diag {
     diag(
         "SKILLS_USE_AGENT_UNSUPPORTED",
-        format!("Running {} is not supported yet.", display_name(agent)),
+        format!(
+            "Running {} is not supported yet.",
+            agent_display_name(agent)
+        ),
     )
 }
 
 fn get_use_help() -> String {
     let supported = crate::agents::definitions::get_use_supported_agents()
         .iter()
-        .map(|a| display_name(*a))
+        .map(|a| agent_display_name(*a))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -163,30 +195,9 @@ fn get_use_help() -> String {
     )
 }
 
-fn normalize_path_lexical(base: &Path, target: &Path) -> PathBuf {
-    let joined = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        base.join(target)
-    };
-    let mut out = PathBuf::new();
-    for comp in joined.components() {
-        match comp {
-            Component::RootDir => out.push(Path::new("/")),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(s) => out.push(s),
-            Component::Prefix(p) => out.push(p.as_os_str()),
-        }
-    }
-    out
-}
-
 fn is_path_safe(base: &Path, target: &Path) -> bool {
-    let nb = normalize_path_lexical(Path::new("."), base);
-    let nt = normalize_path_lexical(Path::new("."), target);
+    let nb = crate::utils::paths::resolve_lexical_join(Path::new("."), base);
+    let nt = crate::utils::paths::resolve_lexical_join(Path::new("."), target);
     nt == nb || nt.starts_with(&nb)
 }
 
@@ -289,7 +300,7 @@ pub fn launch_agent_interactively(agent: AgentType, prompt: &str) -> Result<i32>
                     "SKILLS_USE_AGENT_COMMAND_NOT_FOUND",
                     format!(
                         "Could not launch {}: command not found: {}",
-                        display_name(agent),
+                        agent_display_name(agent),
                         command
                     ),
                 )
@@ -319,44 +330,20 @@ fn pick_disk_skill(skills: Vec<Skill>, selector: &Option<String>, _source: &str)
                 Ok(skills
                     .into_iter()
                     .next()
-                    .expect("skills checked non-empty above"))
+                    .expect("len checked to have exactly one skill"))
             } else {
                 let names: Vec<String> = skills.iter().map(get_skill_display_name).collect();
-                Err(diag(
-                    "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
-                    format!(
-                        "This source contains multiple skills. Specify exactly one skill:\n{}",
-                        names
-                            .iter()
-                            .map(|n| format!("  - {n}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ),
-                ))
+                Err(multiple_skills_diag(&names))
             }
         }
         Some(query) => {
             let matched = filter_skills(&skills, std::slice::from_ref(query));
             if matched.is_empty() {
                 let names: Vec<String> = skills.iter().map(get_skill_display_name).collect();
-                return Err(diag(
-                    "SKILLS_USE_NO_MATCHING_SKILL",
-                    format!(
-                        "No matching skill found for: {}\nAvailable skills:\n{}",
-                        query,
-                        names
-                            .iter()
-                            .map(|n| format!("  - {n}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ),
-                ));
+                return Err(no_matching_skill_diag(query, &names));
             }
             if matched.len() > 1 {
-                return Err(diag(
-                    "SKILLS_AMBIGUOUS_SKILL_SELECTOR",
-                    format!("Skill selector \"{query}\" matched multiple skills."),
-                ));
+                return Err(ambiguous_skill_diag(query));
             }
             Ok(matched
                 .into_iter()
@@ -446,7 +433,11 @@ fn check_audit(
         .as_ref()
         .map(|s| sanitize_metadata(&get_skill_display_name(s)))
         .unwrap_or_else(|| flagged.slug.clone());
-    let message = format!("Use {} with {} anyway?", skill_name, display_name(agent));
+    let message = format!(
+        "Use {} with {} anyway?",
+        skill_name,
+        agent_display_name(agent)
+    );
     match prompt_confirm_use(&message) {
         Some(true) => Ok(true),
         _ => {
@@ -556,17 +547,7 @@ fn resolve_use_skill(
                     if entries.len() == 1 {
                         entries[0].clone()
                     } else {
-                        return Err(diag(
-                            "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
-                            format!(
-                                "This source contains multiple skills. Specify exactly one skill:\n{}",
-                                names
-                                    .iter()
-                                    .map(|n| format!("  - {n}"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            ),
-                        ));
+                        return Err(multiple_skills_diag(&names));
                     }
                 }
                 Some(query) => {
@@ -576,24 +557,10 @@ fn resolve_use_skill(
                         .filter(|e| e.name.to_lowercase() == lower)
                         .collect();
                     if matched.is_empty() {
-                        return Err(diag(
-                            "SKILLS_USE_NO_MATCHING_SKILL",
-                            format!(
-                                "No matching skill found for: {}\nAvailable skills:\n{}",
-                                query,
-                                names
-                                    .iter()
-                                    .map(|n| format!("  - {n}"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            ),
-                        ));
+                        return Err(no_matching_skill_diag(query, &names));
                     }
                     if matched.len() > 1 {
-                        return Err(diag(
-                            "SKILLS_AMBIGUOUS_SKILL_SELECTOR",
-                            format!("Skill selector \"{query}\" matched multiple skills."),
-                        ));
+                        return Err(ambiguous_skill_diag(query));
                     }
                     matched[0].clone()
                 }
@@ -726,17 +693,7 @@ fn resolve_use_skill(
                     } else {
                         let names: Vec<String> =
                             blob_skills.iter().map(|s| s.name.clone()).collect();
-                        return Err(diag(
-                            "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
-                            format!(
-                                "This source contains multiple skills. Specify exactly one skill:\n{}",
-                                names
-                                    .iter()
-                                    .map(|n| format!("  - {n}"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            ),
-                        ));
+                        return Err(multiple_skills_diag(&names));
                     }
                 }
                 Some(query) => {
@@ -753,24 +710,10 @@ fn resolve_use_skill(
                     if matched.is_empty() {
                         let names: Vec<String> =
                             blob_skills.iter().map(|s| s.name.clone()).collect();
-                        return Err(diag(
-                            "SKILLS_USE_NO_MATCHING_SKILL",
-                            format!(
-                                "No matching skill found for: {}\nAvailable skills:\n{}",
-                                query,
-                                names
-                                    .iter()
-                                    .map(|n| format!("  - {n}"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            ),
-                        ));
+                        return Err(no_matching_skill_diag(query, &names));
                     }
                     if matched.len() > 1 {
-                        return Err(diag(
-                            "SKILLS_AMBIGUOUS_SKILL_SELECTOR",
-                            format!("Skill selector \"{query}\" matched multiple skills."),
-                        ));
+                        return Err(ambiguous_skill_diag(query));
                     }
                     matched[0]
                 }

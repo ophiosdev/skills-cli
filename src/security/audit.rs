@@ -297,28 +297,6 @@ fn format_alert_count(count: u64) -> String {
     format!("{} alert{}", count, if count == 1 { "" } else { "s" })
 }
 
-fn encode_uri_component(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'!'
-            | b'~'
-            | b'*'
-            | b'\''
-            | b'('
-            | b')' => out.push(byte as char),
-            _ => out.push_str(&format!("%{:02X}", byte)),
-        }
-    }
-    out
-}
-
 fn form_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -336,7 +314,7 @@ fn form_encode(value: &str) -> String {
 fn encode_source_path(source: &str) -> String {
     source
         .split('/')
-        .map(encode_uri_component)
+        .map(crate::utils::url::encode_uri_component)
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -488,7 +466,7 @@ pub fn skill_audit_url(source: &str, slug: &str) -> String {
     format!(
         "{}/{}",
         source_audit_base_url(source),
-        encode_uri_component(slug)
+        crate::utils::url::encode_uri_component(slug)
     )
 }
 
@@ -496,7 +474,7 @@ pub fn provider_audit_url(source: &str, slug: &str, provider_slug: &str) -> Stri
     format!(
         "{}/security/{}",
         skill_audit_url(source, slug),
-        encode_uri_component(provider_slug)
+        crate::utils::url::encode_uri_component(provider_slug)
     )
 }
 
@@ -650,8 +628,8 @@ pub fn fetch_audit_data(
     for slug in &flagged_slugs {
         let url = format!(
             "{detail_root}/api/v1/skills/audit/{}/{}",
-            encode_uri_component(source),
-            encode_uri_component(slug)
+            crate::utils::url::encode_uri_component(source),
+            crate::utils::url::encode_uri_component(slug)
         );
         let Some(detail_body) = fetch_text_with_timeout(&url, timeout_ms) else {
             continue;
