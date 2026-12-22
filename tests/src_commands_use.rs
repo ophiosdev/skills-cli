@@ -113,7 +113,7 @@ fn write_fake_agent(bin: &Path, name: &str, exit_code: i32) {
 
 fn fake_agent_env(bin: &Path, log: &Path) -> HashMap<String, String> {
     env_of(&[
-        ("PATH", &path_prepended(&bin, &old_path())),
+        ("PATH", &path_prepended(bin, &old_path())),
         ("FAKE_AGENT_LOG", &log.to_string_lossy()),
     ])
 }

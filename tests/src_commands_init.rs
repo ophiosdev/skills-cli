@@ -42,6 +42,8 @@ Describe when this skill should be used.\n\
     );
 }
 
+// Names become directory names; `:` and `"` are illegal in Windows paths.
+#[cfg(unix)]
 #[test]
 fn init_preserves_each_special_name_as_frontmatter_string() {
     for name in [
