@@ -13,7 +13,7 @@ use crate::commands::add::pipeline::{
     set_create_missing_roots, source_skill_hash, SourceRequest,
 };
 use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
+    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
 };
 use crate::config::loader::{get_raw_config_value, load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
@@ -2636,6 +2636,32 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
     Ok(exit_code)
 }
 
+pub(crate) fn sync_specs() -> Vec<OptionSpec> {
+    vec![
+        bool_spec("yes", Some("y")),
+        bool_spec("copy", None),
+        bool_spec("symlink", None),
+        bool_spec("dry-run", None),
+        bool_spec("no-cleanup", None),
+        bool_spec("no-remote", None),
+        bool_spec("frozen-lockfile", None),
+        bool_spec("no-frozen-lockfile", None),
+        spec(
+            "gitignore",
+            "string",
+            None,
+            Some("'auto', 'always', or 'never'"),
+            false,
+        ),
+        bool_spec("no-gitignore", None),
+        bool_spec("no-config", None),
+        bool_spec("recursive", Some("r")),
+        spec("agent", "list", Some("a"), Some("an agent name"), false),
+        spec("include", "list", None, Some("a pattern"), false),
+        spec("exclude", "list", None, Some("a pattern"), false),
+    ]
+}
+
 pub fn parse_sync_options(args: &[String]) -> Result<SyncOptions> {
     // Bare `--gitignore` means `--gitignore=always`; track last gitignore flag.
     let mut normalized: Vec<String> = Vec::with_capacity(args.len());
@@ -2667,29 +2693,7 @@ pub fn parse_sync_options(args: &[String]) -> Result<SyncOptions> {
         }
     }
 
-    let specs = vec![
-        bool_spec("yes", Some("y")),
-        bool_spec("copy", None),
-        bool_spec("symlink", None),
-        bool_spec("dry-run", None),
-        bool_spec("no-cleanup", None),
-        bool_spec("no-remote", None),
-        bool_spec("frozen-lockfile", None),
-        bool_spec("no-frozen-lockfile", None),
-        spec(
-            "gitignore",
-            "string",
-            None,
-            Some("'auto', 'always', or 'never'"),
-            false,
-        ),
-        bool_spec("no-gitignore", None),
-        bool_spec("no-config", None),
-        bool_spec("recursive", Some("r")),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-        spec("include", "list", None, Some("a pattern"), false),
-        spec("exclude", "list", None, Some("a pattern"), false),
-    ];
+    let specs = sync_specs();
     let parsed = verify_cli_args(&normalized, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
 

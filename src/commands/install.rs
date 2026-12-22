@@ -11,7 +11,7 @@ use crate::commands::add::pipeline::{
     source_skill_hash, FetchedSource, SourceRequest,
 };
 use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
+    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
 };
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
@@ -178,15 +178,19 @@ fn report_restore_failure(
     release_source(install_target);
 }
 
-pub fn parse_install_options(args: &[String]) -> Result<InstallFromLockOptions> {
-    let specs = vec![
+pub(crate) fn install_specs() -> Vec<OptionSpec> {
+    vec![
         spec("agent", "list", Some("a"), Some("an agent name"), false),
         bool_spec("dry-run", None),
         bool_spec("frozen-lockfile", None),
         bool_spec("no-frozen-lockfile", None),
         bool_spec("force", None),
         bool_spec("no-config", None),
-    ];
+    ]
+}
+
+pub fn parse_install_options(args: &[String]) -> Result<InstallFromLockOptions> {
+    let specs = install_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     let mut frozen_lockfile = false;

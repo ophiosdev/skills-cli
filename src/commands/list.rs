@@ -1,7 +1,7 @@
 use crate::agents::definitions::{get_agent, get_agent_ids};
 use crate::agents::installer::{list_installed_skills, InstalledSkill, ListInstalledOptions};
 use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
+    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
 };
 use crate::config::loader::{get_raw_config_value, load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
@@ -21,14 +21,18 @@ pub struct ListOptions {
     pub json: bool,
     pub no_config: bool,
 }
-pub fn parse_list_options(args: &[String]) -> Result<ListOptions> {
-    let specs = vec![
+pub(crate) fn list_specs() -> Vec<OptionSpec> {
+    vec![
         bool_spec("global", Some("g")),
         bool_spec("project", Some("p")),
         bool_spec("json", None),
         bool_spec("no-config", None),
         spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ];
+    ]
+}
+
+pub fn parse_list_options(args: &[String]) -> Result<ListOptions> {
+    let specs = list_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     Ok(ListOptions {

@@ -1,7 +1,8 @@
 use crate::agents::definitions::{agent_display_name, get_agent};
 use crate::agents::installer::{copy_directory, sanitize_name};
 use crate::commands::args::{
-    bool_spec, parse_cli_args, spec, value_bool, value_list, value_string, ParseCliArgsOptions,
+    bool_spec, parse_cli_args, spec, value_bool, value_list, value_string, OptionSpec,
+    ParseCliArgsOptions,
 };
 use crate::diagnostics::Diagnostic as Diag;
 use crate::diagnostics::Result;
@@ -57,8 +58,8 @@ pub struct BuildUsePromptInput {
     pub support_dir: Option<PathBuf>,
     pub has_supporting_files: bool,
 }
-pub fn parse_use_options(args: &[String]) -> Result<ParseUseOptionsResult> {
-    let specs = vec![
+pub(crate) fn use_specs() -> Vec<OptionSpec> {
+    vec![
         bool_spec("help", Some("h")),
         bool_spec("full-depth", None),
         bool_spec("no-full-depth", None),
@@ -67,7 +68,11 @@ pub fn parse_use_options(args: &[String]) -> Result<ParseUseOptionsResult> {
         bool_spec("no-config", None),
         spec("skill", "string", Some("s"), Some("a skill name"), true),
         spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ];
+    ]
+}
+
+pub fn parse_use_options(args: &[String]) -> Result<ParseUseOptionsResult> {
+    let specs = use_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let values = &parsed.values;
     let mut errors = parsed.errors;

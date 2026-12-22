@@ -9,7 +9,7 @@ use crate::agents::installer::{
     paths_overlap, remove_path, resolve_parent_symlinks, sanitize_name, InstallOptions,
 };
 use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, ParseCliArgsOptions,
+    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
 };
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
@@ -989,8 +989,8 @@ pub fn remove_command(
     Ok(results)
 }
 
-pub fn parse_remove_options(args: &[String]) -> Result<(Vec<String>, RemoveOptions)> {
-    let specs = vec![
+pub(crate) fn remove_specs() -> Vec<OptionSpec> {
+    vec![
         bool_spec("global", Some("g")),
         bool_spec("project", Some("p")),
         bool_spec("yes", Some("y")),
@@ -1000,7 +1000,11 @@ pub fn parse_remove_options(args: &[String]) -> Result<(Vec<String>, RemoveOptio
         bool_spec("no-config", None),
         spec("skill", "list", Some("s"), Some("a skill name"), false),
         spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ];
+    ]
+}
+
+pub fn parse_remove_options(args: &[String]) -> Result<(Vec<String>, RemoveOptions)> {
+    let specs = remove_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     let mut skills = value_list(values, "skill").unwrap_or_default();
