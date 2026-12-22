@@ -46,7 +46,7 @@ fn read_lock(dir: &Path) -> serde_json::Value {
 fn write_matching_lock(dir: &Path) -> String {
     write_skill(&dir.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
     let hash = compute_skill_folder_hash(&dir.join(format!("src-a{MAIN_SEPARATOR}alpha"))).unwrap();
-    write_lock(dir, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), &hash)]);
+    write_lock(dir, &[("alpha", "./src-a", &hash)]);
     read_lock_raw(dir)
 }
 
@@ -160,13 +160,7 @@ fn restores_every_source_in_the_lock() {
     let d = dir.path();
     write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
     write_skill(&d.join(format!("src-b{MAIN_SEPARATOR}beta")), "beta");
-    write_lock(
-        d,
-        &[
-            ("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x"),
-            ("beta", &format!(".{MAIN_SEPARATOR}src-b"), "x"),
-        ],
-    );
+    write_lock(d, &[("alpha", "./src-a", "x"), ("beta", "./src-b", "x")]);
 
     let result = run_install(d, &[]);
 
@@ -188,7 +182,7 @@ fn prints_the_plan_and_writes_nothing_with_dry_run() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
-    write_lock(d, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")]);
+    write_lock(d, &[("alpha", "./src-a", "x")]);
     let before = read_lock_raw(d);
 
     let result = run_install(d, &["--dry-run"]);
@@ -213,13 +207,7 @@ fn keeps_restoring_after_a_source_fails_leaving_its_lock_entry_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_skill(&d.join(format!("src-b{MAIN_SEPARATOR}beta")), "beta");
-    write_lock(
-        d,
-        &[
-            ("alpha", &format!(".{MAIN_SEPARATOR}missing"), "x"),
-            ("beta", &format!(".{MAIN_SEPARATOR}src-b"), "x"),
-        ],
-    );
+    write_lock(d, &[("alpha", "./missing", "x"), ("beta", "./src-b", "x")]);
     let before_alpha = read_lock(d)["skills"]["alpha"].clone();
 
     let result = run_install(d, &[]);
@@ -250,13 +238,7 @@ fn fails_an_entry_whose_skill_is_no_longer_in_its_source() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
-    write_lock(
-        d,
-        &[
-            ("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x"),
-            ("renamed", &format!(".{MAIN_SEPARATOR}src-a"), "x"),
-        ],
-    );
+    write_lock(d, &[("alpha", "./src-a", "x"), ("renamed", "./src-a", "x")]);
     let before_renamed = read_lock(d)["skills"]["renamed"].clone();
 
     let result = run_install(d, &[]);
@@ -421,10 +403,7 @@ fn agent_setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
         &project.join(format!("src-a{MAIN_SEPARATOR}alpha")),
         "alpha",
     );
-    write_lock(
-        &project,
-        &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")],
-    );
+    write_lock(&project, &[("alpha", "./src-a", "x")]);
     (root, project, home)
 }
 
@@ -596,7 +575,7 @@ fn frozen_fails_without_installing_when_a_skill_differs_from_the_lock() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
-    write_lock(d, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")]);
+    write_lock(d, &[("alpha", "./src-a", "x")]);
     let before = read_lock_raw(d);
 
     let result = run_install(d, &["--frozen-lockfile"]);
@@ -692,7 +671,7 @@ fn frozen_is_the_default_in_ci_and_no_frozen_lockfile_turns_it_off() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_skill(&d.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
-    write_lock(d, &[("alpha", &format!(".{MAIN_SEPARATOR}src-a"), "x")]);
+    write_lock(d, &[("alpha", "./src-a", "x")]);
     let ci = env_of(&[("CI", "true")]);
 
     let frozen = run_install_env(d, &[], &ci);
