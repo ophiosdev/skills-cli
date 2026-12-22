@@ -365,7 +365,7 @@ fn compile_opt(raw_line: &str) -> Option<GitignoreRule> {
     if let Some(stripped) = line.strip_prefix('/') {
         line = stripped;
     }
-    if line.is_empty() {
+    if line.is_empty() || !has_valid_bracket_expressions(line) {
         return None;
     }
     Some(GitignoreRule {
@@ -389,56 +389,129 @@ pub fn parse_gitignore_rules(content: &str) -> Vec<GitignoreRule> {
 
 type CharClass = (bool, Vec<(char, char)>, usize);
 
-fn parse_class(pat: &[char], start: usize) -> Option<CharClass> {
+fn next_unescaped_closing_brackets(pat: &[char]) -> Vec<Option<usize>> {
+    let mut closing = vec![false; pat.len()];
+    let mut backslashes = 0;
+    for (index, ch) in pat.iter().enumerate() {
+        if *ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        if *ch == ']' && backslashes % 2 == 0 {
+            closing[index] = true;
+        }
+        backslashes = 0;
+    }
+
+    let mut next = None;
+    let mut out = vec![None; pat.len() + 1];
+    for index in (0..pat.len()).rev() {
+        if closing[index] {
+            next = Some(index);
+        }
+        out[index] = next;
+    }
+    out
+}
+
+fn posix_class_ranges(name: &str) -> Option<&'static [(char, char)]> {
+    match name {
+        "alnum" => Some(&[('a', 'z'), ('A', 'Z'), ('0', '9')]),
+        "alpha" => Some(&[('a', 'z'), ('A', 'Z')]),
+        "blank" => Some(&[(' ', ' '), ('\t', '\t')]),
+        "cntrl" => Some(&[('\0', '\u{1f}'), ('\u{7f}', '\u{7f}')]),
+        "digit" => Some(&[('0', '9')]),
+        "graph" => Some(&[('!', '~')]),
+        "lower" => Some(&[('a', 'z')]),
+        "print" => Some(&[(' ', '~')]),
+        "punct" => Some(&[('!', '/'), (':', '@'), ('[', '`'), ('{', '~')]),
+        "space" => Some(&[(' ', ' '), ('\t', '\n'), ('\r', '\r')]),
+        "upper" => Some(&[('A', 'Z')]),
+        "xdigit" => Some(&[('0', '9'), ('a', 'f'), ('A', 'F')]),
+        _ => None,
+    }
+}
+
+fn parse_class(pat: &[char], start: usize, next_closing: &[Option<usize>]) -> Option<CharClass> {
     let mut cursor = start + 1;
     let mut negated = false;
     if cursor < pat.len() && (pat[cursor] == '!' || pat[cursor] == '^') {
         negated = true;
         cursor += 1;
     }
-    let inner_start = cursor;
+    let mut items = Vec::new();
     if cursor < pat.len() && pat[cursor] == ']' {
+        items.push((']', ']'));
         cursor += 1;
     }
-    let mut close = None;
+
     while cursor < pat.len() {
-        if pat[cursor] == '\\' && cursor + 1 < pat.len() {
-            cursor += 2;
-        } else if pat[cursor] == ']' {
-            close = Some(cursor);
-            break;
-        } else {
+        if pat[cursor] == ']' {
+            return Some((negated, items, cursor + 1));
+        }
+
+        if pat[cursor] == '[' && pat.get(cursor + 1) == Some(&':') {
+            let close = next_closing.get(cursor + 2).copied().flatten()?;
+            if close > cursor + 2 && pat[close - 1] == ':' {
+                let name: String = pat[cursor + 2..close - 1].iter().collect();
+                items.extend_from_slice(posix_class_ranges(&name)?);
+                cursor = close + 1;
+                continue;
+            }
+        }
+
+        let low = if pat[cursor] == '\\' {
             cursor += 1;
+            let ch = *pat.get(cursor)?;
+            cursor += 1;
+            ch
+        } else {
+            let ch = pat[cursor];
+            cursor += 1;
+            ch
+        };
+
+        if cursor + 1 < pat.len() && pat[cursor] == '-' && pat[cursor + 1] != ']' {
+            cursor += 1;
+            let high = if pat[cursor] == '\\' {
+                cursor += 1;
+                let ch = *pat.get(cursor)?;
+                cursor += 1;
+                ch
+            } else {
+                let ch = pat[cursor];
+                cursor += 1;
+                ch
+            };
+            // Git treats a backwards range as its first character only.
+            items.push((low, high.max(low)));
+        } else {
+            items.push((low, low));
         }
     }
-    let close = close?;
-    let inner = &pat[inner_start..close];
-    let read_token = |inner: &[char], mut i: usize| -> (char, bool, usize) {
-        if inner[i] == '\\' && i + 1 < inner.len() {
-            let c = inner[i + 1];
-            i += 2;
-            (c, true, i)
+    None
+}
+
+fn has_valid_bracket_expressions(pattern: &str) -> bool {
+    if !pattern.contains('[') {
+        return true;
+    }
+    let pat: Vec<char> = pattern.chars().collect();
+    let next_closing = next_unescaped_closing_brackets(&pat);
+    let mut index = 0;
+    while index < pat.len() {
+        if pat[index] == '\\' {
+            index = (index + 2).min(pat.len());
+        } else if pat[index] == '[' {
+            let Some((_, _, next)) = parse_class(&pat, index, &next_closing) else {
+                return false;
+            };
+            index = next;
         } else {
-            let c = inner[i];
-            i += 1;
-            (c, false, i)
-        }
-    };
-    let mut items = Vec::new();
-    let mut i = 0;
-    while i < inner.len() {
-        let (lo, _, next) = read_token(inner, i);
-        // Unescaped '-' followed by another token forms a range.
-        if next + 1 < inner.len() && inner[next] == '-' {
-            let (hi, _, after) = read_token(inner, next + 1);
-            items.push((lo, hi));
-            i = after;
-        } else {
-            items.push((lo, lo));
-            i = next;
+            index += 1;
         }
     }
-    Some((negated, items, close + 1))
+    true
 }
 
 fn segment_match(
@@ -446,6 +519,7 @@ fn segment_match(
     text: &[char],
     pi: usize,
     ti: usize,
+    next_closing: &[Option<usize>],
     memo: &mut std::collections::HashMap<(usize, usize), bool>,
 ) -> bool {
     if let Some(&v) = memo.get(&(pi, ti)) {
@@ -455,9 +529,11 @@ fn segment_match(
         ti == text.len()
     } else {
         match pat[pi] {
-            '*' => (ti..=text.len()).any(|k| segment_match(pat, text, pi + 1, k, memo)),
-            '?' => ti < text.len() && segment_match(pat, text, pi + 1, ti + 1, memo),
-            '[' => match parse_class(pat, pi) {
+            '*' => {
+                (ti..=text.len()).any(|k| segment_match(pat, text, pi + 1, k, next_closing, memo))
+            }
+            '?' => ti < text.len() && segment_match(pat, text, pi + 1, ti + 1, next_closing, memo),
+            '[' => match parse_class(pat, pi, next_closing) {
                 Some((negated, items, next)) => {
                     ti < text.len()
                         && text[ti] != '/'
@@ -465,26 +541,26 @@ fn segment_match(
                             .iter()
                             .any(|&(lo, hi)| lo <= text[ti] && text[ti] <= hi)
                             != negated)
-                        && segment_match(pat, text, next, ti + 1, memo)
+                        && segment_match(pat, text, next, ti + 1, next_closing, memo)
                 }
-                None => {
-                    ti < text.len()
-                        && text[ti] == '['
-                        && segment_match(pat, text, pi + 1, ti + 1, memo)
-                }
+                None => false,
             },
             '\\' => {
                 if pi + 1 < pat.len() {
                     ti < text.len()
                         && text[ti] == pat[pi + 1]
-                        && segment_match(pat, text, pi + 2, ti + 1, memo)
+                        && segment_match(pat, text, pi + 2, ti + 1, next_closing, memo)
                 } else {
                     ti < text.len()
                         && text[ti] == '\\'
-                        && segment_match(pat, text, pi + 1, ti + 1, memo)
+                        && segment_match(pat, text, pi + 1, ti + 1, next_closing, memo)
                 }
             }
-            c => ti < text.len() && text[ti] == c && segment_match(pat, text, pi + 1, ti + 1, memo),
+            c => {
+                ti < text.len()
+                    && text[ti] == c
+                    && segment_match(pat, text, pi + 1, ti + 1, next_closing, memo)
+            }
         }
     };
     memo.insert((pi, ti), result);
@@ -494,7 +570,19 @@ fn segment_match(
 fn segment_glob_match(pat_segment: &str, text_segment: &str) -> bool {
     let pat: Vec<char> = pat_segment.chars().collect();
     let text: Vec<char> = text_segment.chars().collect();
-    segment_match(&pat, &text, 0, 0, &mut std::collections::HashMap::new())
+    let next_closing = if pat.contains(&'[') {
+        next_unescaped_closing_brackets(&pat)
+    } else {
+        Vec::new()
+    };
+    segment_match(
+        &pat,
+        &text,
+        0,
+        0,
+        &next_closing,
+        &mut std::collections::HashMap::new(),
+    )
 }
 
 fn path_match(pat: &[String], text: &[String], pi: usize, ti: usize) -> bool {

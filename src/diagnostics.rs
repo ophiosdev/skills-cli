@@ -245,6 +245,7 @@ pub const GIT_CLONE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_GIT_AUTH_FAILED",
     "SKILLS_GIT_SAML_SSO_BLOCKED",
     "SKILLS_GIT_CLONE_FAILED",
+    "SKILLS_SUBMODULE_OTHER_HOST",
 ];
 
 /// A readable archive whose contents are refused (`rejectedArchiveDiagnostics`).

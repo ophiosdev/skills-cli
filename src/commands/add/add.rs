@@ -366,7 +366,9 @@ fn run_add_inner(runner: &mut AddRunner, args: &[String]) -> i32 {
                 audit_override: runner.options.audit,
             },
         ) {
-            Ok(config) => runner.config = config,
+            Ok(config) => {
+                runner.config = config;
+            }
             Err(error) => return runner.fail(&error, false),
         }
     }

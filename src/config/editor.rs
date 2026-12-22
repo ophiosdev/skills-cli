@@ -173,6 +173,14 @@ pub fn parse_config_set_value(key: &str, raw_values: &[String]) -> Result<Value>
                 Ok(Value::String(value))
             }
         }
+        "git.submodules" => {
+            let value = single(key)?;
+            if value == "same-host" || value == "all" {
+                Ok(Value::String(value))
+            } else {
+                Err(invalid_option(key, "'same-host' or 'all'"))
+            }
+        }
         _ => Err(invalid_option(key, "a value")),
     }
 }
@@ -780,7 +788,7 @@ pub fn build_starter_config_template(scope: ConfigScope) -> String {
             format!("# yaml-language-server: $schema={}", CONFIG_SCHEMA_URL),
             "# Global skills CLI configuration (~/.config/skills/config.yaml)".to_string(),
             "# Local project settings in ./skills.config.yaml override these per key".to_string(),
-            "# (except global-only keys: scope, audit).".to_string(),
+            "# (except global-only keys: scope, telemetry, audit, git).".to_string(),
             "".to_string(),
             "# Default scope for commands: project | global".to_string(),
             "# scope: global".to_string(),
@@ -817,7 +825,7 @@ pub fn build_starter_config_template(scope: ConfigScope) -> String {
     [
         format!("# yaml-language-server: $schema={}", CONFIG_SCHEMA_URL),
         "# Project skills CLI configuration (./skills.config.yaml)".to_string(),
-        "# Note: global-only keys (scope, audit) belong in ~/.config/skills/config.yaml."
+        "# Note: global-only keys (scope, telemetry, audit, git) belong in ~/.config/skills/config.yaml."
             .to_string(),
         "".to_string(),
         "# Install method: auto | symlink | copy".to_string(),

@@ -41,6 +41,10 @@ pub fn load_cli_config(args: &[String], options: &LoadCliConfigOptions) -> Resul
 }
 
 pub fn apply_runtime_config(config: &SkillsConfig, overrides: &RuntimeConfigOverrides) {
+    let submodules = get_raw_config_value(config, "git.submodules")
+        .and_then(|value| value.as_str().map(str::to_string));
+    crate::sources::git::set_submodules_policy(submodules.as_deref() == Some("all"));
+
     let audit_enabled =
         get_raw_config_value(config, "audit.enabled").and_then(|value| value.as_bool());
     let audit_exclude: Option<Vec<String>> = get_raw_config_value(config, "audit.exclude")
