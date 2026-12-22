@@ -87,9 +87,14 @@ fn cooked(fd: RawFd) -> bool {
 }
 
 struct PtyChild {
+    // Direct child: the supervisor session leader (see spawn). The real
+    // binary is its child; its exit code arrives over exit_pipe.
     pid: i32,
     master: RawFd,
     slave: RawFd,
+    exit_pipe: RawFd,
+    exit_code_buf: [u8; 4],
+    exit_code_len: usize,
     exited: Option<i32>,
 }
 
@@ -130,33 +135,102 @@ impl PtyChild {
             };
             libc::ioctl(slave, libc::TIOCSWINSZ, &winsz as *const libc::winsize);
 
+            let mut pipe_fds = [0; 2];
+            assert_eq!(libc::pipe(&mut pipe_fds), 0, "pipe failed");
+            let (pipe_read, pipe_write) = (pipe_fds[0], pipe_fds[1]);
+            let pipe_flags = libc::fcntl(pipe_read, libc::F_GETFL, 0);
+            assert!(pipe_flags >= 0, "fcntl F_GETFL failed");
+            assert_eq!(
+                libc::fcntl(pipe_read, libc::F_SETFL, pipe_flags | libc::O_NONBLOCK),
+                0,
+                "fcntl F_SETFL failed"
+            );
+
             let pid = libc::fork();
             assert!(pid >= 0, "fork failed");
             if pid == 0 {
-                // Child: async-signal-safe libc calls only, then exec.
+                // Supervisor: async-signal-safe libc calls only. Becomes the
+                // session leader holding the controlling terminal, forks the
+                // real binary, reports its exit code over the pipe, then
+                // stays alive (paused). If the binary itself ran as session
+                // leader, its exit would hang up the tty; on macOS that makes
+                // tcgetattr on the parent slave fd fail (EIO), hiding the
+                // termios state the binary left behind. The parent kills the
+                // process group in Drop.
                 // The ioctl request type differs by platform.
                 #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
                 let request = libc::TIOCSCTTY as _;
                 if libc::setsid() == -1 || libc::ioctl(slave, request, 0) == -1 {
                     libc::_exit(127);
                 }
-                libc::dup2(slave, 0);
-                libc::dup2(slave, 1);
-                libc::dup2(slave, 2);
-                if master > 2 {
-                    libc::close(master);
+                let child_pid = libc::fork();
+                if child_pid == 0 {
+                    // Child: async-signal-safe libc calls only, then exec.
+                    libc::dup2(slave, 0);
+                    libc::dup2(slave, 1);
+                    libc::dup2(slave, 2);
+                    if master > 2 {
+                        libc::close(master);
+                    }
+                    if slave > 2 {
+                        libc::close(slave);
+                    }
+                    if pipe_read > 2 {
+                        libc::close(pipe_read);
+                    }
+                    if pipe_write > 2 {
+                        libc::close(pipe_write);
+                    }
+                    libc::chdir(cwd_c.as_ptr());
+                    libc::execve(argv_ptrs[0], argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+                    libc::_exit(127);
                 }
-                if slave > 2 {
-                    libc::close(slave);
+                if child_pid < 0 {
+                    libc::_exit(127);
                 }
-                libc::chdir(cwd_c.as_ptr());
-                libc::execve(argv_ptrs[0], argv_ptrs.as_ptr(), env_ptrs.as_ptr());
-                libc::_exit(127);
+                libc::close(pipe_read);
+                let mut status: libc::c_int = 0;
+                loop {
+                    let waited = libc::waitpid(child_pid, &mut status, 0);
+                    if waited == child_pid {
+                        break;
+                    }
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        break;
+                    }
+                }
+                let code = if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else if libc::WIFSIGNALED(status) {
+                    128 + libc::WTERMSIG(status)
+                } else {
+                    -1
+                };
+                let bytes = code.to_ne_bytes();
+                let mut off = 0;
+                while off < bytes.len() {
+                    let n = libc::write(
+                        pipe_write,
+                        bytes[off..].as_ptr().cast::<libc::c_void>(),
+                        bytes.len() - off,
+                    );
+                    if n <= 0 {
+                        break;
+                    }
+                    off += n as usize;
+                }
+                loop {
+                    let _ = libc::pause();
+                }
             }
+            libc::close(pipe_write);
             PtyChild {
                 pid,
                 master,
                 slave,
+                exit_pipe: pipe_read,
+                exit_code_buf: [0; 4],
+                exit_code_len: 0,
                 exited: None,
             }
         }
@@ -211,20 +285,36 @@ impl PtyChild {
         if self.exited.is_some() {
             return true;
         }
-        let mut status: libc::c_int = 0;
-        let r = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
-        if r == self.pid {
-            self.exited = Some(if libc::WIFEXITED(status) {
-                libc::WEXITSTATUS(status)
-            } else if libc::WIFSIGNALED(status) {
-                128 + libc::WTERMSIG(status)
-            } else {
-                -1
-            });
-            true
-        } else {
-            false
+        // Nonblocking drain of the supervisor's exit-code report. EOF means
+        // the supervisor died without reporting (killed on timeout).
+        loop {
+            let n = unsafe {
+                libc::read(
+                    self.exit_pipe,
+                    self.exit_code_buf[self.exit_code_len..]
+                        .as_mut_ptr()
+                        .cast::<libc::c_void>(),
+                    self.exit_code_buf.len() - self.exit_code_len,
+                )
+            };
+            if n > 0 {
+                self.exit_code_len += n as usize;
+                if self.exit_code_len == self.exit_code_buf.len() {
+                    self.exited = Some(i32::from_ne_bytes(self.exit_code_buf));
+                    return true;
+                }
+                continue;
+            }
+            if n == 0 {
+                self.exited = Some(-1);
+                return true;
+            }
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
         }
+        false
     }
 
     /// Read until `needle` appears in accumulated output or timeout.
@@ -280,9 +370,14 @@ impl PtyChild {
             reason = "pty harness uses raw libc terminal/session calls"
         )]
         unsafe {
-            libc::kill(self.pid, libc::SIGKILL);
+            libc::kill(-self.pid, libc::SIGKILL);
         }
-        self.reap();
+        for _ in 0..100 {
+            if self.reap() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.exited.unwrap_or(-1)
     }
 
@@ -301,14 +396,14 @@ impl Drop for PtyChild {
         reason = "pty harness uses raw libc terminal/session calls"
     )]
     fn drop(&mut self) {
-        if self.exited.is_none() {
-            unsafe {
-                libc::kill(self.pid, libc::SIGKILL);
-                let mut status: libc::c_int = 0;
-                libc::waitpid(self.pid, &mut status, 0);
-            }
-        }
+        // The supervisor stays paused after reporting the real child's
+        // exit; kill the whole group (supervisor + real child) and reap
+        // the supervisor (direct child) unconditionally.
         unsafe {
+            libc::kill(-self.pid, libc::SIGKILL);
+            let mut status: libc::c_int = 0;
+            libc::waitpid(self.pid, &mut status, 0);
+            libc::close(self.exit_pipe);
             libc::close(self.master);
             libc::close(self.slave);
         }
