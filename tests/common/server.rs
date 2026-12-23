@@ -252,7 +252,7 @@ pub struct TestServer {
     pub base: String,
     /// Alias of `base` for fixtures that named the field `url`.
     pub url: String,
-    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    requests: RecordedRequests,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     routes: Option<Arc<Mutex<HashMap<String, Resp>>>>,
@@ -271,7 +271,7 @@ impl TestServer {
         F: Fn(&RecordedRequest) -> Resp + Send + 'static,
     {
         let (listener, base) = bind();
-        let requests: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests: RecordedRequests = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let recorded = requests.clone();
         let stop = shutdown.clone();
@@ -313,7 +313,7 @@ impl TestServer {
         F: Fn(&RecordedRequest) -> Route + Send + Sync + 'static,
     {
         let (listener, base) = bind();
-        let requests: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests: RecordedRequests = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let handler = Arc::new(handler);
         let thread_requests = requests.clone();
@@ -480,6 +480,11 @@ impl Drop for TestServer {
     }
 }
 
+type ByteRoutes = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+type RecordedRequests = Arc<Mutex<Vec<RecordedRequest>>>;
+type RequestIntervals = Arc<Mutex<Vec<Interval>>>;
+type RespHandler = Arc<dyn Fn(&RecordedRequest) -> Resp + Send + Sync>;
+
 #[derive(Debug, Clone)]
 pub struct Interval {
     pub path: String,
@@ -491,12 +496,12 @@ pub struct Interval {
 /// count so concurrency probes can assert overlap.
 pub struct DelayServer {
     pub base: String,
-    requests: Arc<Mutex<Vec<RecordedRequest>>>,
-    intervals: Arc<Mutex<Vec<Interval>>>,
+    requests: RecordedRequests,
+    intervals: RequestIntervals,
     peak_count: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
-    routes: Option<Arc<Mutex<HashMap<String, Vec<u8>>>>>,
+    routes: Option<ByteRoutes>,
 }
 
 impl DelayServer {
@@ -530,14 +535,10 @@ impl DelayServer {
         server
     }
 
-    fn spawn(
-        delay: Duration,
-        handler: Arc<dyn Fn(&RecordedRequest) -> Resp + Send + Sync>,
-        routes: Option<Arc<Mutex<HashMap<String, Vec<u8>>>>>,
-    ) -> Self {
+    fn spawn(delay: Duration, handler: RespHandler, routes: Option<ByteRoutes>) -> Self {
         let (listener, base) = bind();
-        let requests: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
-        let intervals: Arc<Mutex<Vec<Interval>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests: RecordedRequests = Arc::new(Mutex::new(Vec::new()));
+        let intervals: RequestIntervals = Arc::new(Mutex::new(Vec::new()));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let peak_count = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
