@@ -71,7 +71,9 @@ fn subcommand(
     let mut cmd = Command::new(name)
         .about(about)
         .args(args_from_specs(&specs))
-        .aliases(aliases.iter().copied());
+        // Visible, not hidden: clap_complete generators only emit visible
+        // aliases, and this tree never renders real CLI help.
+        .visible_aliases(aliases.iter().copied());
     if let Some(arg) = positional {
         cmd = cmd.arg(arg);
     }
@@ -80,7 +82,11 @@ fn subcommand(
 
 fn config_command() -> Command {
     let leaf = |name: &'static str, aliases: &[&'static str], positional: Option<Arg>| {
-        let mut cmd = Command::new(name).aliases(aliases.iter().copied());
+        // Config flags parse after the leaf too (`config set -g …`), so each
+        // leaf carries the full config specs in the completion tree.
+        let mut cmd = Command::new(name)
+            .args(args_from_specs(&config_specs()))
+            .visible_aliases(aliases.iter().copied());
         if let Some(arg) = positional {
             cmd = cmd.arg(arg);
         }
@@ -162,7 +168,7 @@ pub(crate) fn completions_command() -> Command {
             "Restore skills from skills-lock.json",
             install_specs(),
             &["i"],
-            None,
+            Some(positional("source", true)),
         ))
         // Legacy `experimental_install` alias intentionally absent: hidden
         // pre-1.9 name, completions should not advertise it.
@@ -181,6 +187,16 @@ pub(crate) fn completions_command() -> Command {
             None,
         ))
         .subcommand(config_command())
+        .subcommand(
+            Command::new("completions")
+                .about("Generate shell completion script")
+                .arg(
+                    Arg::new("shell")
+                        .value_name("SHELL")
+                        .required(true)
+                        .value_parser(["bash", "elvish", "fish", "nushell", "powershell", "zsh"]),
+                ),
+        )
 }
 
 pub fn run_completions(args: &[String]) -> Result<i32> {
@@ -277,6 +293,59 @@ mod tests {
             script.contains("agent"),
             "nushell script lacks --agent flag"
         );
+    }
+
+    #[test]
+    fn tree_covers_aliases_config_leaves_and_completions_itself() {
+        let root = completions_command();
+        let visible = |name: &str| {
+            find_sub(&root, name)
+                .get_visible_aliases()
+                .collect::<Vec<_>>()
+        };
+        assert!(visible("remove").contains(&"rm"));
+        assert!(visible("remove").contains(&"r"));
+        assert!(visible("list").contains(&"ls"));
+        assert!(visible("update").contains(&"check"));
+        assert!(visible("update").contains(&"upgrade"));
+        assert!(visible("sync").contains(&"experimental_sync"));
+        assert!(visible("find").contains(&"search"));
+
+        // `completions` itself completes shell names.
+        let completions = find_sub(&root, "completions");
+        let shell_arg = completions
+            .get_arguments()
+            .find(|a| a.get_id() == "shell")
+            .expect("completions shell positional");
+        let values: Vec<String> = shell_arg
+            .get_value_parser()
+            .possible_values()
+            .map(|values| values.map(|v| v.get_name().to_string()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            values,
+            ["bash", "elvish", "fish", "nushell", "powershell", "zsh"]
+        );
+
+        // Config flags parse after leaves (`config set -g …`).
+        let config = find_sub(&root, "config");
+        for leaf_name in [
+            "list", "get", "set", "unset", "edit", "path", "init", "validate",
+        ] {
+            let leaf = find_sub(config, leaf_name);
+            let longs: Vec<&str> = leaf.get_arguments().filter_map(|a| a.get_long()).collect();
+            for flag in ["global", "local", "json", "force"] {
+                assert!(longs.contains(&flag), "config {leaf_name} missing --{flag}");
+            }
+        }
+        let unset = find_sub(config, "unset");
+        let unset_aliases: Vec<&str> = unset.get_visible_aliases().collect();
+        assert!(unset_aliases.contains(&"rm") && unset_aliases.contains(&"delete"));
+        let validate = find_sub(config, "validate");
+        assert!(validate
+            .get_visible_aliases()
+            .collect::<Vec<_>>()
+            .contains(&"check"));
     }
 
     #[test]

@@ -2,117 +2,31 @@ mod common;
 use common::*;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 fn skill_content(version: &str) -> String {
     format!("---\nname: scope-skill\ndescription: Update regression\n---\n\n# {version}\n")
 }
 
-fn file_url(path: &std::path::Path) -> String {
-    format!("file://{}", path.display())
-}
-
 /// Minimal HTTP/1.1 server on a thread, mirroring the upstream `createServer` fixture.
-struct WkServer {
-    url: String,
-    version: Arc<Mutex<String>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
+use common::{Resp, TestServer};
 
-impl WkServer {
-    fn start(skill: &str, description: &str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let version = Arc::new(Mutex::new("v1".to_string()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_version = version.clone();
-        let thread_shutdown = shutdown.clone();
-        let skill = skill.to_string();
-        let index_body = serde_json::json!({
-            "skills": [{"name": skill, "description": description, "files": ["SKILL.md"]}]
-        })
-        .to_string();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&buf);
-                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                    let (status, ctype, body) = if path == "/.well-known/agent-skills/index.json" {
-                        (200, "application/json", index_body.clone())
-                    } else if path == format!("/.well-known/agent-skills/{skill}/SKILL.md") {
-                        (
-                            200,
-                            "text/plain",
-                            skill_content(
-                                &thread_version
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .clone(),
-                            ),
-                        )
-                    } else {
-                        (404, "text/plain", String::new())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        });
-        Self {
-            url: format!("http://127.0.0.1:{port}"),
-            version,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn set_version(&self, v: &str) {
-        *self.version.lock().unwrap_or_else(|e| e.into_inner()) = v.to_string();
-    }
-}
-
-impl Drop for WkServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
+fn wk_server(skill: &str, description: &str) -> TestServer {
+    let server = TestServer::routes();
+    server.set_resp(
+        "/.well-known/agent-skills/index.json",
+        Resp::json(
+            200,
+            serde_json::json!({"skills": [{"name": skill, "description": description, "files": ["SKILL.md"]}]}),
+        ),
+    );
+    server.set_text(
+        &format!("/.well-known/agent-skills/{skill}/SKILL.md"),
+        200,
+        &skill_content("v1"),
+    );
+    server
 }
 
 struct Fx {
@@ -121,7 +35,7 @@ struct Fx {
     home: PathBuf,
     project: PathBuf,
     external_grok_skill: PathBuf,
-    server: WkServer,
+    server: TestServer,
 }
 
 impl Fx {
@@ -136,7 +50,7 @@ impl Fx {
         let external_grok_skill =
             external_grok_home.join(format!("skills{MAIN_SEPARATOR}scope-skill"));
         write_file(&external_grok_skill.join("SKILL.md"), "external sentinel\n");
-        let server = WkServer::start("scope-skill", "Update regression");
+        let server = wk_server("scope-skill", "Update regression");
         Self {
             _root: root,
             root_path,
@@ -213,7 +127,11 @@ fn updates_installed_files_without_unsupported_targets(detected: &str) {
     let _ = fs::remove_dir_all(fx.home.join(format!(
         ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}scope-skill"
     )));
-    fx.server.set_version("v2");
+    fx.server.set_text(
+        "/.well-known/agent-skills/scope-skill/SKILL.md",
+        200,
+        &skill_content("v2"),
+    );
     let update = run_cli_async(
         &["update", "-g", "-y"],
         Some(&fx.project),

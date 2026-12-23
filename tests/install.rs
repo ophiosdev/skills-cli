@@ -26,16 +26,8 @@ fn restores_self_hosted_gitlab_project_locks_from_source_url() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Would restore 1 skill"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("skill-a"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Would restore 1 skill");
+    assert_stdout_contains(&result, "skill-a");
     assert!(
         result
             .stdout

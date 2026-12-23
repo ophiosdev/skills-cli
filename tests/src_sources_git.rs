@@ -35,14 +35,14 @@
 //! clone test isolates `GIT_CONFIG_GLOBAL` to an empty file first (upstream
 //! `beforeEach` stubs every inherited `GIT_*` var away).
 use skills::sources::git::{
-    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, is_commit_sha,
-    is_github_https_clone_url, is_github_sso_auth_error, is_missing_ref_error,
-    normalize_sparse_subpath, parse_github_repo_url, CloneOptions, GitHubRepoUrl,
+    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, git_remote_host,
+    is_commit_sha, is_github_https_clone_url, is_github_sso_auth_error, is_missing_ref_error,
+    is_same_host_submodule_url, normalize_sparse_subpath, parse_github_repo_url, CloneOptions,
+    GitHubRepoUrl,
 };
 use skills::sources::git_env::git_env_for_other_repo;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -56,8 +56,6 @@ const SAML_MESSAGE: &str = "GitHub blocked HTTPS access to https://github.com/Gi
 // ---------------------------------------------------------------------
 // Env guard
 // ---------------------------------------------------------------------
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 const ENV_KEYS: &[&str] = &[
     "GH_HOST",
@@ -91,90 +89,48 @@ const ENV_KEYS: &[&str] = &[
     "SKILLS_CLONE_TIMEOUT_MS",
 ];
 
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
+mod common;
+use common::{env_get, file_url, setup_root, SavedEnv};
 
-impl EnvGuard {
-    fn new() -> Self {
-        let lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let saved = ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-        Self { _lock: lock, saved }
-    }
-
-    fn set(&self, key: &str, value: &str) {
-        std::env::set_var(key, value);
-    }
-
-    fn remove(&self, key: &str) {
-        std::env::remove_var(key);
-    }
-
-    fn isolate(&self, root: &Path) {
-        self.set(
-            "GIT_CONFIG_GLOBAL",
-            &root.join("empty.gitconfig").to_string_lossy(),
-        );
-        self.set("GIT_CONFIG_NOSYSTEM", "1");
-        for key in [
-            "GH_HOST",
-            "GITEA_TOKEN",
-            "GIT_ASKPASS",
-            "GIT_SSH_COMMAND",
-            "GIT_ALLOW_PROTOCOL",
-            "GIT_CONFIG_SYSTEM",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_KEY_0",
-            "GIT_CONFIG_KEY_1",
-            "GIT_CONFIG_KEY_2",
-            "GIT_CONFIG_VALUE_0",
-            "GIT_CONFIG_VALUE_1",
-            "GIT_CONFIG_VALUE_2",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_EXEC_PATH",
-            "GIT_TEMPLATE_DIR",
-            "GIT_TERMINAL_PROMPT",
-            "GIT_LFS_SKIP_SMUDGE",
-            "LC_ALL",
-            "EDITOR",
-            "PAGER",
-        ] {
-            self.remove(key);
-        }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, old) in &self.saved {
-            match old {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
+fn isolate(env: &SavedEnv, root: &Path) {
+    env.set(
+        "GIT_CONFIG_GLOBAL",
+        &root.join("empty.gitconfig").to_string_lossy(),
+    );
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    for key in [
+        "GH_HOST",
+        "GITEA_TOKEN",
+        "GIT_ASKPASS",
+        "GIT_SSH_COMMAND",
+        "GIT_ALLOW_PROTOCOL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_KEY_2",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_VALUE_1",
+        "GIT_CONFIG_VALUE_2",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR",
+        "GIT_TERMINAL_PROMPT",
+        "GIT_LFS_SKIP_SMUDGE",
+        "LC_ALL",
+        "EDITOR",
+        "PAGER",
+    ] {
+        env.remove(key);
     }
 }
 
 // ---------------------------------------------------------------------
 // Fixture helpers
 // ---------------------------------------------------------------------
-
-fn setup_root() -> (tempfile::TempDir, PathBuf) {
-    let root = tempfile::tempdir().expect("temp root");
-    let root_path = root.path().to_path_buf();
-    std::fs::create_dir_all(root_path.join("home")).expect("mkdir home");
-    std::fs::write(root_path.join("empty.gitconfig"), "").expect("write empty gitconfig");
-    (root, root_path)
-}
 
 fn real_git() -> PathBuf {
     for dir in std::env::var_os("PATH")
@@ -212,10 +168,6 @@ fn git_ok(root: &Path, cwd: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn file_url(dir: &Path) -> String {
-    format!("file://{}", dir.display())
 }
 
 fn create_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, String, String) {
@@ -404,7 +356,7 @@ fn fake_gh(
     log
 }
 
-fn prepend_path(env: &EnvGuard, bin_dir: &Path) {
+fn prepend_path(env: &SavedEnv, bin_dir: &Path) {
     let orig = std::env::var("PATH").unwrap_or_default();
     let mut paths = vec![bin_dir.to_path_buf()];
     paths.extend(std::env::split_paths(&orig));
@@ -419,12 +371,53 @@ fn log_of(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-}
-
 fn clone_expect(url: &str, reference: Option<&str>) -> PathBuf {
     clone_repo(url, reference, &CloneOptions::default()).expect("cloneRepo")
+}
+
+struct CloneFx {
+    _root: tempfile::TempDir,
+    root: PathBuf,
+    env: SavedEnv,
+    fixture_url: String,
+    fixture_head: String,
+    git_log: PathBuf,
+    gh_log: PathBuf,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clone_fx(
+    files: &[(&str, &str)],
+    fail_prefix: &[(&str, &str)],
+    fail_exact: &[(&str, &str)],
+    rewrite_key: Option<&str>,
+    gh_auth: &str,
+    gh_clone: &str,
+    env_sets: &[(&str, &str)],
+) -> CloneFx {
+    let env = SavedEnv::capture_locked(ENV_KEYS);
+    let (_root, root) = setup_root();
+    isolate(&env, &root);
+    for (k, v) in env_sets {
+        env.set(k, v);
+    }
+    let (_dir, fixture_url, fixture_head) = create_repo(&root, "source", files);
+    let rewrites: Vec<(&str, &str)> = match rewrite_key {
+        Some(key) => vec![(key, fixture_url.as_str())],
+        None => Vec::new(),
+    };
+    let (bin_dir, git_log) = fake_git(&root, fail_prefix, fail_exact, &rewrites);
+    let gh_log = fake_gh(&bin_dir, &root, gh_auth, gh_clone, &fixture_url);
+    prepend_path(&env, &bin_dir);
+    CloneFx {
+        _root,
+        root,
+        env,
+        fixture_url,
+        fixture_head,
+        git_log,
+        gh_log,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -451,7 +444,7 @@ fn parses_github_https_and_ssh_clone_urls() {
 
 #[test]
 fn recognizes_the_configured_github_enterprise_host() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     env.set("GH_HOST", "github.example.com");
     assert_eq!(
         parse_github_repo_url("https://github.example.com/acme/agent-skills.git"),
@@ -489,6 +482,39 @@ fn only_enables_automatic_auth_fallback_for_github_https_clone_urls() {
     assert!(!is_github_https_clone_url(
         "https://gitlab.com/Giphy/giphy-codex-skills.git"
     ));
+}
+
+#[test]
+fn identifies_git_remote_hosts_without_accepting_ambiguous_urls() {
+    for (url, host) in [
+        ("https://github.com/acme/lib.git", Some("github.com")),
+        ("git@github.com:acme/lib.git", Some("github.com")),
+        ("ssh://git@example.com:22/acme/lib.git", Some("example.com")),
+        ("https://github.com./acme/lib.git", Some("github.com")),
+        ("git@[::1]:acme/lib.git", Some("[::1]")),
+        ("/tmp/local-repo", Some("")),
+        ("file:///tmp/local-repo", Some("")),
+        ("file://localhost/share/repo", Some("")),
+        ("file://github.com/share/repo", None),
+        ("https://github.com\\@attacker.example/repo", None),
+        (
+            "https://github.com.attacker.example/repo",
+            Some("github.com.attacker.example"),
+        ),
+        ("https://[invalid/repo", None),
+        ("helper::address", None),
+    ] {
+        assert_eq!(git_remote_host(url).as_deref(), host, "{url:?}");
+    }
+    assert!(is_same_host_submodule_url(
+        "https://github.com/acme/lib.git",
+        Some("github.com")
+    ));
+    assert!(!is_same_host_submodule_url(
+        "https://github.com.attacker.example/repo",
+        Some("github.com")
+    ));
+    assert!(!is_same_host_submodule_url("/tmp/local-repo", None));
 }
 
 #[test]
@@ -599,9 +625,9 @@ fn normalize_sparse_subpath_rejects_long_slash_runs_in_linear_time() {
 
 #[test]
 fn allows_hard_coded_lfs_filter_overrides_required_for_clone() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, source_url, _head) = create_repo(
         &root,
         "source",
@@ -642,7 +668,7 @@ fn allows_hard_coded_lfs_filter_overrides_required_for_clone() {
     cleanup_temp_dir(&dir).expect("cleanup clone");
 }
 
-fn set_submodule_row(env: &EnvGuard, row: u32) {
+fn set_submodule_row(env: &SavedEnv, row: u32) {
     // Every row starts from no caller config at all.
     for key in [
         "GIT_CONFIG_COUNT",
@@ -683,9 +709,9 @@ fn set_submodule_row(env: &EnvGuard, row: u32) {
 
 #[test]
 fn excludes_the_file_protocol_from_submodule_initialization() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
 
     // upstream asserts subprocess env GIT_ALLOW_PROTOCOL=https:http:ssh:git;
@@ -697,9 +723,9 @@ fn excludes_the_file_protocol_from_submodule_initialization() {
 
 #[test]
 fn allows_the_file_protocol_for_submodules_only_on_explicit_opt_in() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
 
     for row in 0..3 {
@@ -717,9 +743,9 @@ fn allows_the_file_protocol_for_submodules_only_on_explicit_opt_in() {
 
 #[test]
 fn keeps_submodules_network_only_without_the_exact_opt_in() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
 
     for row in 3..6 {
@@ -736,9 +762,9 @@ fn keeps_submodules_network_only_without_the_exact_opt_in() {
 #[cfg(unix)]
 #[test]
 fn excludes_the_file_protocol_from_submodules_after_the_ssh_fallback() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
     let (bin_dir, _git_log) = fake_git(
         &root,
@@ -762,9 +788,9 @@ fn excludes_the_file_protocol_from_submodules_after_the_ssh_fallback() {
 
 #[test]
 fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_parent, parent_url, _head) = make_parent_with_file_submodule(&root);
 
     // upstream spies console.warn with the literal below; in-process there is
@@ -782,9 +808,9 @@ fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
 #[cfg(unix)]
 #[test]
 fn falls_back_to_gh_repo_clone_for_github_https_auth_failures() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, fixture_head) = create_repo(
         &root,
         "source",
@@ -825,26 +851,24 @@ fn falls_back_to_gh_repo_clone_for_github_https_auth_failures() {
 #[cfg(unix)]
 #[test]
 fn uses_the_enterprise_host_for_gh_authentication_fallback() {
-    let env = EnvGuard::new();
-    let (_root, root) = setup_root();
-    env.isolate(&root);
-    env.set("GH_HOST", "github.example.com");
-    let (_dir, fixture_url, _head) = create_repo(
-        &root,
-        "source",
+    let fx = clone_fx(
         &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
-    );
-    let (bin_dir, _git_log) = fake_git(
-        &root,
         &[("https://github.example.com", "fatal: Authentication failed")],
         &[],
-        &[],
+        None,
+        "https",
+        "ok",
+        &[("GH_HOST", "github.example.com")],
     );
-    let gh_log = fake_gh(&bin_dir, &root, "https", "ok", &fixture_url);
-    prepend_path(&env, &bin_dir);
+    let _env = &fx.env;
+    let _fixture_url = &fx.fixture_url;
+    let _fixture_head = &fx.fixture_head;
+    let gh_log = &fx.gh_log;
+    let _git_log = &fx.git_log;
+    let _root = &fx.root;
 
     let dir = clone_expect("https://github.example.com/acme/agent-skills.git", None);
-    let gh_log = log_of(&gh_log);
+    let gh_log = log_of(gh_log);
     assert!(
         gh_log.contains("auth status -h github.example.com"),
         "{gh_log:?}"
@@ -862,35 +886,34 @@ fn uses_the_enterprise_host_for_gh_authentication_fallback() {
 #[cfg(unix)]
 #[test]
 fn falls_back_to_ssh_when_gh_clone_is_unavailable_or_fails() {
-    let env = EnvGuard::new();
-    let (_root, root) = setup_root();
-    env.isolate(&root);
-    let (_dir, fixture_url, fixture_head) = create_repo(
-        &root,
-        "source",
+    let fx = clone_fx(
         &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
-    );
-    let (bin_dir, git_log) = fake_git(
-        &root,
         &[("https://github.com", "fatal: Authentication failed")],
         &[],
-        &[(SSH_URL, fixture_url.as_str())],
+        Some(SSH_URL),
+        "ssh",
+        "fail",
+        &[],
     );
-    let gh_log = fake_gh(&bin_dir, &root, "ssh", "fail", &fixture_url);
-    prepend_path(&env, &bin_dir);
+    let _env = &fx.env;
+    let _fixture_url = &fx.fixture_url;
+    let fixture_head = &fx.fixture_head;
+    let gh_log = &fx.gh_log;
+    let git_log = &fx.git_log;
+    let _root = &fx.root;
 
     let dir = clone_expect("https://github.com/Giphy/giphy-codex-skills.git", None);
     assert_eq!(
         get_head_commit(&dir).expect("head"),
         Some(fixture_head.clone())
     );
-    let gh_log = log_of(&gh_log);
+    let gh_log = log_of(gh_log);
     assert!(gh_log.contains("auth status -h github.com"), "{gh_log:?}");
     assert!(
         gh_log.contains("repo clone git@github.com:Giphy/giphy-codex-skills.git"),
         "{gh_log:?}"
     );
-    let git_log = log_of(&git_log);
+    let git_log = log_of(git_log);
     assert!(
         git_log.contains("git@github.com:Giphy/giphy-codex-skills.git"),
         "{git_log:?}"
@@ -906,22 +929,21 @@ fn falls_back_to_ssh_when_gh_clone_is_unavailable_or_fails() {
 #[cfg(unix)]
 #[test]
 fn surfaces_a_targeted_saml_sso_message_when_all_fallbacks_fail() {
-    let env = EnvGuard::new();
-    let (_root, root) = setup_root();
-    env.isolate(&root);
-    let (_dir, fixture_url, _head) = create_repo(
-        &root,
-        "source",
+    let fx = clone_fx(
         &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
-    );
-    let (bin_dir, _git_log) = fake_git(
-        &root,
         &[("https://github.com", SAML_STDERR)],
         &[(SSH_URL, "Permission denied (publickey).")],
+        None,
+        "fail",
+        "ok",
         &[],
     );
-    let _gh_log = fake_gh(&bin_dir, &root, "fail", "ok", &fixture_url);
-    prepend_path(&env, &bin_dir);
+    let _env = &fx.env;
+    let _fixture_url = &fx.fixture_url;
+    let _fixture_head = &fx.fixture_head;
+    let _gh_log = &fx.gh_log;
+    let _git_log = &fx.git_log;
+    let _root = &fx.root;
 
     let err = clone_repo(
         "https://github.com/Giphy/giphy-codex-skills.git",
@@ -936,9 +958,9 @@ fn surfaces_a_targeted_saml_sso_message_when_all_fallbacks_fail() {
 #[cfg(unix)]
 #[test]
 fn injects_gitea_token_as_a_scoped_header_without_putting_it_in_the_url() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, _head) = create_repo(
         &root,
         "source",
@@ -981,22 +1003,21 @@ fn injects_gitea_token_as_a_scoped_header_without_putting_it_in_the_url() {
 #[cfg(unix)]
 #[test]
 fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
-    let env = EnvGuard::new();
-    let (_root, root) = setup_root();
-    env.isolate(&root);
-    let (_dir, fixture_url, _head) = create_repo(
-        &root,
-        "source",
+    let fx = clone_fx(
         &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
-    );
-    let (bin_dir, git_log) = fake_git(
-        &root,
         &[("https://gitea.example.com", "fatal: Authentication failed")],
         &[],
+        None,
+        "https",
+        "ok",
         &[],
     );
-    let gh_log = fake_gh(&bin_dir, &root, "https", "ok", &fixture_url);
-    prepend_path(&env, &bin_dir);
+    let _env = &fx.env;
+    let _fixture_url = &fx.fixture_url;
+    let _fixture_head = &fx.fixture_head;
+    let gh_log = &fx.gh_log;
+    let git_log = &fx.git_log;
+    let _root = &fx.root;
 
     let err = clone_repo(
         "https://gitea.example.com/acme/skills.git",
@@ -1007,40 +1028,39 @@ fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for https://gitea.example.com/acme/skills.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitea.example.com'\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
+        "Could not access https://gitea.example.com/acme/skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitea.example.com'\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
     );
     // upstream: primary clone ran exactly once; gh was never invoked.
-    let git_log = log_of(&git_log);
+    let git_log = log_of(git_log);
     let clone_invocations = git_log
         .lines()
         .filter(|line| line.starts_with("ARGV clone") || line.contains(" clone "))
         .count();
     assert_eq!(clone_invocations, 1, "{git_log:?}");
-    assert_eq!(log_of(&gh_log), "");
+    assert_eq!(log_of(gh_log), "");
 }
 
 #[cfg(unix)]
 #[test]
 fn does_not_try_gh_fallback_for_gitlab_clone_urls() {
-    let env = EnvGuard::new();
-    let (_root, root) = setup_root();
-    env.isolate(&root);
-    let (_dir, fixture_url, _head) = create_repo(
-        &root,
-        "source",
+    let fx = clone_fx(
         &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
-    );
-    let (bin_dir, _git_log) = fake_git(
-        &root,
         &[(
             "https://gitlab.com",
             "fatal: unable to access repo: The requested URL returned error: 403",
         )],
         &[],
+        None,
+        "https",
+        "ok",
         &[],
     );
-    let gh_log = fake_gh(&bin_dir, &root, "https", "ok", &fixture_url);
-    prepend_path(&env, &bin_dir);
+    let _env = &fx.env;
+    let _fixture_url = &fx.fixture_url;
+    let _fixture_head = &fx.fixture_head;
+    let gh_log = &fx.gh_log;
+    let _git_log = &fx.git_log;
+    let _root = &fx.root;
 
     let err = clone_repo(
         "https://gitlab.com/Giphy/giphy-codex-skills.git",
@@ -1051,45 +1071,44 @@ fn does_not_try_gh_fallback_for_gitlab_clone_urls() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for https://gitlab.com/Giphy/giphy-codex-skills.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
+        "Could not access https://gitlab.com/Giphy/giphy-codex-skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
     );
-    assert_eq!(log_of(&gh_log), "");
+    assert_eq!(log_of(gh_log), "");
 }
 
 #[cfg(unix)]
 #[test]
 fn does_not_try_gh_fallback_for_github_ssh_clone_urls() {
-    let env = EnvGuard::new();
-    let (_root, root) = setup_root();
-    env.isolate(&root);
-    let (_dir, fixture_url, _head) = create_repo(
-        &root,
-        "source",
+    let fx = clone_fx(
         &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
-    );
-    let (bin_dir, _git_log) = fake_git(
-        &root,
         &[],
         &[(SSH_URL, "Permission denied (publickey).")],
+        None,
+        "https",
+        "ok",
         &[],
     );
-    let gh_log = fake_gh(&bin_dir, &root, "https", "ok", &fixture_url);
-    prepend_path(&env, &bin_dir);
+    let _env = &fx.env;
+    let _fixture_url = &fx.fixture_url;
+    let _fixture_head = &fx.fixture_head;
+    let gh_log = &fx.gh_log;
+    let _git_log = &fx.git_log;
+    let _root = &fx.root;
 
     let err = clone_repo(SSH_URL, None, &CloneOptions::default()).expect_err("ssh auth failure");
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for git@github.com:Giphy/giphy-codex-skills.git.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
+        "Could not access git@github.com:Giphy/giphy-codex-skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
     );
-    assert_eq!(log_of(&gh_log), "");
+    assert_eq!(log_of(gh_log), "");
 }
 
 #[test]
 fn reads_a_locked_skill_folder_tree_hash_from_an_authenticated_clone() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (dir, _url, _head) = create_repo(
         &root,
         "source",
@@ -1162,9 +1181,9 @@ fn rejects_unsafe_refs_before_invoking_git() {
 #[cfg(unix)]
 #[test]
 fn ends_clone_options_with_double_dash_so_url_is_never_parsed_as_option() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, fixture_head) = create_repo(
         &root,
         "source",
@@ -1186,9 +1205,9 @@ fn ends_clone_options_with_double_dash_so_url_is_never_parsed_as_option() {
 #[cfg(unix)]
 #[test]
 fn does_not_enable_high_risk_unsafe_git_options() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, _head) = create_repo(
         &root,
         "source",
@@ -1212,9 +1231,9 @@ fn does_not_enable_high_risk_unsafe_git_options() {
 
 #[test]
 fn resolves_relative_path_bearing_git_env_vars_against_the_caller_cwd() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     env.set("GIT_EXEC_PATH", ".githooks");
     env.set("GIT_TEMPLATE_DIR", "templates");
     env.set("GIT_CONFIG_GLOBAL", ".gitconfig");
@@ -1244,9 +1263,9 @@ fn resolves_relative_path_bearing_git_env_vars_against_the_caller_cwd() {
 
 #[test]
 fn falls_back_to_a_commit_sha_fetch_when_branch_reports_a_missing_ref() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, fixture_head) = create_repo(
         &root,
         "source",
@@ -1267,9 +1286,9 @@ fn falls_back_to_a_commit_sha_fetch_when_branch_reports_a_missing_ref() {
 #[cfg(unix)]
 #[test]
 fn overrides_a_translated_user_locale_with_lc_all_c_for_every_git_client() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     env.set("LC_ALL", "ko_KR.UTF-8");
     let (_dir, fixture_url, fixture_head) = create_repo(
         &root,
@@ -1295,9 +1314,9 @@ fn overrides_a_translated_user_locale_with_lc_all_c_for_every_git_client() {
 #[cfg(unix)]
 #[test]
 fn enables_core_longpaths_on_the_commit_sha_fetch_and_checkout() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, fixture_head) = create_repo(
         &root,
         "source",
@@ -1321,9 +1340,9 @@ fn enables_core_longpaths_on_the_commit_sha_fetch_and_checkout() {
 #[cfg(unix)]
 #[test]
 fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, _head) = create_repo(
         &root,
         "source",
@@ -1355,9 +1374,9 @@ fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
 #[cfg(unix)]
 #[test]
 fn does_not_attempt_the_sha_fetch_when_the_failure_is_not_a_missing_ref() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_dir, fixture_url, _head) = create_repo(
         &root,
         "source",
@@ -1380,7 +1399,7 @@ fn does_not_attempt_the_sha_fetch_when_the_failure_is_not_a_missing_ref() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for https://gitlab.com/group/repo.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
+        "Could not access https://gitlab.com/group/repo.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
     );
     let git_log = log_of(&git_log);
     assert!(!git_log.contains(" fetch "), "{git_log:?}");

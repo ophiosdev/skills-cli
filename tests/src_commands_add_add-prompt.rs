@@ -31,10 +31,10 @@
 //! - `chooseTargetAgents` only reaches `selectAgentsInteractive` when
 //!   more than one agent is detected (a single detected agent is
 //!   auto-selected), so interactive fixtures mark up >= 2 agents.
-
 mod common;
+
 use common::*;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{PathBuf, MAIN_SEPARATOR};
 
 const SKILL: &str = "agent-prompt-skill";
 
@@ -134,6 +134,16 @@ impl Fixture {
             .join(SKILL)
     }
 
+    fn run_add_with_input(&self, input: &str, extra: &[&str]) -> CliResult {
+        let mut args: Vec<&str> = vec!["add", self.source.to_str().unwrap(), "--copy"];
+        args.extend_from_slice(extra);
+        run_cli_with_input(&args, input, Some(&self.project), Some(&self.env()))
+    }
+
+    fn assert_project_skill_exists(&self) {
+        assert!(self.project_canonical_skill().join("SKILL.md").exists());
+    }
+
     fn global_canonical_skill(&self) -> PathBuf {
         self.home
             .join(format!(".agents{MAIN_SEPARATOR}skills"))
@@ -141,15 +151,8 @@ impl Fixture {
     }
 }
 
-fn gone(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err()
-}
-
-/// Search-multiselect keystrokes: type `query`, space to toggle the first
-/// match, then backspace the query away.
-fn toggle(query: &str) -> String {
-    format!("{} {}", query, "\u{7f}".repeat(query.len()))
-}
+// Search-multiselect keystrokes: type `query`, space to toggle the first
+// match, then backspace the query away.
 
 /// Toggle off each of the default preselections except opencode
 /// (upstream P5 mock returns exactly ['opencode']).
@@ -182,40 +185,19 @@ fn prompt_for_agents_uses_default_agents_when_no_history_exists() {
 
     let mut input = String::from("\r"); // submit defaults
     input.push_str(PROJECT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let result = f.run_add_with_input(&input, &[]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains("Select agents to install skills to"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(SCOPE_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, "Select agents to install skills to");
+    assert_stdout_contains(&result, AGENT_PROMPT);
+    assert_stdout_contains(&result, SCOPE_PROMPT);
 
     let saved = f.saved_agents();
     assert_eq!(saved.len(), 4, "saved={saved:?}");
     for agent in ["claude-code", "opencode", "codex", "grok"] {
         assert!(saved.contains(&agent.to_string()), "saved={saved:?}");
     }
-    assert!(f.project_canonical_skill().join("SKILL.md").exists());
+    f.assert_project_skill_exists();
 }
 
 #[test]
@@ -226,29 +208,16 @@ fn prompt_for_agents_uses_last_selected_agents_when_history_exists() {
 
     let mut input = String::from("\r"); // submit preselected history as-is
     input.push_str(PROJECT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let result = f.run_add_with_input(&input, &[]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, AGENT_PROMPT);
     // The preselected history is rendered in the prompt's selected summary.
-    assert!(result.stdout.contains("Cursor"), "stdout={}", result.stdout);
+    assert_stdout_contains(&result, "Cursor");
     // Submitting untouched preselection saves exactly the history set,
     // proving the defaults were NOT used.
     assert_eq!(f.saved_agents(), vec!["cursor".to_string()]);
-    assert!(f.project_canonical_skill().join("SKILL.md").exists());
+    f.assert_project_skill_exists();
 }
 
 #[test]
@@ -257,27 +226,13 @@ fn prompt_for_agents_filters_out_invalid_agents_from_history() {
     let f = Fixture::new();
     f.seed_history(&["cursor", "invalid-agent"]);
 
-    let mut input = String::from("\r");
-    input.push_str(PROJECT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let input = ["\r", PROJECT_AND_CONFIRM].concat();
+    let result = f.run_add_with_input(&input, &[]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert_eq!(f.saved_agents(), vec!["cursor".to_string()]);
-    assert!(
-        !result.stdout.contains("invalid-agent"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(f.project_canonical_skill().join("SKILL.md").exists());
+    assert_stdout_not_contains(&result, "invalid-agent");
+    f.assert_project_skill_exists();
 }
 
 #[test]
@@ -286,20 +241,10 @@ fn prompt_for_agents_uses_default_agents_if_all_history_agents_are_invalid() {
     let f = Fixture::new();
     f.seed_history(&["invalid-agent"]);
 
-    let mut input = String::from("\r");
-    input.push_str(PROJECT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let input = ["\r", PROJECT_AND_CONFIRM].concat();
+    let result = f.run_add_with_input(&input, &[]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     let saved = f.saved_agents();
     assert_eq!(saved.len(), 4, "saved={saved:?}");
     for agent in ["claude-code", "opencode", "codex", "grok"] {
@@ -309,11 +254,7 @@ fn prompt_for_agents_uses_default_agents_if_all_history_agents_are_invalid() {
         !saved.contains(&"invalid-agent".to_string()),
         "saved={saved:?}"
     );
-    assert!(
-        !result.stdout.contains("invalid-agent"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "invalid-agent");
 }
 
 #[test]
@@ -324,18 +265,9 @@ fn prompt_for_agents_saves_selected_agents_if_not_cancelled() {
     let mut input = pick_opencode_only();
     input.push('\r'); // submit [opencode]
     input.push_str(PROJECT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let result = f.run_add_with_input(&input, &[]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert_eq!(f.saved_agents(), vec!["opencode".to_string()]);
     assert!(f
         .project
@@ -348,7 +280,7 @@ fn prompt_for_agents_saves_selected_agents_if_not_cancelled() {
             .join(format!(".claude{MAIN_SEPARATOR}skills"))
             .join(SKILL)
     ));
-    assert!(f.project_canonical_skill().join("SKILL.md").exists());
+    f.assert_project_skill_exists();
 }
 
 #[test]
@@ -373,11 +305,7 @@ fn prompt_for_agents_does_not_save_agents_if_cancelled() {
         combined.contains("Installation cancelled"),
         "combined={combined}"
     );
-    assert!(
-        result.stderr.contains("SKILLS_PROMPT_REQUIRES_TTY"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stderr_contains(&result, "SKILLS_PROMPT_REQUIRES_TTY");
     assert_eq!(f.saved_agents(), vec!["cursor".to_string()]);
     assert!(gone(&f.project_canonical_skill()));
 }
@@ -402,50 +330,17 @@ fn select_agents_interactive_keeps_the_project_prompt_unchanged_with_default_opt
     input.push_str("eve");
     input.push_str(&"\u{7f}".repeat(3));
     input.push_str(SUBMIT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let result = f.run_add_with_input(&input, &[]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains(SCOPE_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Universal (.agents/skills)"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("always included"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("No matches found"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, SCOPE_PROMPT);
+    assert_stdout_contains(&result, AGENT_PROMPT);
+    assert_stdout_contains(&result, "Universal (.agents/skills)");
+    assert_stdout_contains(&result, "always included");
+    assert_stdout_contains(&result, "No matches found");
     // First selectable item with its project skillsDir hint.
-    assert!(
-        result.stdout.contains("AiderDesk (.aider-desk/skills)"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(f.project_canonical_skill().join("SKILL.md").exists());
+    assert_stdout_contains(&result, "AiderDesk (.aider-desk/skills)");
+    f.assert_project_skill_exists();
     assert!(f
         .project
         .join(format!(".claude{MAIN_SEPARATOR}skills"))
@@ -458,53 +353,22 @@ fn select_agents_interactive_keeps_the_project_prompt_unchanged_with_global_fals
     let f = Fixture::new();
     f.mark_claude_and_codex();
 
-    let mut input = String::from("eve");
-    input.push_str(&"\u{7f}".repeat(3));
-    input.push_str(SUBMIT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy", "--project"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let input = ["eve", &"\u{7f}".repeat(3), SUBMIT_AND_CONFIRM].concat();
+    let result = f.run_add_with_input(&input, &["--project"]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     // --project presets the scope: no Installation scope prompt.
     assert!(
         !result.stdout.contains(SCOPE_PROMPT),
         "stdout={}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Universal (.agents/skills)"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("always included"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("No matches found"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("AiderDesk (.aider-desk/skills)"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(f.project_canonical_skill().join("SKILL.md").exists());
+    assert_stdout_contains(&result, AGENT_PROMPT);
+    assert_stdout_contains(&result, "Universal (.agents/skills)");
+    assert_stdout_contains(&result, "always included");
+    assert_stdout_contains(&result, "No matches found");
+    assert_stdout_contains(&result, "AiderDesk (.aider-desk/skills)");
+    f.assert_project_skill_exists();
     let saved = f.saved_agents();
     assert!(
         saved.contains(&"claude-code".to_string()),
@@ -529,39 +393,18 @@ fn select_agents_interactive_offers_antigravity_as_a_selectable_agent_in_global_
 
     let mut input = toggle("antigravity");
     input.push_str(SUBMIT_AND_CONFIRM);
-    let result = run_cli_with_input(
-        &["add", f.source.to_str().unwrap(), "--copy", "--global"],
-        &input,
-        Some(&f.project),
-        Some(&f.env()),
-    );
+    let result = f.run_add_with_input(&input, &["--global"]);
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, AGENT_PROMPT);
     assert!(
         !result.stdout.contains(SCOPE_PROMPT),
         "stdout={}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains("Universal (.agents/skills)"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(result.stdout.contains("Codex"), "stdout={}", result.stdout);
-    assert!(
-        result.stdout.contains(".gemini/config/skills"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Universal (.agents/skills)");
+    assert_stdout_contains(&result, "Codex");
+    assert_stdout_contains(&result, ".gemini/config/skills");
     assert!(f
         .home
         .join(format!(
@@ -591,11 +434,7 @@ fn select_agents_interactive_prechecks_a_remembered_antigravity_selection_in_glo
         Some(&global.project),
         Some(&global.env()),
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     // Antigravity was preselected from history: submitting untouched
     // installs into its own global dir.
     assert!(global
@@ -634,11 +473,7 @@ fn select_agents_interactive_prechecks_a_remembered_antigravity_selection_in_glo
         Some(&project.project),
         Some(&project.env()),
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(project.project_canonical_skill().join("SKILL.md").exists());
     assert!(gone(
         &project
@@ -674,11 +509,7 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
         Some(&global.project),
         Some(&global.env()),
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(global
         .home
         .join(format!(".claude{MAIN_SEPARATOR}skills"))
@@ -719,11 +550,7 @@ fn select_agents_interactive_preselects_detected_selectable_agents_when_no_prior
         Some(&project.project),
         Some(&project.env()),
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(project
         .project
         .join(format!(".claude{MAIN_SEPARATOR}skills"))
@@ -766,16 +593,8 @@ fn select_agents_interactive_keeps_prior_history_over_detected_agents_even_when_
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, AGENT_PROMPT);
     // Detected claude-code was NOT preselected: no claude global install.
     assert!(gone(
         &f.home
@@ -809,16 +628,8 @@ fn select_agents_interactive_does_not_preselect_global_unsupported_agents_in_glo
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, AGENT_PROMPT);
     assert!(
         !result
             .stdout
@@ -865,16 +676,8 @@ fn choose_target_agents_passes_detected_agents_to_the_interactive_prompt() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, AGENT_PROMPT);
     // Global preset by flag: chooseTargetAgents asks no scope prompt.
     assert!(
         !result.stdout.contains(SCOPE_PROMPT),

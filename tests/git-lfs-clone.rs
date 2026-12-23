@@ -18,9 +18,6 @@
 use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 const ENV_KEYS: &[&str] = &[
     "EDITOR",
@@ -32,38 +29,8 @@ const ENV_KEYS: &[&str] = &[
     "PAGER",
 ];
 
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        let lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let saved = ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-        Self { _lock: lock, saved }
-    }
-
-    fn set(&self, key: &str, value: &str) {
-        std::env::set_var(key, value);
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, old) in &self.saved {
-            match old {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+mod common;
+use common::SavedEnv;
 
 fn fixture_env(home: &Path) -> Vec<(String, String)> {
     vec![
@@ -110,7 +77,7 @@ fn run_git_output(args: &[&str], cwd: &Path, home: &Path) -> String {
 
 #[test]
 fn clones_successfully_when_configured_lfs_filter_executable_is_unavailable() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let root = tempfile::tempdir().expect("temp root");
     let root_path: PathBuf = root.path().to_path_buf();
     let home = root_path.join("home");

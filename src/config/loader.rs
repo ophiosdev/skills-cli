@@ -617,6 +617,22 @@ fn merge_layer_into(
             .extra
             .insert("wellKnown".to_string(), Value::Object(merged));
     }
+
+    if source != "local" {
+        if let Some(git) = injected(incoming, "git").and_then(|v| v.as_object()) {
+            let mut merged: Map<String, Value> = injected(target, "git")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(value) = git.get("submodules") {
+                merged.insert("submodules".to_string(), value.clone());
+                origins.insert("git.submodules".to_string(), source.to_string());
+            }
+            target
+                .extra
+                .insert("git".to_string(), Value::Object(merged));
+        }
+    }
 }
 
 fn apply_curated_env_overrides(
@@ -670,6 +686,7 @@ fn default_origins() -> HashMap<String, String> {
         "agents.exclude",
         "agents.default",
         "wellKnown.maxIndexSize",
+        "git.submodules",
     ]
     .iter()
     .map(|key| (key.to_string(), "default".to_string()))
@@ -874,6 +891,12 @@ fn raw_value(config: &SkillsConfig, key: &str) -> Option<Value> {
             .and_then(|v| v.as_object())
             .and_then(|obj| obj.get("maxIndexSize"))
             .cloned(),
+        "git.submodules" => config
+            .extra
+            .get("git")
+            .and_then(|value| value.as_object())
+            .and_then(|object| object.get("submodules"))
+            .cloned(),
         _ => None,
     }
 }
@@ -936,6 +959,9 @@ pub fn get_effective_config_value(config: &SkillsConfig, key: &str) -> Option<Va
         "wellKnown.maxIndexSize" => {
             Some(raw_value(config, key).unwrap_or_else(|| Value::String("1MiB".to_string())))
         }
+        "git.submodules" => Some(raw_value(config, key).unwrap_or_else(|| {
+            Value::String(crate::sources::git::DEFAULT_SUBMODULES_POLICY.to_string())
+        })),
         _ => None,
     }
 }

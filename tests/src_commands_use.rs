@@ -11,20 +11,16 @@
 //!   lock, plus one CLI case via run_cli PATH override) that records $1.
 //! - upstream CLI fetch-mock cases run through run_cli against a recording
 //!   TcpListener well-known/archive server instead of global fetch.
+mod common;
 use skills::commands::use_::{
     build_use_prompt, launch_agent_interactively, materialize_use_skill, parse_use_options,
     BuildUsePromptInput, UseSkill,
 };
 use skills::types::AgentType;
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
-mod common;
 use common::*;
 
 // ---------- helpers ----------
@@ -57,49 +53,8 @@ fn extract_support_dir(stdout: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvOverride {
-    _guard: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<OsString>)>,
-}
-
-impl EnvOverride {
-    fn new(pairs: &[(&str, String)]) -> Self {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = Vec::new();
-        for (k, v) in pairs {
-            saved.push(((*k).to_string(), std::env::var_os(k)));
-            std::env::set_var(k, v);
-        }
-        Self {
-            _guard: guard,
-            saved,
-        }
-    }
-}
-
-impl Drop for EnvOverride {
-    fn drop(&mut self) {
-        for (k, v) in self.saved.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(&k, v),
-                None => std::env::remove_var(&k),
-            }
-        }
-    }
-}
-
 fn old_path() -> String {
     std::env::var("PATH").unwrap_or_default()
-}
-
-fn chmod_755(_path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
 }
 
 /// Fake agent executable: records argv[1] (the prompt) to $FAKE_AGENT_LOG.
@@ -126,69 +81,22 @@ struct Route {
 }
 
 fn spawn_recording_server(routes: Vec<Route>) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    stream
-                        .set_read_timeout(Some(Duration::from_millis(500)))
-                        .ok();
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let target = request.split_whitespace().nth(1).unwrap_or("").to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(target.clone());
-                    let path = target.split('?').next().unwrap_or("").to_string();
-                    let hit = routes.iter().find(|r| {
-                        if let Some(prefix) = r.key.strip_suffix('*') {
-                            path.starts_with(prefix)
-                        } else {
-                            r.key == path
-                        }
-                    });
-                    let (status, reason, body, ctype) = match hit {
-                        Some(r) => (
-                            r.status,
-                            reason_for(r.status),
-                            r.body.clone(),
-                            r.content_type,
-                        ),
-                        None => (404, "Not Found", b"not found".to_vec(), "text/plain"),
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    stream.write_all(resp.as_bytes()).ok();
-                    stream.write_all(&body).ok();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
+    capture_server_paths(move |req| {
+        let path = req.path.split('?').next().unwrap_or("").to_string();
+        let hit = routes.iter().find(|r| {
+            if let Some(prefix) = r.key.strip_suffix('*') {
+                path.starts_with(prefix)
+            } else {
+                r.key == path
             }
+        });
+        match hit {
+            Some(r) => {
+                Resp::bytes(r.status, r.body.clone()).with_header("content-type", r.content_type)
+            }
+            None => Resp::text(404, "not found").with_header("content-type", "text/plain"),
         }
-    });
-    (base, requests)
-}
-
-fn reason_for(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        _ => "Error",
-    }
+    })
 }
 
 fn request_paths(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
@@ -198,28 +106,6 @@ fn request_paths(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
         .iter()
         .map(|t| t.split('?').next().unwrap_or("").to_string())
         .collect()
-}
-
-fn make_tgz(files: &[(&str, &str)]) -> Vec<u8> {
-    let stage = tempfile::tempdir().unwrap();
-    for (rel, content) in files {
-        write_file(&stage.path().join(rel), content);
-    }
-    // Archive lives outside the staged tree so tar does not include itself.
-    let out_dir = tempfile::tempdir().unwrap();
-    let archive = out_dir.path().join("out.tgz");
-    let status = std::process::Command::new("tar")
-        .args([
-            "-czf",
-            archive.to_str().unwrap(),
-            "-C",
-            stage.path().to_str().unwrap(),
-            ".",
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success(), "tar failed");
-    std::fs::read(&archive).unwrap()
 }
 
 // ---------- parseUseOptions ----------
@@ -636,11 +522,7 @@ fn cli_only_downloads_supporting_files_for_selected_healthy_well_known_skill() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("# healthy"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "# healthy");
     let support_dir = extract_support_dir(&result.stdout).expect("support dir printed");
     assert_eq!(
         std::fs::read_to_string(Path::new(&support_dir).join("reference.txt")).unwrap(),
@@ -722,11 +604,7 @@ fn cli_uses_direct_archive_when_well_known_discovery_misses() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Direct archive body."),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Direct archive body.");
     let support_dir = extract_support_dir(&result.stdout).expect("support dir printed");
     assert_eq!(
         std::fs::read_to_string(Path::new(&support_dir).join("reference.md")).unwrap(),
@@ -751,11 +629,7 @@ fn cli_reports_rate_limited_pack_index_without_downloading_the_page() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stderr.contains("HTTP 429"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stderr_contains(&result, "HTTP 429");
     let paths = request_paths(&requests);
     assert!(
         paths
@@ -787,26 +661,14 @@ fn cli_prints_only_generated_prompt_for_single_local_skill() {
         result.stdout, result.stderr
     );
     assert_eq!(result.stderr, "");
-    assert!(
-        result.stdout.contains("You are being given a Skill"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Single skill body."),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "You are being given a Skill");
+    assert_stdout_contains(&result, "Single skill body.");
     assert!(
         !result.stdout.contains('\u{2588}'),
         "no logo block: {}",
         result.stdout
     );
-    assert!(
-        !result.stdout.contains("skills add"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "skills add");
 }
 
 #[test]
@@ -899,8 +761,8 @@ fn cli_fails_with_available_names_when_multiple_skills_have_no_selector() {
         "stderr={}",
         result.stderr
     );
-    assert!(result.stderr.contains("one"), "stderr={}", result.stderr);
-    assert!(result.stderr.contains("two"), "stderr={}", result.stderr);
+    assert_stderr_contains(&result, "one");
+    assert_stderr_contains(&result, "two");
 }
 
 #[test]
@@ -929,8 +791,8 @@ fn cli_selects_local_skill_with_skill_flag() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(result.stdout.contains("Two."), "stdout={}", result.stdout);
-    assert!(!result.stdout.contains("One."), "stdout={}", result.stdout);
+    assert_stdout_contains(&result, "Two.");
+    assert_stdout_not_contains(&result, "One.");
 }
 
 #[test]
@@ -953,11 +815,7 @@ fn cli_fails_for_conflicting_at_skill_and_skill_selectors_before_downloading() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stderr.contains("Conflicting skill selectors"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stderr_contains(&result, "Conflicting skill selectors");
 }
 
 #[test]
@@ -985,11 +843,7 @@ fn cli_uses_full_depth_to_discover_nested_skills_skipped_by_normal_discovery() {
         "stdout={} stderr={}",
         shallow.stdout, shallow.stderr
     );
-    assert!(
-        shallow.stderr.contains("No matching skill found"),
-        "stderr={}",
-        shallow.stderr
-    );
+    assert_stderr_contains(&shallow, "No matching skill found");
 
     let full_depth = run_cli(
         &["use", &src, "--skill", "target", "--full-depth"],
@@ -1003,16 +857,12 @@ fn cli_uses_full_depth_to_discover_nested_skills_skipped_by_normal_discovery() {
         "stdout={} stderr={}",
         full_depth.stdout, full_depth.stderr
     );
-    assert!(
-        full_depth.stdout.contains("Nested target."),
-        "stdout={}",
-        full_depth.stdout
-    );
+    assert_stdout_contains(&full_depth, "Nested target.");
 }
 
 #[test]
 fn cli_uses_local_dotted_git_repository_without_dot_slash() {
-    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env_guard = env_lock();
     let test_dir = tempfile::tempdir().unwrap();
     let repo_dir = test_dir.path().join("example.com");
     write_skill(
@@ -1047,11 +897,7 @@ fn cli_uses_local_dotted_git_repository_without_dot_slash() {
         result.stdout, result.stderr
     );
     assert_eq!(result.stderr, "");
-    assert!(
-        result.stdout.contains("Local dotted repo instructions."),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Local dotted repo instructions.");
 }
 
 // ---------- CLI behavior: agent spawn through fake executable ----------
@@ -1135,11 +981,7 @@ fn cli_rejects_cursor_agent_without_spawning() {
 fn cli_does_not_register_prompt_as_command_alias() {
     let test_dir = tempfile::tempdir().unwrap();
     let result = run_cli(&["prompt"], Some(test_dir.path()), None, None, None);
-    assert!(
-        result.stdout.contains("Unknown command: prompt"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Unknown command: prompt");
 }
 
 #[test]
@@ -1147,9 +989,5 @@ fn cli_does_not_register_run_as_command_alias() {
     let test_dir = tempfile::tempdir().unwrap();
     let src = test_dir.path().to_string_lossy().into_owned();
     let result = run_cli(&["run", &src], Some(test_dir.path()), None, None, None);
-    assert!(
-        result.stdout.contains("Unknown command: run"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Unknown command: run");
 }

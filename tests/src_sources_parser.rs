@@ -6,11 +6,8 @@ use skills::sources::parser::{
 use skills::types::{ParsedSource, SourceKind};
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 fn parse(input: &str) -> skills::diagnostics::Result<ParsedSource> {
     parse_source(input, &ParseSourceOptions::default())
@@ -43,15 +40,6 @@ fn assert_parse(
 ) {
     let got = parse(input).unwrap();
     assert_parsed(&got, input, kind, url, reference, subpath, filter);
-}
-
-fn assert_err_contains<T: std::fmt::Debug>(
-    result: skills::diagnostics::Result<T>,
-    needle: &str,
-    label: &str,
-) {
-    let err = result.unwrap_err();
-    assert!(err.to_string().contains(needle), "{label}: {err}");
 }
 
 // Env mutation is serialized across this test binary: GH_HOST and
@@ -124,59 +112,21 @@ struct ScriptedServer {
     requests: Arc<Mutex<Vec<String>>>,
 }
 
+mod common;
+use common::{assert_err_contains, capture_server_routed, Resp, Route};
+
 fn spawn_scripted(queue: Vec<Script>) -> ScriptedServer {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind scripted server");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
     let queue: Arc<Mutex<VecDeque<Script>>> = Arc::new(Mutex::new(queue.into_iter().collect()));
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let path = raw
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(path);
-                    match queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
-                        Some(Script::Drop) => {}
-                        Some(Script::Respond(status, body)) => {
-                            let resp = format!(
-                                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
-                            let _ = stream.write_all(resp.as_bytes());
-                        }
-                        None => {
-                            let body = "";
-                            let resp = format!(
-                                "HTTP/1.1 404 X\r\nContent-Length: {0}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
-                            let _ = stream.write_all(resp.as_bytes());
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    let (base, requests) = capture_server_routed(
+        move |_req| match queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
+            Some(Script::Drop) => Route::Close,
+            Some(Script::Respond(status, body)) => Route::Resp(
+                Resp::text(status, &body).with_header("content-type", "application/json"),
+            ),
+            None => Route::Resp(Resp::text(404, "")),
+        },
+        true,
+    );
     ScriptedServer { base, requests }
 }
 

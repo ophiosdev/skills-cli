@@ -6,12 +6,8 @@ use skills::sources::parser::{
 };
 use skills::types::{ParsedSource, SourceKind};
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 const RENAMED_FULL_NAME: &str = "new-owner/new-repo";
 
@@ -129,64 +125,14 @@ fn parse_github_repo_url_extracts_owner_repo_slug_and_ssh_url() {
 // --- CLI / lookup-level cases (upstream describe "following a renamed GitHub repo") ---
 
 fn spawn_server() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request.clone());
-                    let (status, body) = if path.contains("/repos/old-owner/old-repo")
-                        && !path.contains("/git/trees/")
-                    {
-                        (
-                            "200 OK",
-                            r#"{"private":false,"full_name":"new-owner/new-repo"}"#.to_string(),
-                        )
-                    } else {
-                        ("404 Not Found", "not found".to_string())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
+    capture_server(|req| {
+        if req.path.contains("/repos/old-owner/old-repo") && !req.path.contains("/git/trees/") {
+            Resp::text(200, r#"{"private":false,"full_name":"new-owner/new-repo"}"#)
+                .with_header("content-type", "application/json")
+        } else {
+            Resp::text(404, "not found").with_header("content-type", "application/json")
         }
-    });
-    (base, requests)
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    })
 }
 
 struct Fixture {

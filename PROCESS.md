@@ -18,7 +18,7 @@ flowchart TD
     F --> G{"Any unexplained<br/>diffs?"}
     G -->|"yes"| H["Triage diffs + read linked PRs:<br/>implement Rust changes<br/>port new upstream tests<br/>allowlist deliberate divergences"]
     H --> F
-    G -->|"no"| I{"Merge gates green?<br/>alignment + full cargo suite"}
+    G -->|"no"| I{"Merge gates green?<br/>alignment + full cargo suite<br/>+ completions complete"}
     I -->|"no"| H
     I -->|"yes"| J["Merge bump PR<br/>recorded version advances"]
     J --> B
@@ -72,7 +72,8 @@ test-mapping table live in a local-only porting ledger (not in git).
   (no module, config key, or `--no-telemetry` flags; `DISABLE_TELEMETRY`
   / `DO_NOT_TRACK` remain as security-audit opt-outs only); output
   strings say `skills …`, never `npx skills`; `--metadata` help drops
-  the telemetry-event wording; sync lock-only case adds the
+  the telemetry-event wording; cross-host Git submodules skip by default
+  (`git.submodules: all` is explicit global opt-in); sync lock-only case adds the
   `skills install` hint line and `No skills found in node_modules`
   spinner wording; `file://` global lock tracking deviates by design
   (ported tests require it; update fetches via clone + locked subpath).
@@ -257,11 +258,42 @@ When upstream releases `X.Y.Z`:
    Verify: every relative link in `docs/` and `README.md` resolves to a
    file in this repo, and every documented command/flag exists in
    `skills --help` output.
-5. Bump Rust crate `version` in `Cargo.toml` to `X.Y.Z` in the same PR.
-6. Only then add new divergence normalizations to the harness, each
+5. Verify shell completions are complete (mandatory, same PR):
+   `skills completions` is Rust-only — upstream has no completion spec
+   to diff against — so completeness is measured against this repo's
+   own parser: the dispatch table in `src/cli.rs` and each command's
+   `*_specs()` list feeding `completions_command()` in
+   `src/commands/completions.rs` (flags flow from specs; subcommands,
+   aliases, and positionals are hand-listed there).
+   - Inventory every command, alias, subcommand, positional, and flag
+     the bump added, removed, or renamed (upstream `cli.ts` dispatch
+     plus the Rust specs from step 3). For each delta:
+     - new command → dispatch in `src/cli.rs` + a subcommand entry
+       with its specs fn in `completions_command()`;
+     - new/renamed alias or `config` subcommand, changed positional →
+       update the hand-listed aliases/`positional(...)` entries;
+     - new/changed flag → confirm it reaches the tree via `*_specs()`
+       (new optional-value flags need the `arg_from_spec` special case,
+       cf. sync `--gitignore`);
+     - deliberately hidden upstream names stay absent (cf. the
+       `experimental_install` note in `completions.rs`).
+   - Extend the `every_spec_flag_reaches_clap_tree` cases in
+     `completions.rs` tests with any new command: the hardcoded cases
+     list does not auto-discover commands, so a missing entry fails
+     silently.
+   - Verify: `mise exec -- cargo test completions -- --test-threads=2`
+     passes, and all six shells generate and mention every new
+     command/flag: `for s in bash elvish fish nushell powershell zsh;
+     do ./target/release/skills completions "$s" >/dev/null || exit 1;
+     done` (build the release first, see Alignment harness).
+   A bump that adds or renames a command or flag without a completions
+   counterpart is a finding, not paperwork (same rule as step 2).
+6. Bump Rust crate `version` in `Cargo.toml` to `X.Y.Z` in the same PR.
+7. Only then add new divergence normalizations to the harness, each
    justified by a deliberate-decision note (cf. Port contracts above).
-7. Merge gate: alignment offline lane green (including `schema-sync`)
-   + full cargo suite green + docs sync verified (step 4).
+8. Merge gate: alignment offline lane green (including `schema-sync`)
+   + full cargo suite green + docs sync verified (step 4)
+   + completions verified (step 5).
 
 ## Troubleshooting
 

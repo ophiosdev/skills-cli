@@ -117,7 +117,7 @@ fn records_copied_global_install_in_global_lock() {
         None,
         None,
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     let lock: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(home.join(format!(
             ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"

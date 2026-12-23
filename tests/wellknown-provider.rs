@@ -46,7 +46,6 @@
 //!   `WellKnownSkill.executables` / per-file flags plus the installed file
 //!   modes via `install_well_known_skill_for_agent` (agent `amp`, copy),
 //!   which is the Rust seam for upstream `installWellKnownSkillForAgent`.
-mod common;
 use serde_json::{json, Value};
 use skills::diagnostics::Diagnostic;
 use skills::sources::parser::parse_source;
@@ -58,11 +57,8 @@ use skills::sources::wellknown::{
 use skills::types::{AgentType, InstallMode, SourceKind};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 const PROVIDER: WellKnownProvider = WELL_KNOWN_PROVIDER;
@@ -167,9 +163,6 @@ const ZIP_EXEC: &[u8] = &[
 const ZIP_EXEC_DIGEST: &str =
     "sha256:d72c0a37daaca4625ced5b9ace9bf9e06d7b9445927d3a8bf86bb21bed957234";
 
-fn zero_digest() -> String {
-    format!("sha256:{}", "0".repeat(64))
-}
 fn err_text(e: &Diagnostic) -> String {
     format!("{}: {}", e.code, e.message)
 }
@@ -217,210 +210,35 @@ impl Drop for EnvGuard {
     }
 }
 
-// ---------- recording HTTP server ----------
+mod common;
+use common::{zero_digest, Resp, Route, TestServer as Server};
 
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-}
-struct Resp {
-    status: u16,
-    body: Vec<u8>,
-    headers: Vec<(String, String)>,
-}
-impl Resp {
-    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
-        Self {
-            status,
-            body: body.into(),
-            headers: Vec::new(),
-        }
-    }
-    fn text(status: u16, body: &str) -> Self {
-        Self::new(status, body.as_bytes().to_vec())
-    }
-    fn json(status: u16, v: &Value) -> Self {
-        Self {
-            status,
-            body: v.to_string().into_bytes(),
-            headers: vec![("content-type".into(), "application/json".into())],
-        }
-    }
-    fn bytes(status: u16, body: Vec<u8>, ctype: &str) -> Self {
-        Self {
-            status,
-            body,
-            headers: vec![("content-type".into(), ctype.into())],
-        }
-    }
-    fn with_header(mut self, k: &str, v: &str) -> Self {
-        self.headers.push((k.into(), v.into()));
-        self
-    }
-}
-enum Route {
-    Resp(Resp),
-    Stall,
-    Close,
-    TruncatedBody(Resp),
-}
 fn not_found() -> Route {
     Route::Resp(Resp::text(404, "not found"))
 }
 
-struct Server {
-    base: String,
-    requests: Arc<Mutex<Vec<Recorded>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-impl Server {
-    fn start<F>(handler: F) -> Self
-    where
-        F: Fn(&Recorded) -> Route + Send + Sync + 'static,
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let base = format!("http://127.0.0.1:{port}");
-        let requests: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let handler = Arc::new(handler);
-        let thread_requests = requests.clone();
-        let thread_shutdown = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let handler = handler.clone();
-                    let recorded_sink = thread_requests.clone();
-                    let conn_shutdown = thread_shutdown.clone();
-                    std::thread::spawn(move || {
-                        let recorded = read_request(&mut stream);
-                        recorded_sink
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(recorded.clone());
-                        match handler(&recorded) {
-                            Route::Stall => stall(&mut stream, &conn_shutdown),
-                            Route::Close => drop(stream),
-                            Route::Resp(resp) => {
-                                let _ = write_response(&mut stream, &resp, false);
-                            }
-                            Route::TruncatedBody(resp) => {
-                                let _ = write_response(&mut stream, &resp, true);
-                            }
-                        }
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            requests,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-    fn paths(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|r| r.path.clone())
-            .collect()
-    }
-    fn count_ending(&self, suffix: &str) -> usize {
-        self.paths().iter().filter(|p| p.ends_with(suffix)).count()
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-fn read_request(stream: &mut std::net::TcpStream) -> Recorded {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 16384 {
-                    break;
-                }
-            }
-        }
-    }
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
-    Recorded { path }
-}
-fn stall(stream: &mut std::net::TcpStream, shutdown: &Arc<AtomicBool>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-    let mut buf = [0u8; 1024];
-    while !shutdown.load(Ordering::Relaxed) {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(_) => break,
-        }
-    }
-}
-fn write_response(
-    stream: &mut std::net::TcpStream,
-    resp: &Resp,
-    truncated: bool,
-) -> std::io::Result<()> {
-    let reason = match resp.status {
-        200 => "OK",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        _ => "X",
-    };
-    let mut head = format!("HTTP/1.1 {} {}\r\n", resp.status, reason);
-    let mut declared: Option<usize> = None;
-    for (k, v) in &resp.headers {
-        if k.eq_ignore_ascii_case("content-length") {
-            declared = v.parse().ok();
-        }
-        head.push_str(&format!("{}: {}\r\n", k, v));
-    }
-    if declared.is_none() {
-        let len = if truncated {
-            resp.body.len() + 4096
-        } else {
-            resp.body.len()
-        };
-        head.push_str(&format!("Content-Length: {}\r\n", len));
-    }
-    head.push_str("Connection: close\r\n\r\n");
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(&resp.body)?;
-    Ok(())
-}
-
 // ---------- fixture helpers ----------
+
+/// Route-map variant of `Server::start_routed`: exact paths as-is,
+/// `*suffix` for ends_with, `^prefix` for starts_with; first match wins,
+/// otherwise `not_found()`.
+fn route_server(routes: Vec<(&'static str, Route)>) -> Server {
+    Server::start_routed(move |req| {
+        for (pattern, route) in &routes {
+            let hit = if let Some(suffix) = pattern.strip_prefix('*') {
+                req.path.ends_with(suffix)
+            } else if let Some(prefix) = pattern.strip_prefix('^') {
+                req.path.starts_with(prefix)
+            } else {
+                req.path == *pattern
+            };
+            if hit {
+                return route.clone();
+            }
+        }
+        not_found()
+    })
+}
 
 fn legacy_index(skills: &[(&str, &str, Vec<&str>)]) -> Value {
     json!({"skills": skills.iter().map(|(name, desc, files)| json!({
@@ -750,12 +568,10 @@ fn to_raw_url_joins_path_onto_base_then_applies_ts_logic() {
 #[test]
 fn hides_internal_skills_unless_explicitly_enabled() {
     let _lock = lock_env();
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::json(
+    let server = route_server(vec![
+        ("/.well-known/agent-skills/index.json", Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[
+                legacy_index(&[
                     ("public-skill", "Public skill.", vec!["SKILL.md"]),
                     (
                         "internal-skill",
@@ -763,20 +579,14 @@ fn hides_internal_skills_unless_explicitly_enabled() {
                         vec!["SKILL.md", "references/private.md"],
                     ),
                 ]),
-            ))
-        } else if p.ends_with("/public-skill/SKILL.md") {
-            Route::Resp(Resp::text(
+            ))),
+        ("*/public-skill/SKILL.md", Route::Resp(Resp::text(
                 200,
                 "---\nname: public-skill\ndescription: Public skill.\n---\n# Public",
-            ))
-        } else if p.ends_with("/internal-skill/SKILL.md") {
-            Route::Resp(Resp::text(200, "---\nname: internal-skill\ndescription: Internal skill.\nmetadata:\n  internal: true\n---\n# Internal"))
-        } else if p.ends_with("/internal-skill/references/private.md") {
-            Route::Resp(Resp::text(200, "Internal reference"))
-        } else {
-            not_found()
-        }
-    });
+            ))),
+        ("*/internal-skill/SKILL.md", Route::Resp(Resp::text(200, "---\nname: internal-skill\ndescription: Internal skill.\nmetadata:\n  internal: true\n---\n# Internal"))),
+        ("*/internal-skill/references/private.md", Route::Resp(Resp::text(200, "Internal reference"))),
+    ]);
     let _env = EnvGuard::set(&[("INSTALL_INTERNAL_SKILLS", "")]);
     let names = |skills: &[skills::sources::wellknown::RemoteSkill]| -> Vec<String> {
         skills.iter().map(|s| s.install_name.clone()).collect()
@@ -812,27 +622,20 @@ fn hides_internal_skills_unless_explicitly_enabled() {
 #[test]
 fn hides_string_metadata_internal_skills() {
     let _lock = lock_env();
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::json(
+    let server = route_server(vec![
+        ("/.well-known/agent-skills/index.json", Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[
+                legacy_index(&[
                     ("public-skill", "Public skill.", vec!["SKILL.md"]),
                     ("internal-skill", "Internal skill.", vec!["SKILL.md"]),
                 ]),
-            ))
-        } else if p.ends_with("/public-skill/SKILL.md") {
-            Route::Resp(Resp::text(
+            ))),
+        ("*/public-skill/SKILL.md", Route::Resp(Resp::text(
                 200,
                 "---\nname: public-skill\ndescription: Public skill.\n---\n# Public",
-            ))
-        } else if p.ends_with("/internal-skill/SKILL.md") {
-            Route::Resp(Resp::text(200, "---\nname: internal-skill\ndescription: Internal skill.\nmetadata:\n  internal: \"true\"\n---\n# Internal"))
-        } else {
-            not_found()
-        }
-    });
+            ))),
+        ("*/internal-skill/SKILL.md", Route::Resp(Resp::text(200, "---\nname: internal-skill\ndescription: Internal skill.\nmetadata:\n  internal: \"true\"\n---\n# Internal"))),
+    ]);
     let _env = EnvGuard::set(&[("INSTALL_INTERNAL_SKILLS", "")]);
     let skills = PROVIDER
         .fetch_all_skills(&server.base, &Default::default())
@@ -851,7 +654,7 @@ fn bounds_well_known_discovery_with_a_shared_timeout_signal() {
     // upstream: AbortSignal.timeout mocked already-aborted; fetch throws the
     // timeout reason and discovery resolves []. Rust analogue: the index
     // route stalls forever; discovery must give up on its own.
-    let server = Server::start(|req| {
+    let server = Server::start_routed(|req| {
         if req.path.ends_with("/index.json") {
             Route::Stall
         } else {
@@ -876,23 +679,20 @@ fn bounds_well_known_discovery_with_a_shared_timeout_signal() {
 
 #[test]
 fn times_out_a_skill_md_download_that_never_answers() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[(
+                legacy_index(&[(
                     "legacy-skill",
                     "Legacy skill.",
                     vec!["SKILL.md", "references/README.md"],
                 )]),
-            ))
-        } else if p.ends_with("/legacy-skill/SKILL.md") {
-            Route::Stall
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        ("*/legacy-skill/SKILL.md", Route::Stall),
+    ]);
     let (tx, rx) = std::sync::mpsc::channel();
     let base = server.base.clone();
     std::thread::spawn(move || {
@@ -906,25 +706,24 @@ fn times_out_a_skill_md_download_that_never_answers() {
 
 #[test]
 fn times_out_a_supporting_file_download_that_never_answers() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[(
+                legacy_index(&[(
                     "legacy-skill",
                     "Legacy skill.",
                     vec!["SKILL.md", "references/README.md"],
                 )]),
-            ))
-        } else if p.ends_with("/legacy-skill/SKILL.md") {
-            Route::Resp(Resp::text(200, LEGACY_SKILL_MD))
-        } else if p.ends_with("/references/README.md") {
-            Route::Stall
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        (
+            "*/legacy-skill/SKILL.md",
+            Route::Resp(Resp::text(200, LEGACY_SKILL_MD)),
+        ),
+        ("*/references/README.md", Route::Stall),
+    ]);
     let entry = legacy_entry("legacy-skill", "Legacy skill.");
     let (tx, rx) = std::sync::mpsc::channel();
     let base = server.base.clone();
@@ -945,22 +744,19 @@ fn times_out_a_supporting_file_download_that_never_answers() {
 
 #[test]
 fn times_out_a_v0_2_0_artifact_download_that_never_answers() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &json!({"$schema": SCHEMA_V2, "skills": [{
+                json!({"$schema": SCHEMA_V2, "skills": [{
                     "name": "code-review", "type": "skill-md", "description": "Review code.",
                     "url": "code-review/SKILL.md", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
                 }]}),
-            ))
-        } else if p.ends_with("/code-review/SKILL.md") {
-            Route::Stall
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        ("*/code-review/SKILL.md", Route::Stall),
+    ]);
     let (tx, rx) = std::sync::mpsc::channel();
     let base = server.base.clone();
     std::thread::spawn(move || {
@@ -974,25 +770,27 @@ fn times_out_a_v0_2_0_artifact_download_that_never_answers() {
 
 #[test]
 fn keeps_supporting_legacy_files_indexes() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[(
+                legacy_index(&[(
                     "legacy-skill",
                     "Legacy skill.",
                     vec!["SKILL.md", "references/README.md"],
                 )]),
-            ))
-        } else if p == "/.well-known/agent-skills/legacy-skill/SKILL.md" {
-            Route::Resp(Resp::text(200, LEGACY_SKILL_MD))
-        } else if p == "/.well-known/agent-skills/legacy-skill/references/README.md" {
-            Route::Resp(Resp::text(200, "Reference"))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        (
+            "/.well-known/agent-skills/legacy-skill/SKILL.md",
+            Route::Resp(Resp::text(200, LEGACY_SKILL_MD)),
+        ),
+        (
+            "/.well-known/agent-skills/legacy-skill/references/README.md",
+            Route::Resp(Resp::text(200, "Reference")),
+        ),
+    ]);
     let skills = PROVIDER
         .fetch_all_skills(&server.base, &Default::default())
         .unwrap();
@@ -1021,29 +819,30 @@ fn keeps_supporting_legacy_files_indexes() {
 #[test]
 fn loads_supporting_files_only_after_selection_and_reuses_the_discovered_skill_md() {
     let skill_md = "---\nname: Legacy Alias\ndescription: Legacy skill.\n---\n# Legacy";
-    let server = Server::start(move |req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[(
+                legacy_index(&[(
                     "legacy-skill",
                     "Legacy skill.",
                     vec!["SKILL.md", "references/example.bin"],
                 )]),
-            ))
-        } else if p.ends_with("/legacy-skill/SKILL.md") {
-            Route::Resp(Resp::text(200, skill_md))
-        } else if p.ends_with("/references/example.bin") {
-            Route::Resp(Resp::bytes(
-                200,
-                vec![0u8, 127, 128, 255],
-                "application/octet-stream",
-            ))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        (
+            "*/legacy-skill/SKILL.md",
+            Route::Resp(Resp::text(200, skill_md)),
+        ),
+        (
+            "*/references/example.bin",
+            Route::Resp(
+                Resp::bytes(200, vec![0u8, 127, 128, 255])
+                    .with_header("content-type", "application/octet-stream"),
+            ),
+        ),
+    ]);
     let discovered = PROVIDER.discover_skills(&server.base).unwrap();
     assert_eq!(discovered.len(), 1);
     assert_eq!(
@@ -1071,25 +870,27 @@ fn loads_supporting_files_only_after_selection_and_reuses_the_discovered_skill_m
 #[test]
 fn rejects_incomplete_legacy_skills_for_each_http_error_status() {
     for status in [404u16, 429, 500] {
-        let server = Server::start(move |req| {
-            let p = req.path.as_str();
-            if p == "/.well-known/agent-skills/index.json" {
+        let server = route_server(vec![
+            (
+                "/.well-known/agent-skills/index.json",
                 Route::Resp(Resp::json(
                     200,
-                    &legacy_index(&[(
+                    legacy_index(&[(
                         "legacy-skill",
                         "Legacy skill.",
                         vec!["SKILL.md", "references/README.md"],
                     )]),
-                ))
-            } else if p.ends_with("/legacy-skill/SKILL.md") {
-                Route::Resp(Resp::text(200, LEGACY_SKILL_MD))
-            } else if p.ends_with("/legacy-skill/references/README.md") {
-                Route::Resp(Resp::text(status, "supporting file unavailable"))
-            } else {
-                not_found()
-            }
-        });
+                )),
+            ),
+            (
+                "*/legacy-skill/SKILL.md",
+                Route::Resp(Resp::text(200, LEGACY_SKILL_MD)),
+            ),
+            (
+                "*/legacy-skill/references/README.md",
+                Route::Resp(Resp::text(status, "supporting file unavailable")),
+            ),
+        ]);
         let err = PROVIDER
             .fetch_all_skills(&server.base, &Default::default())
             .unwrap_err();
@@ -1127,29 +928,28 @@ fn rejects_incomplete_legacy_skills_for_each_http_error_status() {
 #[test]
 fn rejects_supporting_file_request_and_body_failures() {
     for failure in ["request", "body"] {
-        let server = Server::start(move |req| {
-            let p = req.path.as_str();
-            if p == "/.well-known/agent-skills/index.json" {
+        let server = route_server(vec![
+            (
+                "/.well-known/agent-skills/index.json",
                 Route::Resp(Resp::json(
                     200,
-                    &legacy_index(&[(
+                    legacy_index(&[(
                         "legacy-skill",
                         "Legacy skill.",
                         vec!["SKILL.md", "references/README.md"],
                     )]),
-                ))
-            } else if p.ends_with("/SKILL.md") {
-                Route::Resp(Resp::text(200, LEGACY_SKILL_MD))
-            } else if p.ends_with("/references/README.md") {
+                )),
+            ),
+            ("*/SKILL.md", Route::Resp(Resp::text(200, LEGACY_SKILL_MD))),
+            (
+                "*/references/README.md",
                 if failure == "request" {
                     Route::Close
                 } else {
                     Route::TruncatedBody(Resp::text(200, "Reference"))
-                }
-            } else {
-                not_found()
-            }
-        });
+                },
+            ),
+        ]);
         let entry = legacy_entry("legacy-skill", "Legacy skill.");
         let err = PROVIDER
             .fetch_skill_by_entry(&server.base, &entry)
@@ -1174,7 +974,7 @@ fn rejects_supporting_file_request_and_body_failures() {
 #[test]
 fn uses_scoped_legacy_index_for_each_source_and_status() {
     for (suffix, status) in [("/docs", 404u16), ("/p/example-pack", 429)] {
-        let server = Server::start(move |req| {
+        let server = Server::start_routed(move |req| {
             let p = req.path.as_str();
             let agent_index = format!("{suffix}/.well-known/agent-skills/index.json");
             let legacy_index_path = format!("{suffix}/.well-known/skills/index.json");
@@ -1184,7 +984,7 @@ fn uses_scoped_legacy_index_for_each_source_and_status() {
             } else if p == legacy_index_path {
                 Route::Resp(Resp::json(
                     200,
-                    &legacy_index(&[("claude", "Claude Code.", vec!["SKILL.md"])]),
+                    legacy_index(&[("claude", "Claude Code.", vec!["SKILL.md"])]),
                 ))
             } else if p == legacy_skill {
                 Route::Resp(Resp::text(
@@ -1214,11 +1014,11 @@ fn uses_scoped_legacy_index_for_each_source_and_status() {
 
 #[test]
 fn fails_instead_of_falling_back_to_the_root_index_when_a_scoped_path_has_no_index() {
-    let server = Server::start(|req| {
+    let server = Server::start_routed(|req| {
         if req.path == "/.well-known/agent-skills/index.json" {
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[
+                legacy_index(&[
                     ("alpha", "Alpha skill.", vec!["SKILL.md"]),
                     ("beta", "Beta skill.", vec!["SKILL.md"]),
                 ]),
@@ -1237,22 +1037,22 @@ fn fails_instead_of_falling_back_to_the_root_index_when_a_scoped_path_has_no_ind
 
 #[test]
 fn fails_when_the_scoped_index_exists_but_lists_no_skills() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/s/alpha/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::json(200, &json!({"skills": []})))
-        } else if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/s/alpha/.well-known/agent-skills/index.json",
+            Route::Resp(Resp::json(200, json!({"skills": []}))),
+        ),
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[
+                legacy_index(&[
                     ("alpha", "Alpha skill.", vec!["SKILL.md"]),
                     ("beta", "Beta skill.", vec!["SKILL.md"]),
                 ]),
-            ))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+    ]);
     let err = PROVIDER
         .fetch_all_skills(&format!("{}/s/alpha", server.base), &Default::default())
         .unwrap_err();
@@ -1262,30 +1062,32 @@ fn fails_when_the_scoped_index_exists_but_lists_no_skills() {
 
 #[test]
 fn uses_the_scoped_index_without_consulting_the_root_index_when_the_scope_resolves() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/s/alpha/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/s/alpha/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[("alpha", "Alpha skill.", vec!["SKILL.md"])]),
-            ))
-        } else if p == "/s/alpha/.well-known/agent-skills/alpha/SKILL.md" {
+                legacy_index(&[("alpha", "Alpha skill.", vec!["SKILL.md"])]),
+            )),
+        ),
+        (
+            "/s/alpha/.well-known/agent-skills/alpha/SKILL.md",
             Route::Resp(Resp::text(
                 200,
                 "---\nname: alpha\ndescription: Alpha skill.\n---\n# Alpha",
-            ))
-        } else if p == "/.well-known/agent-skills/index.json" {
+            )),
+        ),
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &legacy_index(&[
+                legacy_index(&[
                     ("alpha", "Alpha skill.", vec!["SKILL.md"]),
                     ("beta", "Beta skill.", vec!["SKILL.md"]),
                 ]),
-            ))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+    ]);
     let skills = PROVIDER
         .fetch_all_skills(&format!("{}/s/alpha", server.base), &Default::default())
         .unwrap();
@@ -1295,7 +1097,7 @@ fn uses_the_scoped_index_without_consulting_the_root_index_when_the_scope_resolv
 
 #[test]
 fn returns_no_skills_for_a_scoped_path_when_the_host_has_no_index_at_all() {
-    let server = Server::start(|_| not_found());
+    let server = Server::start_routed(|_| not_found());
     let skills = PROVIDER
         .fetch_all_skills(&format!("{}/s/alpha", server.base), &Default::default())
         .unwrap();
@@ -1304,31 +1106,31 @@ fn returns_no_skills_for_a_scoped_path_when_the_host_has_no_index_at_all() {
 
 #[test]
 fn fetch_index_returns_empty_when_no_index_is_served() {
-    let server = Server::start(|_| not_found());
+    let server = Server::start_routed(|_| not_found());
     let entries = PROVIDER.fetch_index(&server.base).unwrap();
     assert!(entries.is_empty());
 }
 
 #[test]
 fn supports_v0_2_0_skill_md_entries_with_relative_url_resolution_and_digest_checks() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &json!({"$schema": SCHEMA_V2, "skills": [{
+                json!({"$schema": SCHEMA_V2, "skills": [{
                     "name": "code-review", "type": "skill-md", "description": "Review code.",
                     "url": "code-review/SKILL.md", "digest": CODE_REVIEW_DIGEST,
                 }]}),
-            ))
-        } else if p == "/.well-known/agent-skills/code-review/SKILL.md" {
+            )),
+        ),
+        (
+            "/.well-known/agent-skills/code-review/SKILL.md",
             Route::Resp(
                 Resp::text(200, INDEXED_SKILL_MD).with_header("content-type", "text/markdown"),
-            )
-        } else {
-            not_found()
-        }
-    });
+            ),
+        ),
+    ]);
     let entries = PROVIDER.fetch_index(&server.base).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "code-review");
@@ -1366,22 +1168,22 @@ fn supports_v0_2_0_skill_md_entries_with_relative_url_resolution_and_digest_chec
 
 #[test]
 fn rejects_v0_2_0_skill_md_entries_with_digest_mismatches() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &json!({"$schema": SCHEMA_V2, "skills": [{
+                json!({"$schema": SCHEMA_V2, "skills": [{
                     "name": "code-review", "type": "skill-md", "description": "Review code.",
                     "url": "/skills/code-review/SKILL.md", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
                 }]}),
-            ))
-        } else if p == "/skills/code-review/SKILL.md" {
-            Route::Resp(Resp::text(200, INDEXED_SKILL_MD))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        (
+            "/skills/code-review/SKILL.md",
+            Route::Resp(Resp::text(200, INDEXED_SKILL_MD)),
+        ),
+    ]);
     let err = PROVIDER
         .fetch_all_skills(&server.base, &Default::default())
         .unwrap_err();
@@ -1403,16 +1205,16 @@ fn reads_a_larger_index_when_maxindexbytes_option_raises_the_limit() {
     let _lock = lock_env();
     let _env = EnvGuard::set(&[]);
     let body = oversized_index_body();
-    let server = Server::start(move |req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::new(200, body.clone().into_bytes()))
-        } else if p == "/skills/code-review/SKILL.md" {
-            Route::Resp(Resp::text(200, INDEXED_SKILL_MD))
-        } else {
-            not_found()
-        }
-    });
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
+            Route::Resp(Resp::new(200, body.clone().into_bytes())),
+        ),
+        (
+            "/skills/code-review/SKILL.md",
+            Route::Resp(Resp::text(200, INDEXED_SKILL_MD)),
+        ),
+    ]);
     let opts = skills::sources::wellknown::FetchAllSkillsOptions {
         include_internal: false,
         max_index_bytes: Some(2 * 1024 * 1024),
@@ -1433,16 +1235,16 @@ fn reads_a_larger_index_when_cli_runtime_limit_is_raised_via_setwellknownmaxinde
         2 * 1024 * 1024
     );
     let body = oversized_index_body();
-    let server = Server::start(move |req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::new(200, body.clone().into_bytes()))
-        } else if p == "/skills/code-review/SKILL.md" {
-            Route::Resp(Resp::text(200, INDEXED_SKILL_MD))
-        } else {
-            not_found()
-        }
-    });
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
+            Route::Resp(Resp::new(200, body.clone().into_bytes())),
+        ),
+        (
+            "/skills/code-review/SKILL.md",
+            Route::Resp(Resp::text(200, INDEXED_SKILL_MD)),
+        ),
+    ]);
     let skills = PROVIDER
         .fetch_all_skills(&server.base, &Default::default())
         .unwrap();
@@ -1461,7 +1263,7 @@ fn ignores_the_removed_skills_max_index_size_environment_variable() {
     let _env = EnvGuard::set(&[("SKILLS_MAX_INDEX_SIZE", "8MiB")]);
     set_well_known_max_index_bytes(None);
     let body = oversized_index_body();
-    let server = Server::start(move |req| {
+    let server = Server::start_routed(move |req| {
         if req.path == "/.well-known/agent-skills/index.json" {
             Route::Resp(Resp::new(200, body.clone().into_bytes()))
         } else {
@@ -1554,16 +1356,16 @@ fn preserves_skills_wellknown_index_too_large_for_a_scoped_index_when_a_root_ind
         "name": "root-skill", "type": "skill-md", "description": "Root skill.",
         "url": "/skills/root-skill/SKILL.md", "digest": CODE_REVIEW_DIGEST,
     }]});
-    let server = Server::start(move |req| {
-        let p = req.path.as_str();
-        if p == "/team/a/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::new(200, body.clone().into_bytes()))
-        } else if p == "/.well-known/agent-skills/index.json" {
-            Route::Resp(Resp::json(200, &root))
-        } else {
-            not_found()
-        }
-    });
+    let server = route_server(vec![
+        (
+            "/team/a/.well-known/agent-skills/index.json",
+            Route::Resp(Resp::new(200, body.clone().into_bytes())),
+        ),
+        (
+            "/.well-known/agent-skills/index.json",
+            Route::Resp(Resp::json(200, root.clone())),
+        ),
+    ]);
     let err = PROVIDER
         .fetch_all_skills(&format!("{}/team/a", server.base), &Default::default())
         .unwrap_err();
@@ -1580,7 +1382,7 @@ fn rejects_oversized_index_responses_with_a_specific_diagnostic() {
     let _lock = lock_env();
     let _env = EnvGuard::set(&[]);
     let big = "x".repeat(2 * 1024 * 1024);
-    let server = Server::start(move |req| {
+    let server = Server::start_routed(move |req| {
         if req.path.ends_with("/index.json") {
             Route::Resp(Resp::new(200, big.clone().into_bytes()))
         } else {
@@ -1606,7 +1408,7 @@ fn rejects_oversized_index_responses_with_a_specific_diagnostic() {
 fn rejects_an_index_whose_declared_content_length_exceeds_the_limit() {
     let _lock = lock_env();
     let _env = EnvGuard::set(&[]);
-    let server = Server::start(|req| {
+    let server = Server::start_routed(|req| {
         if req.path.ends_with("/index.json") {
             Route::Resp(
                 Resp::text(200, "{}").with_header("content-length", &(2 * 1024 * 1024).to_string()),
@@ -1625,26 +1427,25 @@ fn rejects_an_index_whose_declared_content_length_exceeds_the_limit() {
 
 #[test]
 fn supports_v0_2_0_archive_entries_after_digest_verification() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &json!({"$schema": SCHEMA_V2, "skills": [{
+                json!({"$schema": SCHEMA_V2, "skills": [{
                     "name": "archive-skill", "type": "archive", "description": "Archive skill.",
                     "url": "/downloads/archive-skill.tar.gz", "digest": ARCHIVE_TAR_GZ_DIGEST,
                 }]}),
-            ))
-        } else if p == "/downloads/archive-skill.tar.gz" {
-            Route::Resp(Resp::bytes(
-                200,
-                ARCHIVE_TAR_GZ.to_vec(),
-                "application/gzip",
-            ))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        (
+            "/downloads/archive-skill.tar.gz",
+            Route::Resp(
+                Resp::bytes(200, ARCHIVE_TAR_GZ.to_vec())
+                    .with_header("content-type", "application/gzip"),
+            ),
+        ),
+    ]);
     let skills = PROVIDER
         .fetch_all_skills(&server.base, &Default::default())
         .unwrap();
@@ -1712,9 +1513,9 @@ fn ignores_v020_entries_with_unsafe_artifact_urls() {
             "name": "bad-skill", "type": "skill-md", "description": "Bad skill.",
             "url": url, "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
         }]});
-        let server = Server::start(move |req| {
+        let server = Server::start_routed(move |req| {
             if req.path == "/.well-known/agent-skills/index.json" {
-                Route::Resp(Resp::json(200, &index))
+                Route::Resp(Resp::json(200, index.clone()))
             } else {
                 not_found()
             }
@@ -1734,22 +1535,24 @@ fn ignores_v020_entries_with_unsafe_artifact_urls() {
 
 #[test]
 fn supports_v0_2_0_zip_archive_entries_through_the_shared_archive_reader() {
-    let server = Server::start(|req| {
-        let p = req.path.as_str();
-        if p == "/.well-known/agent-skills/index.json" {
+    let server = route_server(vec![
+        (
+            "/.well-known/agent-skills/index.json",
             Route::Resp(Resp::json(
                 200,
-                &json!({"$schema": SCHEMA_V2, "skills": [{
+                json!({"$schema": SCHEMA_V2, "skills": [{
                     "name": "zip-skill", "type": "archive", "description": "Zip skill.",
                     "url": "/downloads/zip-skill.zip", "digest": ZIP_SKILL_DIGEST,
                 }]}),
-            ))
-        } else if p == "/downloads/zip-skill.zip" {
-            Route::Resp(Resp::bytes(200, ZIP_SKILL.to_vec(), "application/zip"))
-        } else {
-            not_found()
-        }
-    });
+            )),
+        ),
+        (
+            "/downloads/zip-skill.zip",
+            Route::Resp(
+                Resp::bytes(200, ZIP_SKILL.to_vec()).with_header("content-type", "application/zip"),
+            ),
+        ),
+    ]);
     let skills = PROVIDER
         .fetch_all_skills(&server.base, &Default::default())
         .unwrap();
@@ -1789,10 +1592,10 @@ fn preserves_executable_bit_for_tar_and_zip_entries_on_install() {
         let artifact_path = format!("/downloads/exec-skill.{format}");
         let bytes_vec = bytes.to_vec();
         let artifact_path2 = artifact_path.clone();
-        let server = Server::start(move |req| {
+        let server = Server::start_routed(move |req| {
             let p = req.path.as_str();
             if p == artifact_path2 {
-                Route::Resp(Resp::bytes(200, bytes_vec.clone(), ctype))
+                Route::Resp(Resp::bytes(200, bytes_vec.clone()).with_header("content-type", ctype))
             } else {
                 not_found()
             }
@@ -1844,11 +1647,11 @@ fn preserves_executable_bit_for_tar_and_zip_entries_on_install() {
 
 #[test]
 fn does_not_process_unknown_schemas() {
-    let server = Server::start(|req| {
+    let server = Server::start_routed(|req| {
         if req.path == "/.well-known/agent-skills/index.json" {
             Route::Resp(Resp::json(
                 200,
-                &json!({
+                json!({
                     "$schema": "https://schemas.agentskills.io/discovery/9.9.9/schema.json",
                     "skills": [{
                         "name": "code-review", "type": "skill-md", "description": "Review code.",

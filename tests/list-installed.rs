@@ -1,47 +1,16 @@
 mod common;
-use common::create_test_home_environment;
+use common::{create_test_home_environment, EnvGuard};
 use skills::agents::installer::{list_installed_skills, InstalledSkill, ListInstalledOptions};
 use skills::types::AgentType;
-use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::{Mutex, MutexGuard};
 
-/// upstream stubs the test-home environment for the whole suite and mocks
-/// `detectInstalledAgents` per test. The Rust `ListInstalledOptions` has no
-/// detection injection, so tests stub HOME in-process (serialised) and, where
-/// upstream mocked a detection result, create the agent's real marker directory.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<String>)>,
-}
-
-impl EnvGuard {
-    fn set(vars: &HashMap<String, String>) -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let mut saved = Vec::new();
-        for (key, value) in vars {
-            saved.push((key.clone(), std::env::var(key).ok()));
-            std::env::set_var(key, value);
-        }
-        Self { _lock: lock, saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in &self.saved {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+// upstream stubs the test-home environment for the whole suite and mocks
+// `detectInstalledAgents` per test. The Rust `ListInstalledOptions` has no
+// detection injection, so tests stub HOME in-process (serialised) and, where
+// upstream mocked a detection result, create the agent's real marker directory.
 
 struct Fixture {
     _env: EnvGuard,
@@ -53,7 +22,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let home = tempfile::tempdir().expect("temp home");
-    let env = EnvGuard::set(&create_test_home_environment(home.path()));
+    let env = EnvGuard::set_map(&create_test_home_environment(home.path()));
     let project = tempfile::tempdir().expect("temp project");
     Fixture {
         home: home.path().to_path_buf(),
@@ -252,6 +221,18 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
         )),
         "augment-filter-test",
     );
+    // codex is universal: .agents/skills in both scopes.
+    let codex_base = if global {
+        fx.home.clone()
+    } else {
+        fx.project.clone()
+    };
+    write_named_skill(
+        &codex_base.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}codex-filter-test"
+        )),
+        "codex-filter-test",
+    );
 
     let filtered = list(&fx, global, vec![AgentType::ClaudeCode]);
     assert_eq!(
@@ -260,10 +241,25 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
     );
     assert_eq!(filtered[0].agents, vec![AgentType::ClaudeCode]);
 
+    // Antigravity reads .agents/skills in projects but uses its own directory globally.
+    let shared = list(&fx, global, vec![AgentType::Antigravity]);
+    assert_eq!(
+        shared.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        if global {
+            Vec::<&str>::new()
+        } else {
+            vec!["codex-filter-test"]
+        }
+    );
+
     let all = list(&fx, global, vec![]);
     assert_eq!(
         sorted_names(&all),
-        vec!["augment-filter-test", "claude-code-filter-test"]
+        vec![
+            "augment-filter-test",
+            "claude-code-filter-test",
+            "codex-filter-test"
+        ]
     );
 }
 

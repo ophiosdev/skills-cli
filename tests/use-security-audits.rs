@@ -9,11 +9,8 @@ use skills::security::audit::{
 };
 use skills::types::Skill;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 // upstream mocks cloneRepo/findFlaggedAudits/@clack confirm/child_process spawn.
 // Rust seams used here: direct stub calls on literal FlaggedSkillAudit
@@ -82,44 +79,7 @@ fn make_repo() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn spawn_capture_server() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request.clone());
-                    let body = "{}";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
-}
-
-fn snapshot(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    capture_server(|_req| Resp::json(200, serde_json::json!({})))
 }
 
 fn audit_env(base: &str, extra: &[(&str, &str)]) -> HashMap<String, String> {
@@ -234,11 +194,7 @@ fn checks_the_selected_skill_against_the_audits_before_printing_its_prompt() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("beta body"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "beta body");
 }
 
 #[test]
@@ -300,6 +256,7 @@ fn launches_agent_when_the_user_approves_the_flagged_prompt() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn warns_without_prompting_on_agent_when_stdin_is_not_a_tty() {
     let entry = flagged_entry();
@@ -354,6 +311,7 @@ fn warns_without_prompting_on_agent_when_stdin_is_not_a_tty() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn skips_security_audit_checks_under_bypass_audit() {
     let parsed = parse_use_options(&[
@@ -454,26 +412,10 @@ fn rejects_a_root_skill_md_symlink_outside_the_clone_before_reading_or_auditing_
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        !result.stdout.contains("secret-local-skill"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stderr.contains("secret-local-skill"),
-        "stderr={}",
-        result.stderr
-    );
-    assert!(
-        !result.stdout.contains("secret body"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stderr.contains("secret body"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stdout_not_contains(&result, "secret-local-skill");
+    assert_stderr_not_contains(&result, "secret-local-skill");
+    assert_stdout_not_contains(&result, "secret body");
+    assert_stderr_not_contains(&result, "secret body");
     assert!(
         !result
             .stdout
@@ -527,23 +469,11 @@ fn rejects_a_nested_skill_md_symlink_outside_the_clone_before_reading_or_auditin
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        !result.stdout.contains("secret-nested-skill"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "secret-nested-skill");
     // stderr may echo the user-supplied selector (upstream diagnostic template);
     // the secret skill *body* must never appear (asserted below).
-    assert!(
-        !result.stdout.contains("secret body"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stderr.contains("secret body"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stdout_not_contains(&result, "secret body");
+    assert_stderr_not_contains(&result, "secret body");
     assert!(
         !result
             .stdout
@@ -618,16 +548,8 @@ fn ignores_a_source_skills_lock_json_symlink_outside_the_clone_so_private_lock_k
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        !result.stdout.contains("victim/private"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stderr.contains("victim/private"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stdout_not_contains(&result, "victim/private");
+    assert_stderr_not_contains(&result, "victim/private");
     assert!(
         !result
             .stdout

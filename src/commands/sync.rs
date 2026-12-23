@@ -457,8 +457,81 @@ type PackageJson = HashMap<String, Value>;
 
 fn read_package_json(dir: &Path) -> Option<PackageJson> {
     let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    value.as_object().map(|m| m.clone().into_iter().collect())
+    parse_package_json(&text).ok()
+}
+
+fn parse_package_json(raw: &str) -> std::result::Result<PackageJson, &'static str> {
+    let value: Value = serde_json::from_str(raw).map_err(|_| "invalid JSON")?;
+    value
+        .as_object()
+        .map(|m| m.clone().into_iter().collect())
+        .ok_or("expected a JSON object")
+}
+
+/// Node-style errno code for safe error reasons (#3041: never leak file contents).
+fn io_error_reason(error: &std::io::Error) -> String {
+    let code = match error.raw_os_error() {
+        Some(2) => Some("ENOENT"),
+        Some(13) => Some("EACCES"),
+        Some(20) => Some("ENOTDIR"),
+        Some(21) => Some("EISDIR"),
+        Some(36) => Some("ENAMETOOLONG"),
+        Some(40) => Some("ELOOP"),
+        _ => match error.kind() {
+            std::io::ErrorKind::NotFound => Some("ENOENT"),
+            std::io::ErrorKind::PermissionDenied => Some("EACCES"),
+            std::io::ErrorKind::IsADirectory => Some("EISDIR"),
+            std::io::ErrorKind::NotADirectory => Some("ENOTDIR"),
+            _ => None,
+        },
+    };
+    match code {
+        Some(code) => format!("could not read file ({code})"),
+        None => "could not read file".to_string(),
+    }
+}
+
+/// Read the root manifest contained in `cwd` (#3041): a missing manifest is
+/// not an error, but an unreadable/invalid one stops reconciliation.
+fn read_root_package_json(cwd: &Path) -> (Option<PackageJson>, Option<Diagnostic>) {
+    let manifest_path = cwd.join("package.json");
+    let invalid = |reason: String| {
+        (
+            None,
+            Some(diag(
+                "SKILLS_INVALID_ROOT_PACKAGE_JSON",
+                format!(
+                    "Cannot load {}: {}",
+                    crate::skills::sanitize::sanitize_metadata(&manifest_path.to_string_lossy()),
+                    crate::skills::sanitize::sanitize_metadata(&reason)
+                ),
+            )),
+        )
+    };
+    match std::fs::symlink_metadata(&manifest_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(error) => invalid(io_error_reason(&error)),
+        Ok(_) => {
+            let real_base = match std::fs::canonicalize(cwd) {
+                Ok(path) => path,
+                Err(error) => return invalid(io_error_reason(&error)),
+            };
+            let real_manifest = match std::fs::canonicalize(&manifest_path) {
+                Ok(path) => path,
+                Err(error) => return invalid(io_error_reason(&error)),
+            };
+            if !real_manifest.starts_with(&real_base) {
+                return invalid("symlink target is outside the project directory".to_string());
+            }
+            match std::fs::read_to_string(&real_manifest) {
+                Err(error) => invalid(io_error_reason(&error)),
+                Ok(raw) => match parse_package_json(&raw) {
+                    Ok(pkg) => (Some(pkg), None),
+                    Err(reason) => invalid(reason.to_string()),
+                },
+            }
+        }
+    }
 }
 
 fn pkg_string(pkg: &PackageJson, key: &str) -> Option<String> {
@@ -644,7 +717,17 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
     let mut remote_by_key: HashMap<String, FieldReq> = HashMap::new();
     let mut remote_order: Vec<String> = Vec::new();
 
-    let Some(root_pkg) = read_package_json(cwd) else {
+    let (root_pkg_opt, root_error) = read_root_package_json(cwd);
+    if let Some(error) = root_error {
+        errors.push(error);
+        return Discovery {
+            skills: Vec::new(),
+            remote: Vec::new(),
+            warnings,
+            errors,
+        };
+    }
+    let Some(root_pkg) = root_pkg_opt else {
         return Discovery {
             skills: Vec::new(),
             remote: Vec::new(),
@@ -746,8 +829,13 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
             continue;
         }
         let is_root = declarer_name == ".";
-        let Some(pkg) = read_package_json(&real_dir) else {
-            continue;
+        let pkg = if is_root {
+            root_pkg.clone()
+        } else {
+            let Some(pkg) = read_package_json(&real_dir) else {
+                continue;
+            };
+            pkg
         };
         let Some(field) = pkg.get("skills") else {
             continue;
@@ -1483,11 +1571,11 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
     spinner.start_with("Scanning node_modules for skills…");
     let discovery = discover_node_modules_skills(&cwd, opts.recursive);
     if !discovery.errors.is_empty() {
-        spinner.stop(&PC.red("Invalid skills field"));
+        spinner.stop(&PC.red("Could not discover skills from package.json"));
         for error in &discovery.errors {
             clack_log_error(&format_error(error));
         }
-        clack_outro(&PC.red("Fix the \"skills\" field in package.json and run sync again."));
+        clack_outro(&PC.red("Fix the package.json error and run sync again."));
         return Ok(1);
     }
 

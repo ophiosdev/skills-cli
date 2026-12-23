@@ -54,11 +54,7 @@ fn warns_before_global_reinstall_for_universal_agent() {
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo{MAIN_SEPARATOR}SKILL.md"
         ))
         .exists());
-    assert!(
-        !first.stdout.contains("overwrites:"),
-        "stdout={}",
-        first.stdout
-    );
+    assert_stdout_not_contains(&first, "overwrites:");
 
     let second = add(&source, &project, &home, &["-g", "--agent", "cursor"]);
     assert_eq!(

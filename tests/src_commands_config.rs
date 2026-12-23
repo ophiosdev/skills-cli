@@ -43,7 +43,7 @@ fn config_init_set_get_list_unset_path_and_validate() {
     let env = env_for(&f.home);
     let run = |args: &[&str]| run_cli(args, Some(&f.project), Some(&env), None, None);
     let init = run(&["config", "init"]);
-    assert_eq!(init.exit_code, 0);
+    assert_ok(&init);
     assert!(f.project.join("skills.config.yaml").exists());
     assert_eq!(run(&["config", "set", "mode", "copy"]).exit_code, 0);
     let scope_local = run(&["config", "set", "scope", "global"]);
@@ -81,6 +81,15 @@ fn config_init_set_get_list_unset_path_and_validate() {
         .exit_code,
         0
     );
+    let local_submodules = run(&["config", "set", "git.submodules", "all"]);
+    assert_eq!(local_submodules.exit_code, 1);
+    assert!(local_submodules
+        .stderr
+        .contains("SKILLS_CONFIG_KEY_GLOBAL_ONLY"));
+    assert_eq!(
+        run(&["config", "set", "-g", "git.submodules", "all"]).exit_code,
+        0
+    );
     assert_eq!(
         run(&["config", "set", "-g", "exclude", "global-skip"]).exit_code,
         0
@@ -90,16 +99,16 @@ fn config_init_set_get_list_unset_path_and_validate() {
         0
     );
     let get_exclude = run(&["config", "get", "exclude"]);
-    assert_eq!(get_exclude.exit_code, 0);
+    assert_ok(&get_exclude);
     assert_eq!(
         get_exclude.stdout.trim().lines().collect::<Vec<_>>(),
         ["legacy-*", "draft-skill"]
     );
     let get_mode = run(&["config", "get", "mode"]);
-    assert_eq!(get_mode.exit_code, 0);
+    assert_ok(&get_mode);
     assert_eq!(get_mode.stdout.trim(), "copy");
     let list_json = run(&["config", "list", "--json"]);
-    assert_eq!(list_json.exit_code, 0);
+    assert_ok(&list_json);
     let parsed: serde_json::Value = serde_json::from_str(&list_json.stdout).unwrap();
     assert_eq!(
         parsed["effective"]["mode"],
@@ -117,8 +126,12 @@ fn config_init_set_get_list_unset_path_and_validate() {
         parsed["effective"]["audit.exclude"],
         serde_json::json!({"value": ["acme-org/internal-skills"], "source": "global"})
     );
+    assert_eq!(
+        parsed["effective"]["git.submodules"],
+        serde_json::json!({"value": "all", "source": "global"})
+    );
     let validate = run(&["config", "validate"]);
-    assert_eq!(validate.exit_code, 0);
+    assert_ok(&validate);
     assert!(validate.stdout.contains("Valid"), "{}", validate.stdout);
     assert_eq!(run(&["config", "unset", "exclude"]).exit_code, 0);
     assert_eq!(

@@ -37,42 +37,8 @@ use skills::sources::search::{
 };
 use skills::types::SourceKind;
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-struct EnvOverride {
-    _guard: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<OsString>)>,
-}
-impl EnvOverride {
-    fn new(pairs: &[(&str, String)]) -> Self {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = Vec::new();
-        for (k, v) in pairs {
-            saved.push(((*k).to_string(), std::env::var_os(k)));
-            std::env::set_var(k, v);
-        }
-        Self {
-            _guard: guard,
-            saved,
-        }
-    }
-}
-impl Drop for EnvOverride {
-    fn drop(&mut self) {
-        for (k, v) in self.saved.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(&k, v),
-                None => std::env::remove_var(&k),
-            }
-        }
-    }
-}
+use std::sync::{Arc, Mutex};
 
 fn hit(name: &str, installs: u64) -> Value {
     json!({
@@ -82,9 +48,6 @@ fn hit(name: &str, installs: u64) -> Value {
         "installs": installs,
     })
 }
-fn skills_body(skills: &[Value]) -> String {
-    json!({"skills": skills}).to_string()
-}
 
 /// Recording /api/search server. `routes` maps decoded `q` -> (status,
 /// body); while `fail` is set every request is a 503.
@@ -92,102 +55,23 @@ fn spawn_search_server(
     routes: HashMap<String, (u16, String)>,
     fail: Arc<AtomicBool>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    stream
-                        .set_read_timeout(Some(Duration::from_millis(500)))
-                        .ok();
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let target = request.split_whitespace().nth(1).unwrap_or("").to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(target.clone());
-                    let q = query_params(&target).get("q").cloned().unwrap_or_default();
-                    let (status, body) = if fail.load(Ordering::Relaxed) {
-                        (503, String::new())
-                    } else {
-                        routes
-                            .get(&q)
-                            .cloned()
-                            .unwrap_or_else(|| (200, skills_body(&[])))
-                    };
-                    let reason = if status == 200 { "OK" } else { "Error" };
-                    let resp = format!(
-                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    stream.write_all(resp.as_bytes()).ok();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
+    capture_server_paths(move |req| {
+        let q = query_params(&req.path)
+            .get("q")
+            .cloned()
+            .unwrap_or_default();
+        let (status, body) = if fail.load(Ordering::Relaxed) {
+            (503, String::new())
+        } else {
+            routes
+                .get(&q)
+                .cloned()
+                .unwrap_or_else(|| (200, skills_body(&[])))
+        };
+        Resp::text(status, &body).with_header("content-type", "application/json")
+    })
 }
 
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(b) => {
-                    out.push(b);
-                    i += 3;
-                }
-                Err(_) => {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            },
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-fn query_params(target: &str) -> HashMap<String, String> {
-    let query = target.split('?').nth(1).unwrap_or("");
-    let mut map = HashMap::new();
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let mut it = pair.splitn(2, '=');
-        let k = percent_decode(it.next().unwrap_or(""));
-        let v = percent_decode(it.next().unwrap_or(""));
-        map.insert(k, v);
-    }
-    map
-}
-fn recorded_targets(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-fn recorded_qs(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    recorded_targets(requests)
-        .iter()
-        .map(|t| query_params(t).get("q").cloned().unwrap_or_default())
-        .collect()
-}
 fn recorded_owners(requests: &Arc<Mutex<Vec<String>>>) -> Vec<Option<String>> {
     recorded_targets(requests)
         .iter()

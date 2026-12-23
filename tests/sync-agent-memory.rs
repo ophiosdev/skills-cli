@@ -17,8 +17,8 @@
 //! - A real submit also saves the locked universal agents, which the upstream
 //!   mock bypassed, so the saved list is asserted with `contains` /
 //!   `not-contains` instead of exact equality with `['windsurf']`.
-
 mod common;
+
 use common::*;
 use std::fs;
 use std::path::MAIN_SEPARATOR;
@@ -61,11 +61,7 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
     let env = env_of(&[("XDG_STATE_HOME", state.to_str().unwrap())]);
     let result = run_cli_with_input(&["sync"], &input, Some(&project), Some(&env));
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     // The preselected history is rendered in the prompt's selected summary.
     assert!(
         result.stdout.contains("Claude Code"),

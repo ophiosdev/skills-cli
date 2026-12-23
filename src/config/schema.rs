@@ -2,7 +2,7 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::types::SkillsConfig;
 use serde_json::{Map, Value};
 
-pub const GLOBAL_ONLY_KEYS: &[&str] = &["scope", "audit"];
+pub const GLOBAL_ONLY_KEYS: &[&str] = &["scope", "audit", "git"];
 pub const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "scope",
     "mode",
@@ -16,10 +16,12 @@ pub const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "symlinks",
     "agents",
     "wellKnown",
+    "git",
 ];
 pub const AUDIT_SUBKEYS: &[&str] = &["enabled", "exclude"];
 pub const AGENTS_SUBKEYS: &[&str] = &["include", "exclude", "default"];
 pub const WELL_KNOWN_SUBKEYS: &[&str] = &["maxIndexSize"];
+pub const GIT_SUBKEYS: &[&str] = &["submodules"];
 pub const CONFIG_KEY_PATHS: &[&str] = &[
     "scope",
     "mode",
@@ -37,6 +39,7 @@ pub const CONFIG_KEY_PATHS: &[&str] = &[
     "agents.exclude",
     "agents.default",
     "wellKnown.maxIndexSize",
+    "git.submodules",
 ];
 
 pub type ConfigKeyPath = String;
@@ -493,6 +496,40 @@ pub fn validate_raw_config(
                     ));
                 }
             }
+            "git" => {
+                if let Some(git_obj) = value.as_object() {
+                    let valid_git: Vec<String> =
+                        GIT_SUBKEYS.iter().map(|k| format!("git.{}", k)).collect();
+                    let mut out = Map::new();
+                    for (sub_key, sub_value) in git_obj {
+                        if !GIT_SUBKEYS.contains(&sub_key.as_str()) {
+                            warnings.push(unknown_key(
+                                path,
+                                &format!(
+                                    "git.{}",
+                                    crate::skills::sanitize::sanitize_metadata(sub_key)
+                                ),
+                                &valid_git,
+                            ));
+                            continue;
+                        }
+                        if matches!(sub_value.as_str(), Some("same-host") | Some("all")) {
+                            out.insert(sub_key.clone(), sub_value.clone());
+                        } else {
+                            warnings.push(invalid_value(
+                                path,
+                                "git.submodules",
+                                "'same-host' or 'all'",
+                            ));
+                        }
+                    }
+                    if !out.is_empty() {
+                        config.extra.insert(key.clone(), Value::Object(out));
+                    }
+                } else {
+                    warnings.push(invalid_value(path, key, "a mapping with git settings"));
+                }
+            }
             _ => {}
         }
     }
@@ -578,5 +615,6 @@ pub fn default_config_values() -> Vec<(&'static str, Value)> {
         ("symlinks", Value::String("follow".to_string())),
         ("agents", Value::Object(Map::new())),
         ("wellKnown", serde_json::json!({"maxIndexSize": "1MiB"})),
+        ("git", serde_json::json!({"submodules": "same-host"})),
     ]
 }

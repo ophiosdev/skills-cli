@@ -1,11 +1,9 @@
 use skills::sources::blob::{reset_repo_tree_auth_state, GitHubRepoInfo};
 use skills::sources::parser::{fetch_github_repo_info, is_repo_private};
 use std::collections::VecDeque;
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -78,45 +76,29 @@ fn not_found() -> (String, String, String) {
     )
 }
 
+mod common;
+use common::{capture_server, Resp};
+
 fn spawn_scripted(responses: Vec<(String, String, String)>) -> ScriptedServer {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind scripted server");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
     let queue: Arc<Mutex<VecDeque<(String, String, String)>>> =
         Arc::new(Mutex::new(responses.into_iter().collect()));
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request);
-                    let (status, extra, body) = queue
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .pop_front()
-                        .unwrap_or_else(not_found);
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\n{extra}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
+    let (base, requests) = capture_server(move |_req| {
+        let (status, extra, body) = queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+            .unwrap_or_else(not_found);
+        let code: u16 = status
+            .split_whitespace()
+            .next()
+            .unwrap_or("200")
+            .parse()
+            .unwrap_or(200);
+        let mut resp = Resp::text(code, &body);
+        if let Some((name, value)) = extra.split_once(':') {
+            resp = resp.with_header(name.trim(), value.trim());
         }
+        resp
     });
     ScriptedServer { base, requests }
 }

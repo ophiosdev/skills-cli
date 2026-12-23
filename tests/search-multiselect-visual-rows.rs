@@ -9,7 +9,6 @@
 //! `toggle_all_items` over the group's member subset - the same
 //! all-or-clear semantics `toggleSearchEntry` applies to a heading.
 //! `build_search_entries` sets `left == label`, `right == detail`.
-mod common;
 use skills::ui::search_multiselect::{
     approx_string_width, build_search_entries, count_visual_rows_for_lines, format_detail_lines,
     get_select_all_state, toggle_all_items, SearchItem,

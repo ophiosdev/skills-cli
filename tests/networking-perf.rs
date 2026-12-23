@@ -21,199 +21,19 @@
 //!   `GITHUB_TOKEN` env var (repo-wide convention, see
 //!   tests/blob-fetch-tree-auth.rs). upstream `null` maps to `Ok(None)` here.
 //!   Env mutation is serialised on `ENV_LOCK` and restored on drop.
+mod common;
 use skills::commands::add::pipeline::{fetch_sources, release_source, SourceRequest};
 use skills::sources::blob::{reset_repo_tree_auth_state, try_blob_install, TryBlobInstallOptions};
 use skills::sources::git::get_remote_head_commit;
 use skills::sources::wellknown::WELL_KNOWN_PROVIDER;
 use skills::types::{ParsedSource, SourceKind};
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 // --- env guard (in-process seams) --------------------------------------------
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<std::ffi::OsString>)>,
-}
-
-fn env_guard(pairs: &[(&str, Option<&str>)]) -> EnvGuard {
-    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved: Vec<(String, Option<std::ffi::OsString>)> = Vec::new();
-    for (key, value) in pairs {
-        if !saved.iter().any(|(k, _)| k == key) {
-            saved.push((key.to_string(), std::env::var_os(key)));
-        }
-        match value {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
-    }
-    EnvGuard { _lock: lock, saved }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in self.saved.drain(..) {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
-
-// --- scripted delay server ----------------------------------------------------
-
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-    authorization: Option<String>,
-}
-
-type Handler = Arc<dyn Fn(&Recorded) -> (u16, Vec<u8>) + Send + Sync>;
-
-struct Server {
-    base: String,
-    recorded: Arc<Mutex<Vec<Recorded>>>,
-    peak: Arc<AtomicUsize>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Server {
-    fn start<F>(delay: Duration, handler: F) -> Self
-    where
-        F: Fn(&Recorded) -> (u16, Vec<u8>) + Send + Sync + 'static,
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let handler: Handler = Arc::new(handler);
-        let recorded: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_recorded = recorded.clone();
-        let thread_in_flight = in_flight.clone();
-        let thread_peak = peak.clone();
-        let thread_shutdown = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let recorded = thread_recorded.clone();
-                    let in_flight = thread_in_flight.clone();
-                    let peak = thread_peak.clone();
-                    let handler = handler.clone();
-                    std::thread::spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut buf: Vec<u8> = Vec::new();
-                        let mut chunk = [0u8; 4096];
-                        loop {
-                            match stream.read(&mut chunk) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    buf.extend_from_slice(&chunk[..n]);
-                                    if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536
-                                    {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        let raw = String::from_utf8_lossy(&buf).into_owned();
-                        let path = raw
-                            .lines()
-                            .next()
-                            .and_then(|line| line.split_whitespace().nth(1))
-                            .unwrap_or("")
-                            .to_string();
-                        let authorization = raw.lines().find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            if name.trim().eq_ignore_ascii_case("authorization") {
-                                Some(value.trim().to_string())
-                            } else {
-                                None
-                            }
-                        });
-                        let req = Recorded {
-                            path: path.clone(),
-                            authorization,
-                        };
-                        recorded
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(req.clone());
-                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                        peak.fetch_max(now, Ordering::SeqCst);
-                        if !delay.is_zero() {
-                            std::thread::sleep(delay);
-                        }
-                        let (status, body) = handler(&req);
-                        in_flight.fetch_sub(1, Ordering::SeqCst);
-                        let resp = format!(
-                            "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            status,
-                            if path.ends_with(".json") {
-                                "application/json"
-                            } else {
-                                "text/plain"
-                            },
-                            body.len()
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.write_all(&body);
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            recorded,
-            peak,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn peak(&self) -> usize {
-        self.peak.load(Ordering::SeqCst)
-    }
-
-    fn recorded(&self) -> Vec<Recorded> {
-        self.recorded
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.recorded().into_iter().map(|r| r.path).collect()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
+use common::{env_guard, file_url, DelayServer as Server, RecordedRequest as Recorded, Resp};
 
 // --- upstream: probes all well-known index candidates in parallel -------------------
 
@@ -226,7 +46,7 @@ fn probes_all_well_known_index_candidates_in_parallel_preserving_priority() {
         ("SKILLS_RAW_URL", None),
     ]);
     let server = Server::start(Duration::from_millis(25), |req: &Recorded| {
-        let json = |value: serde_json::Value| (200, value.to_string().into_bytes());
+        let json = |value: serde_json::Value| Resp::json(200, value);
         match req.path.as_str() {
             "/docs/.well-known/skills/index.json" => json(serde_json::json!({
                 "skills": [{ "name": "scoped-skill", "description": "Scoped", "files": ["SKILL.md"] }]
@@ -234,7 +54,7 @@ fn probes_all_well_known_index_candidates_in_parallel_preserving_priority() {
             "/.well-known/agent-skills/index.json" => json(serde_json::json!({
                 "skills": [{ "name": "root-skill", "description": "Root", "files": ["SKILL.md"] }]
             })),
-            _ => (404, b"Not Found".to_vec()),
+            _ => Resp::text(404, "Not Found"),
         }
     });
 
@@ -277,10 +97,6 @@ fn git_out(repo: &Path, args: &[&str]) -> String {
 
 fn git_ok(repo: &Path, args: &[&str]) {
     let _ = git_out(repo, args);
-}
-
-fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
 }
 
 // --- upstream: resolves HEAD, branches, lightweight + annotated tags ----------------
@@ -418,28 +234,28 @@ fn never_contacts_skills_sh_when_an_authenticated_tree_resolves_a_private_repo()
             .starts_with("/repos/heygen-com/secret-repo/git/trees/")
         {
             if req.authorization.is_none() {
-                return (404, b"Not Found".to_vec());
+                return Resp::text(404, "Not Found");
             }
             let body = serde_json::json!({
                 "sha": a40.clone(),
                 "tree": [{ "path": "skills/secret-skill/SKILL.md", "type": "blob", "sha": b40.clone() }],
             });
-            return (200, body.to_string().into_bytes());
+            return Resp::json(200, body);
         }
         if req.path.starts_with("/heygen-com/secret-repo/") {
             // Raw-content fetch for the authenticated tree: upstream answers 404.
-            return (404, b"Not Found".to_vec());
+            return Resp::text(404, "Not Found");
         }
-        (404, b"not found".to_vec())
+        Resp::text(404, "not found")
     });
 
     let _guard = env_guard(&[
-        ("GITHUB_TOKEN", Some("ghp_test_token")),
+        ("GITHUB_TOKEN", Some("ghp_test_token".to_string())),
         ("GH_TOKEN", None),
-        ("SKILLS_GITHUB_API_URL", Some(server.base.as_str())),
-        ("SKILLS_DOWNLOAD_URL", Some(server.base.as_str())),
-        ("SKILLS_RAW_URL", Some(server.base.as_str())),
-        ("SKILLS_GITHUB_RAW_URL", Some(server.base.as_str())),
+        ("SKILLS_GITHUB_API_URL", Some(server.base.clone())),
+        ("SKILLS_DOWNLOAD_URL", Some(server.base.clone())),
+        ("SKILLS_RAW_URL", Some(server.base.clone())),
+        ("SKILLS_GITHUB_RAW_URL", Some(server.base.clone())),
     ]);
     reset_repo_tree_auth_state();
 

@@ -4,34 +4,8 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
-
-fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
-}
-
-fn assert_match_object(actual: &serde_json::Value, expected: &serde_json::Value) {
-    match (actual, expected) {
-        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
-            for (k, ev) in e {
-                let av = a
-                    .get(k)
-                    .unwrap_or_else(|| panic!("missing key {k} in {actual}"));
-                assert_match_object(av, ev);
-            }
-        }
-        (a, e) => assert_eq!(a, e),
-    }
-}
-
-fn is_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
-}
 
 struct Fx {
     _root: tempfile::TempDir,
@@ -102,6 +76,48 @@ impl Fx {
         run_cli(args, Some(&self.project), Some(&env), None, None)
     }
 
+    fn add_alpha_ok(&self) {
+        assert_eq!(
+            self.cli(&[
+                "add",
+                &self.url,
+                "--skill",
+                "alpha",
+                "-a",
+                "claude-code",
+                "-y"
+            ])
+            .exit_code,
+            0
+        );
+    }
+
+    fn add_alpha_global_ok(&self) {
+        assert_eq!(
+            self.cli(&[
+                "add",
+                &self.url,
+                "--skill",
+                "alpha",
+                "-a",
+                "claude-code",
+                "-g",
+                "-y"
+            ])
+            .exit_code,
+            0
+        );
+    }
+
+    fn assert_project_skill_exists(&self, name: &str) {
+        assert!(self
+            .project
+            .join(format!(
+                ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}{name}{MAIN_SEPARATOR}SKILL.md"
+            ))
+            .exists());
+    }
+
     fn project_lock(&self) -> serde_json::Value {
         serde_json::from_str::<serde_json::Value>(
             &fs::read_to_string(self.project.join("skills-lock.json")).unwrap(),
@@ -122,32 +138,18 @@ impl Fx {
 #[test]
 fn installs_new_skills_only_when_discover_is_supplied_recording_source_and_ref() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     fx.skill("beta", "");
     fx.commit("beta");
     let without_discover = fx.cli(&["update", "-p", "-y"]);
-    assert_eq!(without_discover.exit_code, 0);
-    assert!(without_discover.stdout.contains("1 new skill available"));
-    assert!(without_discover.stdout.contains("beta"));
-    assert!(without_discover
-        .stdout
-        .contains("skills update -p --discover"));
+    assert_ok(&without_discover);
+    assert_stdout_contains(&without_discover, "1 new skill available");
+    assert_stdout_contains(&without_discover, "beta");
+    assert_stdout_contains(&without_discover, "skills update -p --discover");
     assert!(fx.project_lock().get("beta").is_none());
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
-    assert_eq!(result.exit_code, 0);
-    assert!(!result.stdout.contains("skills update -p --discover"));
+    assert_ok(&result);
+    assert_stdout_not_contains(&result, "skills update -p --discover");
     assert_match_object(
         &fx.project_lock()["beta"],
         &serde_json::json!({
@@ -158,12 +160,7 @@ fn installs_new_skills_only_when_discover_is_supplied_recording_source_and_ref()
     let commit = lock["beta"]["commit"].as_str().unwrap_or("");
     assert_eq!(commit.len(), 40);
     assert!(commit.chars().all(|c| c.is_ascii_hexdigit()));
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
+    fx.assert_project_skill_exists("beta");
 }
 
 #[cfg(unix)]
@@ -173,19 +170,7 @@ fn leaves_an_unwritable_lock_and_install_paths_ready_to_retry() {
         return; // upstream: it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)
     }
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     fx.skill("beta", "");
     fx.commit("beta");
     let lock_path = fx.project.join("skills-lock.json");
@@ -207,19 +192,7 @@ fn leaves_an_unwritable_lock_and_install_paths_ready_to_retry() {
 #[test]
 fn updates_a_locked_skill_below_the_discovery_depth_while_installing_a_new_skill() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     let skill_path = "docs/a/b/c/d/e/f/alpha/SKILL.md";
     fs::create_dir_all(fx.repo.join(skill_path).parent().unwrap()).unwrap();
     let _ = fs::remove_dir_all(fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha")));
@@ -275,19 +248,7 @@ fn updates_a_locked_skill_below_the_discovery_depth_while_installing_a_new_skill
 #[test]
 fn does_not_overwrite_a_pre_existing_untracked_directory() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     let existing = fx
         .project
         .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"));
@@ -305,19 +266,7 @@ fn does_not_overwrite_a_pre_existing_untracked_directory() {
 #[test]
 fn does_not_automatically_install_internal_skills() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     fx.skill("beta", "metadata:\n  internal: true\n");
     fx.commit("internal");
     let env = env_of(&[
@@ -337,19 +286,7 @@ fn does_not_automatically_install_internal_skills() {
 #[test]
 fn keeps_an_untracked_skill_in_another_agent_directory() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     let existing = fx.project.join(format!(
         ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
     ));
@@ -373,19 +310,7 @@ fn keeps_an_untracked_skill_in_another_agent_directory() {
 #[test]
 fn does_not_install_through_a_project_skills_directory_linked_outside_the_project() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     let outside = fx.root_path.join("outside");
     fs::create_dir_all(&outside).unwrap();
     fs::create_dir_all(fx.project.join(".agents")).unwrap();
@@ -411,19 +336,7 @@ fn does_not_install_through_a_project_skills_directory_linked_outside_the_projec
 #[test]
 fn does_not_choose_between_duplicate_upstream_names() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     fx.skill("beta", "");
     let duplicate = fx.repo.join(format!("elsewhere{MAIN_SEPARATOR}other-beta"));
     write_file(
@@ -443,19 +356,7 @@ fn does_not_choose_between_duplicate_upstream_names() {
 #[test]
 fn installs_only_skills_that_regular_add_discovery_would_find() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     fx.skill("beta", "");
     write_file(
         &fx.repo.join(format!(".automations{MAIN_SEPARATOR}maintenance{MAIN_SEPARATOR}repo-only{MAIN_SEPARATOR}SKILL.md")),
@@ -465,7 +366,7 @@ fn installs_only_skills_that_regular_add_discovery_would_find() {
 
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
 
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     let lock = fx.project_lock();
     let mut keys: Vec<&str> = lock
         .as_object()
@@ -544,19 +445,7 @@ fn does_not_guess_when_tracked_skills_use_different_install_modes() {
 #[test]
 fn does_not_add_a_second_lock_entry_when_a_tracked_file_changes_its_skill_name() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     write_file(
         &fx.repo.join(format!(
             "skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
@@ -567,8 +456,8 @@ fn does_not_add_a_second_lock_entry_when_a_tracked_file_changes_its_skill_name()
 
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
 
-    assert_eq!(result.exit_code, 0);
-    assert!(result.stdout.contains("Updated alpha"));
+    assert_ok(&result);
+    assert_stdout_contains(&result, "Updated alpha");
     let lock = fx.project_lock();
     let keys: Vec<&String> = lock.as_object().unwrap().keys().collect();
     assert_eq!(keys, vec!["alpha"]);
@@ -604,7 +493,7 @@ fn does_not_install_a_second_copy_when_update_relocates_a_tracked_skill() {
 
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
 
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert_eq!(
         fx.project_lock()["team-alias"]["skillPath"].as_str(),
         Some("skills/team-tools/SKILL.md")
@@ -616,19 +505,7 @@ fn does_not_install_a_second_copy_when_update_relocates_a_tracked_skill() {
 fn discovers_from_each_tracked_ref_and_records_the_ref_that_supplied_the_skill() {
     let fx = Fx::new();
     let base = fx.git(&["symbolic-ref", "--short", "HEAD"]);
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     fx.git(&["checkout", "-qb", "other"]);
     fx.skill("gamma", "");
     fx.commit("gamma");
@@ -651,7 +528,7 @@ fn discovers_from_each_tracked_ref_and_records_the_ref_that_supplied_the_skill()
 
     let result = fx.cli(&["update", "-p", "-y", "--discover"]);
 
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert_match_object(
         &fx.project_lock()["beta"],
         &serde_json::json!({"ref": "other", "skillPath": "skills/beta/SKILL.md"}),
@@ -661,19 +538,7 @@ fn discovers_from_each_tracked_ref_and_records_the_ref_that_supplied_the_skill()
 #[test]
 fn keeps_check_read_only_even_with_discover() {
     let fx = Fx::new();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_ok();
     let before = fs::read_to_string(fx.project.join("skills-lock.json")).unwrap();
     fx.skill("beta", "");
     fx.commit("beta");
@@ -692,20 +557,7 @@ fn keeps_check_read_only_even_with_discover() {
 fn also_installs_newly_discovered_skills_in_global_scope() {
     let fx = Fx::new();
     fs::create_dir_all(fx.home.join(".claude")).unwrap();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-g",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_global_ok();
     let lock_path = fx.global_lock_path();
     write_file(
         &lock_path,
@@ -727,15 +579,13 @@ fn also_installs_newly_discovered_skills_in_global_scope() {
     fx.skill("beta", "");
     fx.commit("beta");
     let without_discover = fx.cli(&["update", "-g", "-y"]);
-    assert_eq!(without_discover.exit_code, 0);
-    assert!(without_discover.stdout.contains("1 new skill available"));
-    assert!(without_discover.stdout.contains("beta"));
-    assert!(without_discover
-        .stdout
-        .contains("skills update -g --discover"));
+    assert_ok(&without_discover);
+    assert_stdout_contains(&without_discover, "1 new skill available");
+    assert_stdout_contains(&without_discover, "beta");
+    assert_stdout_contains(&without_discover, "skills update -g --discover");
     let result = fx.cli(&["update", "-g", "-y", "--discover"]);
-    assert_eq!(result.exit_code, 0);
-    assert!(!result.stdout.contains("skills update -g --discover"));
+    assert_ok(&result);
+    assert_stdout_not_contains(&result, "skills update -g --discover");
     let lock: serde_json::Value =
         serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&lock_path).unwrap())
             .unwrap();
@@ -751,20 +601,7 @@ fn also_installs_newly_discovered_skills_in_global_scope() {
 fn records_git_tree_hashes_and_plugin_names_for_newly_discovered_global_github_skills() {
     let fx = Fx::new();
     fs::create_dir_all(fx.home.join(".claude")).unwrap();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-g",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_global_ok();
     let tree = |name: &str| fx.git(&["rev-parse", &format!("HEAD:skills/{name}")]);
     let remote = "https://github.com/example/repo.git";
     let lock_path = fx.global_lock_path();
@@ -824,20 +661,7 @@ fn records_git_tree_hashes_and_plugin_names_for_newly_discovered_global_github_s
 fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_match() {
     let fx = Fx::new();
     fs::create_dir_all(fx.home.join(".claude")).unwrap();
-    assert_eq!(
-        fx.cli(&[
-            "add",
-            &fx.url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-g",
-            "-y"
-        ])
-        .exit_code,
-        0
-    );
+    fx.add_alpha_global_ok();
     let other = fx.root_path.join("other");
     let clone_out = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "clone", "-q"])
@@ -914,17 +738,4 @@ fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_ma
         locked["gamma"]["sourceUrl"].as_str(),
         Some(other_url.as_str())
     );
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for entry in fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        let target = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }

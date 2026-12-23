@@ -1,3 +1,4 @@
+use common::assert_ok;
 mod common;
 use skills::agents::definitions::get_agent;
 use skills::commands::add::targets::skip_agents_without_global_dir;
@@ -110,7 +111,7 @@ fn keeps_all_unsupported_fallback_for_partial_explicit_selection() {
 #[test]
 fn global_cli_install_skips_default_promptscript_without_failure() {
     let (_root, home, result) = add_inside_agent(&[]);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(!result.stdout.contains("Failed to install"));
     assert!(!result
         .stdout

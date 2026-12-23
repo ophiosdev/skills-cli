@@ -24,13 +24,8 @@
 mod common;
 use common::*;
 use serde_json::Value;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 const CONTENT: &str =
     "---\nname: remote-eve\ndescription: Remote Eve fixture\n---\n# Remote fixture\n";
@@ -38,100 +33,28 @@ const NOTE: &str = "Reference fixture\n";
 
 // ---------- legacy well-known server (upstream fetch mock) ----------
 
-struct Server {
-    base: String,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-    requests: Arc<std::sync::Mutex<Vec<String>>>,
-}
-impl Server {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let requests: Arc<std::sync::Mutex<Vec<String>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
-        let thread_shutdown = shutdown.clone();
-        let thread_requests = requests.clone();
-        let index_body = serde_json::json!({
-            "skills": [{
-                "name": "remote-eve",
-                "description": "Remote Eve fixture",
-                "files": ["SKILL.md", "references/note.md"],
-            }],
-        })
-        .to_string();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&buf).into_owned();
-                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                    thread_requests
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(path.clone());
-                    let (status, ctype, body) = if path.ends_with("/.well-known/skills/index.json")
-                    {
-                        (200, "application/json", index_body.clone())
-                    } else if path.ends_with("/.well-known/skills/remote-eve/SKILL.md") {
-                        (200, "text/plain", CONTENT.to_string())
-                    } else if path.ends_with("/.well-known/skills/remote-eve/references/note.md") {
-                        (200, "text/plain", NOTE.to_string())
-                    } else {
-                        (404, "text/plain", String::new())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base: format!("http://127.0.0.1:{port}"),
-            shutdown,
-            handle: Some(handle),
-            requests,
+use common::{Resp, TestServer};
+
+fn eve_server() -> TestServer {
+    TestServer::start(|req| {
+        let p = &req.path;
+        if p.ends_with("/.well-known/skills/index.json") {
+            Resp::json(
+                200,
+                serde_json::json!({"skills": [{
+                    "name": "remote-eve",
+                    "description": "Remote Eve fixture",
+                    "files": ["SKILL.md", "references/note.md"],
+                }]}),
+            )
+        } else if p.ends_with("/.well-known/skills/remote-eve/SKILL.md") {
+            Resp::text(200, CONTENT)
+        } else if p.ends_with("/.well-known/skills/remote-eve/references/note.md") {
+            Resp::text(200, NOTE)
+        } else {
+            Resp::text(404, "")
         }
-    }
-    fn request_count(&self) -> usize {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
+    })
 }
 
 // ---------- fixture ----------
@@ -202,9 +125,6 @@ fn run(f: &Fixture, args: &[&str]) -> CliResult {
 }
 /// Search-multiselect keystrokes (see global-scope port): type query,
 /// space toggles the first match, backspaces clear the query.
-fn toggle(query: &str) -> String {
-    format!("{} {}", query, "\u{7f}".repeat(query.len()))
-}
 fn run_raw(f: &Fixture, args: &[&str]) -> (String, String, i32) {
     let mut cmd = Command::new(cli_bin());
     cmd.args(args)
@@ -226,7 +146,7 @@ fn run_raw(f: &Fixture, args: &[&str]) -> (String, String, i32) {
 #[test]
 fn writes_the_named_subagent_and_records_its_placement() {
     let f = Fixture::new();
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -238,11 +158,7 @@ fn writes_the_named_subagent_and_records_its_placement() {
             "-y",
         ],
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     let body = std::fs::read_to_string(location(&f.project, Some("research"))).unwrap();
     assert!(body.contains("# Remote fixture"), "body={body}");
     assert!(!location(&f.project, None).exists());
@@ -259,7 +175,7 @@ fn writes_the_named_subagent_and_records_its_placement() {
 fn supports_the_root_alias() {
     for alias in ["root", "."] {
         let f = Fixture::new();
-        let server = Server::start();
+        let server = eve_server();
         let flag = format!("--subagent={alias}");
         let result = run(
             &f,
@@ -293,7 +209,7 @@ fn supports_the_root_alias() {
 #[test]
 fn expands_and_deduplicates_root_and_multiple_named_targets() {
     let f = Fixture::new();
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -309,11 +225,7 @@ fn expands_and_deduplicates_root_and_multiple_named_targets() {
             "-y",
         ],
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     for subagent in [None, Some("research"), Some("writer")] {
         let body = std::fs::read_to_string(location(&f.project, subagent)).unwrap();
         assert!(body.contains("# Remote fixture"), "subagent={subagent:?}");
@@ -325,7 +237,7 @@ fn expands_and_deduplicates_root_and_multiple_named_targets() {
 fn adds_eve_when_a_subagent_is_requested_alongside_another_agent() {
     let f = Fixture::new();
     std::fs::create_dir_all(f.project.join(".claude")).unwrap();
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -337,11 +249,7 @@ fn adds_eve_when_a_subagent_is_requested_alongside_another_agent() {
             "-y",
         ],
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     let eve_body = std::fs::read_to_string(location(&f.project, Some("research"))).unwrap();
     assert!(eve_body.contains("# Remote fixture"));
     let claude_body = std::fs::read_to_string(f.project.join(format!(
@@ -355,7 +263,7 @@ fn adds_eve_when_a_subagent_is_requested_alongside_another_agent() {
 #[test]
 fn offers_the_existing_subagent_selection_in_interactive_mode() {
     let f = Fixture::new();
-    let server = Server::start();
+    let server = eve_server();
     // Multiselect options: Root agent (preselected) + research. Toggle
     // Root off, research on, submit with Enter, then confirm with `y`.
     let mut input = toggle("Root agent");
@@ -368,11 +276,7 @@ fn offers_the_existing_subagent_selection_in_interactive_mode() {
         Some(&f.project),
         Some(&f.env()),
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(
         result
             .stdout
@@ -388,7 +292,7 @@ fn offers_the_existing_subagent_selection_in_interactive_mode() {
 #[test]
 fn skips_the_eve_subagent_prompt_on_global_interactive_installs() {
     let f = Fixture::new();
-    let server = Server::start();
+    let server = eve_server();
     let result = run_cli_with_input(
         &["add", &server.base, "--agent=eve", "--global", "--copy"],
         "y",
@@ -424,7 +328,7 @@ fn uses_the_actual_named_target_in_preview_and_overwrite_detection() {
         &location(&f.project, Some("research")),
         "pre-existing marker\n",
     );
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -436,11 +340,7 @@ fn uses_the_actual_named_target_in_preview_and_overwrite_detection() {
             "-y",
         ],
     );
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(combined.contains("research"), "combined={combined}");
     assert!(combined.contains("overwrites:"), "combined={combined}");
@@ -455,7 +355,7 @@ fn routes_mixed_eve_and_ordinary_targets_copy() {
     for copy in [true, false] {
         let f = Fixture::new();
         std::fs::create_dir_all(f.project.join(".claude")).unwrap();
-        let server = Server::start();
+        let server = eve_server();
         let mut args: Vec<&str> = vec![
             "add",
             &server.base,
@@ -487,7 +387,7 @@ fn routes_mixed_eve_and_ordinary_targets_copy() {
 #[test]
 fn rejects_global_eve_subagents_without_writing_targets_or_a_lock() {
     let f = Fixture::new();
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -530,7 +430,7 @@ fn records_only_eve_targets_that_installed_successfully() {
         )),
         "not a directory\n",
     );
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -555,7 +455,7 @@ fn does_not_reject_ordinary_global_batch_targets() {
     for agent_arg in [None, Some("*")] {
         let f = Fixture::new();
         std::fs::create_dir_all(f.project.join(".claude")).unwrap();
-        let server = Server::start();
+        let server = eve_server();
         let mut args: Vec<&str> = vec!["add", &server.base, "--global", "--copy", "-y"];
         let flag: String;
         if let Some(a) = agent_arg {
@@ -609,7 +509,7 @@ fn does_not_create_a_lock_entry_when_every_named_target_fails() {
         )),
         "not a directory\n",
     );
-    let server = Server::start();
+    let server = eve_server();
     let result = run(
         &f,
         &[
@@ -635,7 +535,7 @@ fn does_not_create_a_lock_entry_when_every_named_target_fails() {
 #[test]
 fn strips_terminal_commands_from_subagent_display_labels() {
     let f = Fixture::new();
-    let server = Server::start();
+    let server = eve_server();
     let command = "\u{1b}]0;injected-title\u{7}";
     let flag = format!("--subagent=research{command}");
     let (stdout, stderr, code) = run_raw(

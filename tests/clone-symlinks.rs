@@ -4,23 +4,20 @@
 //! the full upstream symlink repo (`docs`/`package.json`/`git-config` links,
 //! outside-host secret, `up` root link, `mirror` SKILL.md link) committed
 //! into a real local git repo; installs go through the CLI (`run_cli`).
+mod common;
 use skills::agents::installer::copy_directory;
 use skills::skills::hash::{compute_skill_folder_hash, is_allowed_link_target};
 use skills::sources::clone_marker::{find_clone_root, mark_clone, unmark_clone};
 use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
-mod common;
 use common::run_cli;
 
+use common::file_url;
 const SECRET: &str = "PRIVATE-HOST-FILE";
 
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-
-fn file_url(dir: &Path) -> String {
-    format!("file://{}", dir.display())
-}
 
 fn git_ok(repo: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")

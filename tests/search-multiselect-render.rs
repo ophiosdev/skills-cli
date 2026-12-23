@@ -23,7 +23,6 @@
 //! - One-write redraw counting is not expressible without a write
 //!   seam; determinism/stability of the rebuilt entries and their
 //!   visual row count is asserted instead, and documented here.
-mod common;
 use skills::ui::search_multiselect::{
     build_search_entries, count_visual_rows_for_lines, filter_search_items, format_detail_lines,
     get_select_all_state, toggle_all_items, SearchItem,

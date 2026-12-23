@@ -12,8 +12,8 @@
 //!   lines, and the 64-char lowercase-hex hash check are done manually.
 //! - The JSON stdout ANSI-escape assertion is kept, but the common harness
 //!   already strips ANSI, so that one assertion cannot fail on escape codes.
-
 mod common;
+
 use common::*;
 use serde_json::{json, Value};
 use skills::agents::definitions::agents;
@@ -86,6 +86,17 @@ fn env_with_home(home: &Path, extra: &[(&str, &str)]) -> HashMap<String, String>
     m
 }
 
+fn env_home_no_detected(home: &Path, extra: &[(&str, &str)]) -> HashMap<String, String> {
+    let hs = s(home);
+    let mut m = env_of(NO_DETECTED);
+    m.insert("HOME".into(), hs.clone());
+    m.insert("USERPROFILE".into(), hs);
+    for (k, v) in extra {
+        m.insert((*k).to_string(), (*v).to_string());
+    }
+    m
+}
+
 fn subroot(root: &Path, index: usize) -> PathBuf {
     let d = root.join(format!("case-{index}"));
     fs::create_dir_all(&d).unwrap();
@@ -122,6 +133,13 @@ fn write_named(dir: &Path, name: &str, description: &str) {
     );
 }
 
+fn write_skill_content(dir: &Path, name: &str, description: &str, heading: &str) {
+    write_file(
+        &dir.join("SKILL.md"),
+        &format!("---\nname: {name}\ndescription: {description}\n---\n\n# {heading}\n"),
+    );
+}
+
 fn write_with_internal(dir: &Path, name: &str, description: &str, internal: Option<&str>) {
     let meta = internal
         .map(|v| format!("metadata:\n  internal: {v}\n"))
@@ -130,10 +148,6 @@ fn write_with_internal(dir: &Path, name: &str, description: &str, internal: Opti
         &dir.join("SKILL.md"),
         &format!("---\nname: {name}\ndescription: {description}\n{meta}---\n"),
     );
-}
-
-fn read_text(path: &Path) -> String {
-    fs::read_to_string(path).unwrap()
 }
 
 fn read_json(path: &Path) -> Value {
@@ -195,12 +209,6 @@ fn symlink_file(original: &Path, link: &Path) {
     panic!("symlink unsupported on this platform");
     #[cfg(not(any(unix, windows)))]
     let _ = (original, link);
-}
-
-fn is_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
 }
 
 /// upstream `countPathLinesForSkill`: lines matching `-> .*<name>`.
@@ -299,7 +307,7 @@ fn finds_explicitly_requested_nested_skill_below_a_root_skill() {
         Some(test_dir),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(
         read_text(&test_dir.join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}nested-skill{MAIN_SEPARATOR}SKILL.md"
@@ -332,7 +340,7 @@ fn installs_and_locks_only_the_skills_left_by_a_comma_separated_exclusion() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
@@ -371,8 +379,8 @@ fn does_not_write_files_or_a_lock_when_all_discovered_skills_are_excluded() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
-    assert!(result.stdout.contains("excluded"), "{}", result.stdout);
+    assert_ok(&result);
+    assert_stdout_contains(&result, "excluded");
     assert!(!project
         .join(format!(".agents{MAIN_SEPARATOR}skills"))
         .exists());
@@ -401,7 +409,7 @@ fn keeps_explicitly_selected_exclusions_out_of_installation_and_reports_them_in_
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let parsed = parse_json_array(&result.stdout);
     assert!(
         parsed
@@ -502,7 +510,7 @@ fn does_not_replace_an_excluded_exact_match_with_a_slug_match() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(
         parse_json(&result.stdout),
         json!([{ "name": "foo bar", "status": "skipped", "reason": "Excluded by --exclude" }])
@@ -528,7 +536,7 @@ fn excludes_only_the_literal_skill_when_an_exclusion_also_looks_like_a_glob() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(lock_keys(&project), ["corea"]);
 }
 
@@ -600,7 +608,7 @@ fn applies_exclusions_when_all_selects_every_skill_and_agent() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(lock_keys(&project), ["alpha"]);
     assert!(!project
         .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"))
@@ -617,9 +625,9 @@ fn excludes_names_from_the_available_skill_listing() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
-    assert!(result.stdout.contains("alpha"), "{}", result.stdout);
-    assert!(!result.stdout.contains("beta"), "{}", result.stdout);
+    assert_ok(&result);
+    assert_stdout_contains(&result, "alpha");
+    assert_stdout_not_contains(&result, "beta");
     assert!(!project.join("skills-lock.json").exists());
 }
 
@@ -627,12 +635,8 @@ fn excludes_names_from_the_available_skill_listing() {
 fn should_show_error_when_no_source_provided() {
     let root = tempfile::tempdir().unwrap();
     let result = cli(&["add"], Some(root.path()), None);
-    assert!(result.stdout.contains("ERROR"), "{}", result.stdout);
-    assert!(
-        result.stdout.contains("Missing required argument: source"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "ERROR");
+    assert_stdout_contains(&result, "Missing required argument: source");
     assert_eq!(result.exit_code, 1);
 }
 
@@ -653,7 +657,7 @@ fn keeps_successful_non_interactive_adds_quiet_and_sends_errors_to_stderr() {
         Some(&project),
         None,
     );
-    assert_eq!(added.exit_code, 0, "{}", added.stdout);
+    assert_ok(&added);
     assert_eq!(added.stdout, "");
     assert_eq!(added.stderr, "");
     assert!(project
@@ -730,11 +734,7 @@ fn should_show_error_for_non_existent_local_path() {
         Some(root.path()),
         None,
     );
-    assert!(
-        result.stdout.contains("Local path does not exist"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Local path does not exist");
     assert_eq!(result.exit_code, 1);
 }
 
@@ -746,11 +746,7 @@ fn special_cases_notion_and_requires_the_ntn_cli() {
     let env = env_of(&[("PATH", &s(&missing_bin))]);
 
     let result = cli(&["add", "notion", "--list"], Some(test_dir), Some(&env));
-    assert!(
-        result.stdout.contains("Notion CLI (ntn) is required"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Notion CLI (ntn) is required");
     let docs_line = result
         .stdout
         .lines()
@@ -766,12 +762,8 @@ fn special_cases_notion_and_requires_the_ntn_cli() {
         cleaned,
         "https://developers.notion.com/cli/get-started/overview"
     );
-    assert!(result.stdout.contains("ntn login"), "{}", result.stdout);
-    assert!(
-        !result.stdout.contains("Cloning repository"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "ntn login");
+    assert_stdout_not_contains(&result, "Cloning repository");
     assert_eq!(result.exit_code, 1);
 }
 
@@ -779,35 +771,25 @@ fn special_cases_notion_and_requires_the_ntn_cli() {
 fn should_list_skills_from_local_path_with_list_flag() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
-    write_file(
-        &test_dir.join(format!("test-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: test-skill\ndescription: A test skill for testing\n---\n\n# Test Skill\n\nThis is a test skill.\n",
+    write_skill_content(
+        &test_dir.join("test-skill"),
+        "test-skill",
+        "A test skill for testing",
+        "Test Skill\n\nThis is a test skill.",
     );
 
     let result = cli(&["add", &s(test_dir), "--list"], Some(test_dir), None);
-    assert!(result.stdout.contains("test-skill"), "{}", result.stdout);
-    assert!(
-        result.stdout.contains("A test skill for testing"),
-        "{}",
-        result.stdout
-    );
-    assert_eq!(result.exit_code, 0);
+    assert_stdout_contains(&result, "test-skill");
+    assert_stdout_contains(&result, "A test skill for testing");
+    assert_ok(&result);
 }
 
 #[test]
 fn should_show_no_skills_found_for_empty_directory() {
     let root = tempfile::tempdir().unwrap();
     let result = cli(&["add", &s(root.path()), "-y"], Some(root.path()), None);
-    assert!(
-        result.stdout.contains("No skills found"),
-        "{}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("No valid skills found"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "No skills found");
+    assert_stdout_contains(&result, "No valid skills found");
     assert_eq!(result.exit_code, 1);
 }
 
@@ -815,9 +797,11 @@ fn should_show_no_skills_found_for_empty_directory() {
 fn should_install_skill_from_local_path_with_y_flag() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
-    write_file(
-        &test_dir.join(format!("skills{MAIN_SEPARATOR}my-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: my-skill\ndescription: My test skill\n---\n\n# My Skill\n\nInstructions here.\n",
+    write_skill_content(
+        &test_dir.join(format!("skills{MAIN_SEPARATOR}my-skill")),
+        "my-skill",
+        "My test skill",
+        "My Skill\n\nInstructions here.",
     );
     let target = test_dir.join("project");
     fs::create_dir_all(&target).unwrap();
@@ -827,9 +811,9 @@ fn should_install_skill_from_local_path_with_y_flag() {
         Some(&target),
         None,
     );
-    assert!(result.stdout.contains("my-skill"), "{}", result.stdout);
-    assert!(result.stdout.contains("Done!"), "{}", result.stdout);
-    assert_eq!(result.exit_code, 0);
+    assert_stdout_contains(&result, "my-skill");
+    assert_stdout_contains(&result, "Done!");
+    assert_ok(&result);
 }
 
 #[test]
@@ -846,7 +830,7 @@ fn does_not_install_into_a_bare_data_folder_with_all() {
     fs::create_dir_all(project.join("data")).unwrap();
 
     let result = cli(&["add", &s(test_dir), "--all"], Some(&project), None);
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill{MAIN_SEPARATOR}SKILL.md"
@@ -859,9 +843,11 @@ fn does_not_install_into_a_bare_data_folder_with_all() {
 fn records_a_global_install_from_a_local_path_in_the_global_skill_lock() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
-    write_file(
-        &test_dir.join(format!("skills{MAIN_SEPARATOR}my-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: my-skill\ndescription: My test skill\n---\n\n# My Skill\n\nInstructions here.\n",
+    write_skill_content(
+        &test_dir.join(format!("skills{MAIN_SEPARATOR}my-skill")),
+        "my-skill",
+        "My test skill",
+        "My Skill\n\nInstructions here.",
     );
     let home = test_dir.join("home");
     fs::create_dir_all(&home).unwrap();
@@ -874,7 +860,7 @@ fn records_a_global_install_from_a_local_path_in_the_global_skill_lock() {
         Some(&target),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
 
     let lock_path = home.join(format!(
         ".local{MAIN_SEPARATOR}state{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}.skill-lock.json"
@@ -901,11 +887,11 @@ fn creates_the_project_symlink_for_an_explicitly_selected_non_universal_agent() 
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!(
-            "skills{MAIN_SEPARATOR}kiro-skill{MAIN_SEPARATOR}SKILL.md"
-        )),
-        "---\nname: kiro-skill\ndescription: A Kiro test skill\n---\n\n# Kiro Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}kiro-skill")),
+        "kiro-skill",
+        "A Kiro test skill",
+        "Kiro Skill",
     );
     let project = test_dir.join("project");
     fs::create_dir_all(project.join(".claude")).unwrap();
@@ -923,7 +909,7 @@ fn creates_the_project_symlink_for_an_explicitly_selected_non_universal_agent() 
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(is_symlink(&project.join(format!(
         ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}kiro-skill"
     ))));
@@ -932,11 +918,7 @@ fn creates_the_project_symlink_for_an_explicitly_selected_non_universal_agent() 
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}kiro-skill"
         ))
         .exists());
-    assert!(
-        result.stdout.contains("symlinked: Kiro CLI"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "symlinked: Kiro CLI");
 }
 
 #[test]
@@ -944,11 +926,11 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!(
-            "skills{MAIN_SEPARATOR}research{MAIN_SEPARATOR}SKILL.md"
-        )),
-        "---\nname: research\ndescription: A flat research skill\n---\n\n# Research\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}research")),
+        "research",
+        "A flat research skill",
+        "Research",
     );
     let project = test_dir.join("project");
     let category = project.join(format!(
@@ -974,7 +956,7 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(
         collapse_ws(&result.stdout).contains(
             "conflicts with category: Hermes Agent (research/ contains arxiv, polymarket)"
@@ -982,22 +964,14 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
         "{}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains("symlink \u{2192} Claude Code"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "symlink \u{2192} Claude Code");
     for line in result.stdout.lines() {
         let is_hermes_link = (line.contains("symlink \u{2192}") || line.contains("copy \u{2192}"))
             && line.contains("Hermes Agent");
         assert!(!is_hermes_link, "unexpected Hermes link line: {line}");
     }
-    assert!(!result.stdout.contains("overwrites:"), "{}", result.stdout);
-    assert!(
-        !result.stdout.contains("Failed to install"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "overwrites:");
+    assert_stdout_not_contains(&result, "Failed to install");
     assert!(
         result
             .stderr
@@ -1044,7 +1018,7 @@ fn does_not_dereference_symlinks_that_escape_the_skill_directory() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
 
     let installed = project.join(format!(
         ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}evil-skill"
@@ -1062,24 +1036,20 @@ fn reports_a_skipped_project_symlink_for_an_automatically_selected_agent() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!(
-            "skills{MAIN_SEPARATOR}augment-skill{MAIN_SEPARATOR}SKILL.md"
-        )),
-        "---\nname: augment-skill\ndescription: An Augment test skill\n---\n\n# Augment Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}augment-skill")),
+        "augment-skill",
+        "An Augment test skill",
+        "Augment Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_no_detected(&[
-        ("HOME", &s(&home)),
-        ("USERPROFILE", &s(&home)),
-        ("AUGMENT_AGENT", "1"),
-    ]);
+    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
 
     let result = cli(&["add", &s(&source), "-y"], Some(&project), Some(&env));
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(!project.join(".augment").exists());
     assert!(
         result
@@ -1095,27 +1065,25 @@ fn targets_only_claude_code_when_ai_agent_carries_a_claude_code_version() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}claude-version-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: claude-version-skill\ndescription: A versioned AI_AGENT test skill\n---\n\n# Claude Version Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}claude-version-skill")),
+        "claude-version-skill",
+        "A versioned AI_AGENT test skill",
+        "Claude Version Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(project.join(".claude")).unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_no_detected(&[
-        ("HOME", &s(&home)),
-        ("USERPROFILE", &s(&home)),
-        ("AI_AGENT", "claude-code_2-1-326_agent"),
-    ]);
+    let env = env_home_no_detected(&home, &[("AI_AGENT", "claude-code_2-1-326_agent")]);
 
     let result = cli(&["add", &s(&source), "-y"], Some(&project), Some(&env));
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(project
         .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}claude-version-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
-    assert!(!result.stdout.contains("Augment"), "{}", result.stdout);
+    assert_stdout_not_contains(&result, "Augment");
 }
 
 #[test]
@@ -1123,26 +1091,24 @@ fn reports_a_skipped_project_copy_for_an_automatically_selected_agent() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}augment-copy-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: augment-copy-skill\ndescription: An Augment copy test skill\n---\n\n# Augment Copy Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}augment-copy-skill")),
+        "augment-copy-skill",
+        "An Augment copy test skill",
+        "Augment Copy Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_no_detected(&[
-        ("HOME", &s(&home)),
-        ("USERPROFILE", &s(&home)),
-        ("AUGMENT_AGENT", "1"),
-    ]);
+    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--copy"],
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(!project.join(".augment").exists());
     assert!(project
         .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}augment-copy-skill{MAIN_SEPARATOR}SKILL.md"))
@@ -1161,26 +1127,24 @@ fn reports_the_written_path_for_a_copy_install_with_a_skipped_agent_in_json() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}augment-copy-json-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: augment-copy-json-skill\ndescription: An Augment copy JSON test skill\n---\n\n# Augment Copy JSON Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}augment-copy-json-skill")),
+        "augment-copy-json-skill",
+        "An Augment copy JSON test skill",
+        "Augment Copy JSON Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_no_detected(&[
-        ("HOME", &s(&home)),
-        ("USERPROFILE", &s(&home)),
-        ("AUGMENT_AGENT", "1"),
-    ]);
+    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--copy", "--json"],
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let parsed = parse_json_array(&result.stdout);
     assert_eq!(parsed.len(), 1, "{:?}", parsed);
     let path_str = parsed[0]
@@ -1196,9 +1160,11 @@ fn copies_into_a_missing_agent_directory_when_the_only_other_target_is_a_categor
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}category-copy-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: category-copy-skill\ndescription: A category conflict copy test skill\n---\n\n# Category Copy Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}category-copy-skill")),
+        "category-copy-skill",
+        "A category conflict copy test skill",
+        "Category Copy Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
@@ -1207,18 +1173,14 @@ fn copies_into_a_missing_agent_directory_when_the_only_other_target_is_a_categor
         "---\nname: inner\ndescription: Inner\n---\n",
     );
     fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_no_detected(&[
-        ("HOME", &s(&home)),
-        ("USERPROFILE", &s(&home)),
-        ("AUGMENT_AGENT", "1"),
-    ]);
+    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--copy"],
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(project
         .join(format!(".augment{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}category-copy-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
@@ -1229,26 +1191,24 @@ fn omits_an_automatically_skipped_agent_from_json_install_results() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}augment-json-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: augment-json-skill\ndescription: An Augment JSON test skill\n---\n\n# Augment JSON Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}augment-json-skill")),
+        "augment-json-skill",
+        "An Augment JSON test skill",
+        "Augment JSON Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_no_detected(&[
-        ("HOME", &s(&home)),
-        ("USERPROFILE", &s(&home)),
-        ("AUGMENT_AGENT", "1"),
-    ]);
+    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--json"],
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let parsed = parse_json_array(&result.stdout);
     assert_eq!(
         parsed[0].get("status"),
@@ -1350,20 +1310,18 @@ fn summarizes_agent_detection_for_directories() {
 fn should_exit_non_zero_when_the_agent_prompt_cannot_run_without_a_tty() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
-    write_file(
-        &test_dir.join(format!("skills{MAIN_SEPARATOR}my-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: my-skill\ndescription: My test skill\n---\n\n# My Skill\n\nInstructions here.\n",
+    write_skill_content(
+        &test_dir.join(format!("skills{MAIN_SEPARATOR}my-skill")),
+        "my-skill",
+        "My test skill",
+        "My Skill\n\nInstructions here.",
     );
     let target = test_dir.join("project");
     fs::create_dir_all(&target).unwrap();
 
     let result = cli(&["add", &s(test_dir)], Some(&target), None);
     assert_ne!(result.exit_code, 0, "{}", result.stdout);
-    assert!(
-        result.stdout.contains("Installation cancelled"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Installation cancelled");
     assert!(result.stderr.contains("not a TTY"), "{}", result.stderr);
     assert!(!target
         .join(format!(
@@ -1382,9 +1340,11 @@ fn deduplicates_copied_install_paths_for_universal_agents_sharing_the_same_direc
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}shared-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: shared-skill\ndescription: Shared install path regression test\n---\n\n# Shared Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}shared-skill")),
+        "shared-skill",
+        "Shared install path regression test",
+        "Shared Skill",
     );
     let project = test_dir.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -1402,17 +1362,9 @@ fn deduplicates_copied_install_paths_for_universal_agents_sharing_the_same_direc
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
-    assert!(
-        result.stdout.contains("Installed 1 skill"),
-        "{}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("\u{2713} shared-skill (copied)"),
-        "{}",
-        result.stdout
-    );
+    assert_ok(&result);
+    assert_stdout_contains(&result, "Installed 1 skill");
+    assert_stdout_contains(&result, "\u{2713} shared-skill (copied)");
     assert_eq!(
         count_path_lines(&result.stdout, "shared-skill"),
         1,
@@ -1426,9 +1378,11 @@ fn preserves_distinct_copied_install_paths_when_copy_targets_different_agent_dir
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("skills{MAIN_SEPARATOR}multi-target-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: multi-target-skill\ndescription: Mixed copied destination regression test\n---\n\n# Multi Target Skill\n",
+    write_skill_content(
+        &source.join(format!("skills{MAIN_SEPARATOR}multi-target-skill")),
+        "multi-target-skill",
+        "Mixed copied destination regression test",
+        "Multi Target Skill",
     );
     let project = test_dir.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -1447,7 +1401,7 @@ fn preserves_distinct_copied_install_paths_when_copy_targets_different_agent_dir
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(
         result
             .stdout
@@ -1468,9 +1422,11 @@ fn reports_the_real_copied_destination_in_the_summary_box_for_non_canonical_agen
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("summary-path-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: summary-path-skill\ndescription: Summary box path regression test\n---\n\n# Summary Path Skill\n",
+    write_skill_content(
+        &source.join("summary-path-skill"),
+        "summary-path-skill",
+        "Summary box path regression test",
+        "Summary Path Skill",
     );
     let project = test_dir.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -1480,7 +1436,7 @@ fn reports_the_real_copied_destination_in_the_summary_box_for_non_canonical_agen
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let idx = result
         .stdout
         .find("Installation complete")
@@ -1513,9 +1469,11 @@ fn should_describe_eve_project_installs_as_for_the_eve_agent_to_use() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("eve-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: eve-skill\ndescription: Skill for eve wording\n---\n\n# Eve Skill\n\nInstructions here.\n",
+    write_skill_content(
+        &source.join("eve-skill"),
+        "eve-skill",
+        "Skill for eve wording",
+        "Eve Skill\n\nInstructions here.",
     );
     let project = test_dir.join("project");
     fs::create_dir_all(project.join("agent")).unwrap();
@@ -1529,18 +1487,10 @@ fn should_describe_eve_project_installs_as_for_the_eve_agent_to_use() {
         Some(&project),
         None,
     );
-    assert!(
-        result.stdout.contains("Installing to: eve agent"),
-        "{}",
-        result.stdout
-    );
-    assert!(
-        !result.stdout.contains("Installing to: Eve"),
-        "{}",
-        result.stdout
-    );
-    assert!(result.stdout.contains("Done!"), "{}", result.stdout);
-    assert_eq!(result.exit_code, 0);
+    assert_stdout_contains(&result, "Installing to: eve agent");
+    assert_stdout_not_contains(&result, "Installing to: Eve");
+    assert_stdout_contains(&result, "Done!");
+    assert_ok(&result);
     assert!(project
         .join(format!(
             "agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}eve-skill{MAIN_SEPARATOR}SKILL.md"
@@ -1553,9 +1503,11 @@ fn should_not_pick_eve_alone_for_a_global_install_in_an_eve_project() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     let source = test_dir.join("source");
-    write_file(
-        &source.join(format!("eve-skill{MAIN_SEPARATOR}SKILL.md")),
-        "---\nname: eve-skill\ndescription: Global install from an Eve project\n---\n\n# Eve Skill\n",
+    write_skill_content(
+        &source.join("eve-skill"),
+        "eve-skill",
+        "Global install from an Eve project",
+        "Eve Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
@@ -1713,7 +1665,7 @@ fn should_filter_skills_by_name_with_skill_flag() {
         Some(test_dir),
         None,
     );
-    assert!(result.stdout.contains("skill-one"), "{}", result.stdout);
+    assert_stdout_contains(&result, "skill-one");
 }
 
 #[test]
@@ -1801,7 +1753,7 @@ fn prefers_a_literal_skill_name_that_also_looks_like_a_glob() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(lock_keys(&project), ["core[api]"]);
 }
 
@@ -1833,11 +1785,7 @@ fn reports_an_unmatched_skill_glob_without_writing_an_installation_or_lock() {
         None,
     );
     assert_eq!(result.exit_code, 1, "{}", result.stdout);
-    assert!(
-        result.stdout.contains("No matching skills"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "No matching skills");
     assert!(!project
         .join(format!(".agents{MAIN_SEPARATOR}skills"))
         .exists());
@@ -1872,7 +1820,7 @@ fn includes_internal_skills_matched_by_a_glob_when_explicitly_enabled() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}core-internal{MAIN_SEPARATOR}SKILL.md"
@@ -1910,12 +1858,8 @@ fn finds_a_selected_skill_nested_under_two_category_levels_when_shallower_skills
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
-    assert!(
-        result.stdout.contains("Selected 1 skill: amazon-dynamodb"),
-        "{}",
-        result.stdout
-    );
+    assert_ok(&result);
+    assert_stdout_contains(&result, "Selected 1 skill: amazon-dynamodb");
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}amazon-dynamodb{MAIN_SEPARATOR}SKILL.md"
@@ -1937,11 +1881,7 @@ fn should_show_error_for_invalid_agent_name() {
         Some(test_dir),
         None,
     );
-    assert!(
-        result.stdout.contains("Invalid agents"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Invalid agents");
     assert_eq!(result.exit_code, 1);
 }
 
@@ -1956,12 +1896,8 @@ fn should_reject_an_invalid_agent_name_before_reading_the_source() {
         Some(test_dir),
         None,
     );
-    assert!(
-        result.stdout.contains("Invalid agents: claude_code"),
-        "{}",
-        result.stdout
-    );
-    assert!(!result.stdout.contains("Source:"), "{}", result.stdout);
+    assert_stdout_contains(&result, "Invalid agents: claude_code");
+    assert_stdout_not_contains(&result, "Source:");
     assert_eq!(result.exit_code, 1);
 }
 
@@ -2053,11 +1989,7 @@ fn should_not_suggest_an_agent_for_agent() {
 fn should_support_add_command_alias_a() {
     let root = tempfile::tempdir().unwrap();
     let result = cli(&["a"], Some(root.path()), None);
-    assert!(
-        result.stdout.contains("Missing required argument: source"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Missing required argument: source");
 }
 
 #[test]
@@ -2131,7 +2063,7 @@ fn should_output_an_installed_entry_as_a_json_array() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let parsed = parse_json_array(&result.stdout);
     assert_eq!(parsed.len(), 1, "{:?}", parsed);
     assert_eq!(
@@ -2180,12 +2112,8 @@ fn should_output_an_installed_entry_as_a_json_array() {
         "{:?}",
         parsed[0]
     );
-    assert!(!result.stdout.contains("\u{1b}["), "{}", result.stdout);
-    assert!(
-        !result.stdout.contains("Installation Summary"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "\u{1b}[");
+    assert_stdout_not_contains(&result, "Installation Summary");
     assert!(
         strip_ansi(&result.stderr).contains("Installation Summary"),
         "{}",
@@ -2219,7 +2147,7 @@ fn should_output_one_entry_per_skill_for_multi_skill_installs() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let parsed = parse_json_array(&result.stdout);
     assert_eq!(parsed.len(), 2, "{:?}", parsed);
     let names: Vec<&str> = parsed
@@ -2336,7 +2264,7 @@ fn should_install_from_a_generic_git_url_in_json_mode() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     let parsed = parse_json_array(&result.stdout);
     assert_eq!(parsed.len(), 1, "{:?}", parsed);
     assert_eq!(
@@ -2476,11 +2404,7 @@ fn should_skip_internal_skills_by_default() {
     );
 
     let result = cli(&["add", &s(test_dir), "--list"], Some(test_dir), None);
-    assert!(
-        !result.stdout.contains("internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "internal-skill");
 }
 
 #[test]
@@ -2494,16 +2418,8 @@ fn should_show_internal_skills_when_install_internal_skills_is_1() {
     let env = env_of(&[("INSTALL_INTERNAL_SKILLS", "1")]);
 
     let result = cli(&["add", &s(test_dir), "--list"], Some(test_dir), Some(&env));
-    assert!(
-        result.stdout.contains("internal-skill"),
-        "{}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("An internal skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "internal-skill");
+    assert_stdout_contains(&result, "An internal skill");
 }
 
 #[test]
@@ -2517,11 +2433,7 @@ fn should_show_internal_skills_when_install_internal_skills_is_true() {
     let env = env_of(&[("INSTALL_INTERNAL_SKILLS", "true")]);
 
     let result = cli(&["add", &s(test_dir), "--list"], Some(test_dir), Some(&env));
-    assert!(
-        result.stdout.contains("internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "internal-skill");
 }
 
 #[test]
@@ -2540,21 +2452,13 @@ fn should_show_non_internal_skills_alongside_internal_when_env_var_is_set() {
     );
 
     let without = cli(&["add", &s(test_dir), "--list"], Some(test_dir), None);
-    assert!(
-        without.stdout.contains("public-skill"),
-        "{}",
-        without.stdout
-    );
-    assert!(
-        !without.stdout.contains("internal-skill"),
-        "{}",
-        without.stdout
-    );
+    assert_stdout_contains(&without, "public-skill");
+    assert_stdout_not_contains(&without, "internal-skill");
 
     let env = env_of(&[("INSTALL_INTERNAL_SKILLS", "1")]);
     let with = cli(&["add", &s(test_dir), "--list"], Some(test_dir), Some(&env));
-    assert!(with.stdout.contains("public-skill"), "{}", with.stdout);
-    assert!(with.stdout.contains("internal-skill"), "{}", with.stdout);
+    assert_stdout_contains(&with, "public-skill");
+    assert_stdout_contains(&with, "internal-skill");
 }
 
 #[test]
@@ -2567,11 +2471,7 @@ fn should_not_treat_metadata_internal_false_as_internal() {
     );
 
     let result = cli(&["add", &s(test_dir), "--list"], Some(test_dir), None);
-    assert!(
-        result.stdout.contains("not-internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "not-internal-skill");
 }
 
 #[test]
@@ -2596,12 +2496,8 @@ fn should_not_include_internal_skills_for_the_skill_wildcard() {
         Some(test_dir),
         None,
     );
-    assert!(result.stdout.contains("public-skill"), "{}", result.stdout);
-    assert!(
-        !result.stdout.contains("internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "public-skill");
+    assert_stdout_not_contains(&result, "internal-skill");
 }
 
 #[test]
@@ -2620,11 +2516,7 @@ fn should_include_internal_skills_when_explicitly_requested_by_name() {
         Some(test_dir),
         None,
     );
-    assert!(
-        result.stdout.contains("internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "internal-skill");
 }
 
 #[test]
@@ -2644,11 +2536,7 @@ fn should_include_internal_skills_for_the_wildcard_when_install_internal_skills_
         Some(test_dir),
         Some(&env),
     );
-    assert!(
-        result.stdout.contains("internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "internal-skill");
 }
 
 #[test]
@@ -2661,11 +2549,7 @@ fn should_skip_string_metadata_internal_true_skills_by_default() {
     );
 
     let result = cli(&["add", &s(test_dir), "--list"], Some(test_dir), None);
-    assert!(
-        !result.stdout.contains("string-internal-skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "string-internal-skill");
 }
 
 #[test]
@@ -3176,11 +3060,7 @@ fn should_skip_find_skills_prompt_when_y_flag_is_passed() {
         Some(test_dir),
         None,
     );
-    assert!(
-        !result.stdout.contains("Install the find-skills skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "Install the find-skills skill");
     assert!(
         !result
             .stdout
@@ -3188,7 +3068,7 @@ fn should_skip_find_skills_prompt_when_y_flag_is_passed() {
         "{}",
         result.stdout
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
 }
 
 #[test]
@@ -3215,16 +3095,8 @@ fn should_not_install_find_skills_when_running_inside_an_agent() {
         "{}",
         result.stdout
     );
-    assert!(
-        !result.stdout.contains("Install the find-skills skill"),
-        "{}",
-        result.stdout
-    );
-    assert!(
-        !result.stdout.contains("Installing find-skills skill"),
-        "{}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "Install the find-skills skill");
+    assert_stdout_not_contains(&result, "Installing find-skills skill");
     assert!(!home
         .join(format!(
             ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}find-skills"
@@ -3235,7 +3107,7 @@ fn should_not_install_find_skills_when_running_inside_an_agent() {
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}find-skills"
         ))
         .exists());
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
 }
 
 /// upstream gitignore describe setup: source with alpha+beta, empty project.
@@ -3295,7 +3167,7 @@ fn adds_project_scoped_installed_skill_paths_to_gitignore_and_git_ignores_them()
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(
         read_text(&project.join(".gitignore")),
         "# skills:start\n/.agents/skills/alpha\n/.claude/skills/alpha\n# skills:end\n"
@@ -3327,7 +3199,7 @@ fn merges_into_existing_managed_block_works_in_copy_mode_and_survives_skills_syn
         Some(&project),
         None,
     );
-    assert_eq!(first.exit_code, 0, "{}", first.stdout);
+    assert_ok(&first);
 
     let second = cli(
         &[
@@ -3344,7 +3216,7 @@ fn merges_into_existing_managed_block_works_in_copy_mode_and_survives_skills_syn
         Some(&project),
         None,
     );
-    assert_eq!(second.exit_code, 0, "{}", second.stdout);
+    assert_ok(&second);
 
     assert_eq!(
         read_text(&project.join(".gitignore")),
@@ -3367,7 +3239,7 @@ fn merges_into_existing_managed_block_works_in_copy_mode_and_survives_skills_syn
     );
 
     let sync = cli(&["sync", "-y", "-a", "claude-code"], Some(&project), None);
-    assert_eq!(sync.exit_code, 0, "{}", sync.stdout);
+    assert_ok(&sync);
     assert_eq!(
         read_text(&project.join(".gitignore")),
         "node_modules/\n\n# skills:start\n/.agents/skills/alpha\n/.agents/skills/synced\n/.claude/skills/alpha\n/.claude/skills/beta\n/.claude/skills/synced\n# skills:end\n"
@@ -3395,7 +3267,7 @@ fn skips_folders_already_ignored_in_gitignore() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert_eq!(
         read_text(&project.join(".gitignore")),
         ".claude/skills/\n\n# skills:start\n/.agents/skills/alpha\n# skills:end\n"
@@ -3425,7 +3297,7 @@ fn does_not_touch_project_gitignore_for_global_installs() {
         Some(&project),
         Some(&env),
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(!project.join(".gitignore").exists());
 }
 
@@ -3449,7 +3321,7 @@ fn gitignore_works_with_json_and_quiet_without_polluting_output() {
         Some(&project),
         None,
     );
-    assert_eq!(json_run.exit_code, 0, "{}", json_run.stdout);
+    assert_ok(&json_run);
     let parsed = parse_json_array(&json_run.stdout);
     assert_eq!(parsed.len(), 1, "{:?}", parsed);
     assert_eq!(
@@ -3484,7 +3356,7 @@ fn gitignore_works_with_json_and_quiet_without_polluting_output() {
         Some(&project),
         None,
     );
-    assert_eq!(quiet_run.exit_code, 0, "{}", quiet_run.stdout);
+    assert_ok(&quiet_run);
     assert_eq!(quiet_run.stdout, "");
     assert_eq!(quiet_run.stderr, "");
     assert_eq!(
@@ -3512,7 +3384,7 @@ fn does_not_touch_gitignore_when_gitignore_is_not_passed() {
         Some(&project),
         None,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_ok(&result);
     assert!(!project.join(".gitignore").exists());
 }
 
@@ -3536,7 +3408,7 @@ fn gitignore_respects_config_setting_and_allows_cli_overrides() {
         Some(&project),
         None,
     );
-    assert_eq!(skipped.exit_code, 0, "{}", skipped.stdout);
+    assert_ok(&skipped);
     assert!(!project.join(".gitignore").exists());
 
     let no_config = cli(
@@ -3553,7 +3425,7 @@ fn gitignore_respects_config_setting_and_allows_cli_overrides() {
         Some(&project),
         None,
     );
-    assert_eq!(no_config.exit_code, 0, "{}", no_config.stdout);
+    assert_ok(&no_config);
     assert!(!project.join(".gitignore").exists());
 
     let from_config = cli(
@@ -3569,7 +3441,7 @@ fn gitignore_respects_config_setting_and_allows_cli_overrides() {
         Some(&project),
         None,
     );
-    assert_eq!(from_config.exit_code, 0, "{}", from_config.stdout);
+    assert_ok(&from_config);
     assert_eq!(
         read_text(&project.join(".gitignore")),
         "# skills:start\n/.agents/skills/alpha\n# skills:end\n"
@@ -3590,7 +3462,7 @@ fn gitignore_respects_config_setting_and_allows_cli_overrides() {
         Some(&project),
         None,
     );
-    assert_eq!(override_run.exit_code, 0, "{}", override_run.stdout);
+    assert_ok(&override_run);
     assert_eq!(
         read_text(&project.join(".gitignore")),
         "# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n# skills:end\n"
@@ -3642,7 +3514,7 @@ fn exclude_respects_global_local_yaml_config_unions_with_cli_and_skips_on_no_con
         Some(&project),
         Some(&env),
     );
-    assert_eq!(global_run.exit_code, 0, "{}", global_run.stdout);
+    assert_ok(&global_run);
     assert!(!project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
@@ -3686,7 +3558,7 @@ fn exclude_respects_global_local_yaml_config_unions_with_cli_and_skips_on_no_con
         Some(&project),
         Some(&env),
     );
-    assert_eq!(union_run.exit_code, 0, "{}", union_run.stdout);
+    assert_ok(&union_run);
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
@@ -3727,7 +3599,7 @@ fn exclude_respects_global_local_yaml_config_unions_with_cli_and_skips_on_no_con
         Some(&project),
         Some(&env),
     );
-    assert_eq!(no_config_run.exit_code, 0, "{}", no_config_run.stdout);
+    assert_ok(&no_config_run);
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"

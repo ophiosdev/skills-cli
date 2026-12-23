@@ -13,18 +13,13 @@
 //!   run_cli is never a TTY and the prompt loop is private); it is replaced
 //!   by the non-interactive tip branch the same code path guards. Noted as a
 //!   gap — see report.
+mod common;
 use common::*;
 use serde_json::{json, Value};
 use skills::commands::find::{parse_find_options, search_skills_api};
 use skills::sources::search::{get_search_api_base, normalize_search_owner, search_ranked_skills};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-
-mod common;
+use std::sync::{Arc, Mutex};
 
 // ---------- helpers ----------
 
@@ -36,39 +31,6 @@ fn messages(r: &skills::commands::find::ParseFindOptionsResult) -> Vec<&str> {
     r.errors.iter().map(|e| e.message.as_str()).collect()
 }
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvOverride {
-    _guard: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<OsString>)>,
-}
-
-impl EnvOverride {
-    fn new(pairs: &[(&str, String)]) -> Self {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = Vec::new();
-        for (k, v) in pairs {
-            saved.push(((*k).to_string(), std::env::var_os(k)));
-            std::env::set_var(k, v);
-        }
-        Self {
-            _guard: guard,
-            saved,
-        }
-    }
-}
-
-impl Drop for EnvOverride {
-    fn drop(&mut self) {
-        for (k, v) in self.saved.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(&k, v),
-                None => std::env::remove_var(&k),
-            }
-        }
-    }
-}
-
 fn skill_json(name: &str, installs: u64) -> Value {
     json!({
         "id": format!("owner/repo/{name}"),
@@ -78,108 +40,22 @@ fn skill_json(name: &str, installs: u64) -> Value {
     })
 }
 
-fn skills_body(skills: &[Value]) -> String {
-    json!({"skills": skills}).to_string()
-}
-
 /// Recording /api/search server. `routes` maps decoded `q` -> (status, body).
 /// Unmapped queries return 200 with no skills (upstream stubSearch default).
 fn spawn_search_server(
     routes: HashMap<String, (u16, String)>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    stream
-                        .set_read_timeout(Some(Duration::from_millis(500)))
-                        .ok();
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let target = request.split_whitespace().nth(1).unwrap_or("").to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(target.clone());
-                    let q = query_params(&target).get("q").cloned().unwrap_or_default();
-                    let (status, body) = routes
-                        .get(&q)
-                        .cloned()
-                        .unwrap_or_else(|| (200, skills_body(&[])));
-                    let reason = if status == 200 { "OK" } else { "Error" };
-                    let resp = format!(
-                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    stream.write_all(resp.as_bytes()).ok();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    out.push(b);
-                    i += 3;
-                } else {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn query_params(target: &str) -> HashMap<String, String> {
-    let query = target.split('?').nth(1).unwrap_or("");
-    let mut map = HashMap::new();
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let mut it = pair.splitn(2, '=');
-        let k = percent_decode(it.next().unwrap_or(""));
-        let v = percent_decode(it.next().unwrap_or(""));
-        map.insert(k, v);
-    }
-    map
-}
-
-fn recorded_targets(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn recorded_qs(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    recorded_targets(requests)
-        .iter()
-        .map(|t| query_params(t).get("q").cloned().unwrap_or_default())
-        .collect()
+    capture_server_paths(move |req| {
+        let q = query_params(&req.path)
+            .get("q")
+            .cloned()
+            .unwrap_or_default();
+        let (status, body) = routes
+            .get(&q)
+            .cloned()
+            .unwrap_or_else(|| (200, skills_body(&[])));
+        Resp::text(status, &body).with_header("content-type", "application/json")
+    })
 }
 
 fn names(skills: &[skills::sources::search::SearchSkill]) -> Vec<&str> {
@@ -523,11 +399,7 @@ fn cli_labels_partial_matches_in_non_interactive_output() {
         "stdout={}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains("owner/repo@next-bundle-optimizer"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "owner/repo@next-bundle-optimizer");
     assert!(
         result
             .stdout
@@ -576,11 +448,7 @@ fn cli_uses_normalized_and_sanitized_skills_api_url_for_requests_and_links() {
         "stdout={}",
         result.stdout
     );
-    assert!(
-        !result.stdout.contains("https://skills.sh"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "https://skills.sh");
     assert!(
         !result.stdout.contains('\u{1b}'),
         "stdout must not contain ESC"
@@ -599,11 +467,7 @@ fn cli_without_query_and_non_tty_prints_tip_usage_instead_of_interactive_prompt(
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Tip: if running in a coding agent"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Tip: if running in a coding agent");
     assert!(
         result
             .stdout

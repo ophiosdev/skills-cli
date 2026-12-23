@@ -6,10 +6,12 @@ use crate::sources::git_env::{
 };
 use crate::sources::gitea_host::is_gitea_host;
 use crate::sources::github_host::is_github_host;
+use std::collections::HashMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::net::Ipv6Addr;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_CLONE_TIMEOUT_MS: u64 = 300_000;
@@ -19,6 +21,10 @@ const NETWORK_GIT_PROTOCOLS: &str = "https:http:ssh:git";
 // Submodules get it only on explicit caller opt-in and `gh` never does.
 const TOP_LEVEL_GIT_PROTOCOLS: &str = "https:http:ssh:git:file";
 const MAX_SPARSE_SUBPATH_LENGTH: usize = 4096;
+const MAX_SUBMODULE_DEPTH: usize = 8;
+const MAX_SUBMODULE_WARNING_URL_LENGTH: usize = 512;
+pub const DEFAULT_SUBMODULES_POLICY: &str = "same-host";
+static ALLOW_CROSS_HOST_SUBMODULES: AtomicBool = AtomicBool::new(false);
 
 const GIT_CONFIG_OVERRIDES: &[&str] = &[
     "filter.lfs.required=false",
@@ -42,6 +48,19 @@ pub struct GitHubRepoUrl {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CloneOptions {
     pub subpath: Option<String>,
+}
+
+/// Set whether Git clone initializes submodules from any host.
+pub(crate) fn set_submodules_policy(allow_cross_host: bool) {
+    ALLOW_CROSS_HOST_SUBMODULES.store(allow_cross_host, Ordering::Relaxed);
+}
+
+fn get_submodules_policy() -> &'static str {
+    if ALLOW_CROSS_HOST_SUBMODULES.load(Ordering::Relaxed) {
+        "all"
+    } else {
+        DEFAULT_SUBMODULES_POLICY
+    }
 }
 
 type EnvPairs = Vec<(String, String)>;
@@ -115,7 +134,7 @@ fn auth_error_diag(url: &str, repo: Option<&GitHubRepoUrl>, message: &str) -> Di
                 ""
             };
             format!(
-                "Authentication failed for {url}.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add {ssh_url}\n  - Check access with: ssh -T git@{host}{gh_hint}{gitea_extra}"
+                "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add {ssh_url}\n  - Check access with: ssh -T git@{host}{gh_hint}{gitea_extra}"
             )
         }
         None => {
@@ -130,7 +149,7 @@ fn auth_error_diag(url: &str, repo: Option<&GitHubRepoUrl>, message: &str) -> Di
                 ""
             };
             format!(
-                "Authentication failed for {url}.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@{host}'\n  - For HTTPS: configure git credentials{gitea_hint}{github_hint}"
+                "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@{host}'\n  - For HTTPS: configure git credentials{gitea_hint}{github_hint}"
             )
         }
     };
@@ -286,6 +305,186 @@ fn parse_url(url: &str) -> Option<ParsedUrl> {
         hostname,
         pathname,
     })
+}
+
+fn normalized_host(host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.').to_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if host.starts_with('[') && host.ends_with(']') {
+        return host[1..host.len() - 1]
+            .parse::<Ipv6Addr>()
+            .ok()
+            .map(|address| format!("[{address}]"));
+    }
+    Some(host)
+}
+
+fn has_ambiguous_url_chars(url: &str) -> bool {
+    url.chars()
+        .any(|ch| ch == '\\' || ch.is_whitespace() || (ch as u32) <= 0x1f || ch == '\u{7f}')
+}
+
+/// Return remote host, `None` for ambiguous URLs, or empty host for local sources.
+pub fn git_remote_host(url: &str) -> Option<String> {
+    if url.trim().is_empty() {
+        return None;
+    }
+    if let Some((scheme, rest)) = url.split_once("://") {
+        if scheme.is_empty()
+            || !scheme
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic())
+            || !scheme
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+            || has_ambiguous_url_chars(url)
+        {
+            return None;
+        }
+        let scheme = scheme.to_ascii_lowercase();
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        let hostport = authority.rsplit('@').next().unwrap_or(authority);
+        if scheme == "file" {
+            return if hostport.is_empty() || hostport.eq_ignore_ascii_case("localhost") {
+                Some(String::new())
+            } else {
+                None
+            };
+        }
+        if hostport.is_empty() {
+            return None;
+        }
+        let hostname = if hostport.starts_with('[') {
+            let close = hostport.find(']')?;
+            let tail = &hostport[close + 1..];
+            if !tail.is_empty() {
+                let port = tail.strip_prefix(':')?;
+                parse_port(port)?;
+            }
+            normalized_host(&hostport[..=close])?
+        } else {
+            let host = match hostport.rsplit_once(':') {
+                Some((host, _port)) if host.contains(':') => return None,
+                Some((host, port)) => {
+                    parse_port(port)?;
+                    host
+                }
+                None => hostport,
+            };
+            normalized_host(host)?
+        };
+        if scheme == "file" {
+            return None;
+        }
+        return Some(hostname);
+    }
+
+    let trimmed = url.trim_start();
+    if trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || trimmed == "."
+        || trimmed == ".."
+        || (trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && matches!(trimmed.as_bytes()[2], b'/' | b'\\'))
+    {
+        return Some(String::new());
+    }
+    if url.starts_with('-') || has_ambiguous_url_chars(url) {
+        return None;
+    }
+    if url.split_once("::").is_some_and(|(prefix, _)| {
+        !prefix.is_empty()
+            && prefix
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-'))
+    }) {
+        return None;
+    }
+
+    let first_slash = url.find('/').unwrap_or(url.len());
+    let head = &url[..first_slash];
+    let address = match head.rsplit_once('@') {
+        Some((user, address)) if !user.is_empty() && !user.contains('@') => address,
+        Some(_) => return None,
+        None => head,
+    };
+    let host = if address.starts_with('[') {
+        let close = address.find(']')?;
+        if address.as_bytes().get(close + 1) != Some(&b':') {
+            return None;
+        }
+        normalized_host(&address[..=close])?
+    } else {
+        let (raw_host, _) = address.split_once(':')?;
+        if raw_host.is_empty() || raw_host.contains(':') || raw_host.contains('@') {
+            return None;
+        }
+        normalized_host(raw_host)?
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(host)
+}
+
+/// Check whether a submodule URL resolves to the parent repository's host.
+pub fn is_same_host_submodule_url(submodule_url: &str, repo_host: Option<&str>) -> bool {
+    let Some(repo_host) = repo_host else {
+        return false;
+    };
+    git_remote_host(submodule_url).as_deref() == Some(repo_host)
+}
+
+fn redact_submodule_url_userinfo(url: &str) -> String {
+    let start = url.find("://").map(|index| index + 3).unwrap_or(0);
+    let scheme_url = start > 0;
+    let authority_end = if scheme_url {
+        url[start..]
+            .find(['/', '?', '#'])
+            .map(|index| start + index)
+            .unwrap_or(url.len())
+    } else {
+        url.find('/').unwrap_or(url.len())
+    };
+    if authority_end <= start {
+        return url.to_string();
+    }
+    if let Some(at) = url[..authority_end].rfind('@') {
+        if at >= start {
+            let prefix = if scheme_url { &url[..start] } else { "" };
+            return format!("{prefix}{}", &url[at + 1..]);
+        }
+    }
+    if !scheme_url {
+        let first_slash = url.find('/').unwrap_or(url.len());
+        if let Some(colon) = url[..first_slash].rfind(':') {
+            if let Some(at) = url[..colon].rfind('@') {
+                return url[at + 1..].to_string();
+            }
+        }
+    }
+    url.to_string()
+}
+
+fn format_submodule_warning_url(url: &str) -> String {
+    let redacted = redact_submodule_url_userinfo(url);
+    let sanitized = crate::skills::sanitize::sanitize_metadata(&redacted);
+    if sanitized.len() <= MAX_SUBMODULE_WARNING_URL_LENGTH {
+        return sanitized;
+    }
+    let mut end = MAX_SUBMODULE_WARNING_URL_LENGTH;
+    while !sanitized.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &sanitized[..end];
+    format!("{prefix}...")
 }
 
 fn parse_port(raw: &str) -> Option<u32> {
@@ -506,6 +705,7 @@ fn safe_git_config_args() -> Vec<String> {
         args.push("-c".to_string());
         args.push(entry.to_string());
     }
+    args.extend(["-c".to_string(), "submodule.recurse=false".to_string()]);
     args
 }
 
@@ -640,7 +840,8 @@ fn exec_git_in_repo(
     for (key, value) in extra_env {
         env_set(&mut env, key, value);
     }
-    let mut full = vec!["-C".to_string(), repo_dir.to_string_lossy().into_owned()];
+    let mut full = safe_git_config_args();
+    full.extend(["-C".to_string(), repo_dir.to_string_lossy().into_owned()]);
     full.extend(args.iter().cloned());
     run_and_ensure("git", &full, &env, None, clone_timeout_ms())
 }
@@ -759,30 +960,166 @@ fn has_explicit_file_protocol_opt_in(env: &EnvPairs) -> bool {
     }
 }
 
-fn current_env_pairs() -> EnvPairs {
-    std::env::vars_os()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        })
-        .collect()
+fn read_submodule_config(
+    repo_dir: &Path,
+    extra_env: &EnvPairs,
+    source: &[String],
+    field: &str,
+) -> HashMap<String, String> {
+    let mut args = vec!["config".to_string()];
+    args.extend(source.iter().cloned());
+    args.extend([
+        "-z".to_string(),
+        "--get-regexp".to_string(),
+        format!("^submodule\\..*\\.{field}$"),
+    ]);
+    let Ok(output) = client_run(&args, extra_env, Some(repo_dir)) else {
+        return HashMap::new();
+    };
+    let mut values = HashMap::new();
+    for entry in output.split('\0') {
+        let Some((key, value)) = entry.split_once('\n') else {
+            continue;
+        };
+        if !key.starts_with("submodule.") {
+            continue;
+        }
+        if let Some(name) = key
+            .strip_prefix("submodule.")
+            .and_then(|key| key.strip_suffix(&format!(".{field}")))
+        {
+            values.insert(name.to_string(), value.to_string());
+        }
+    }
+    values
 }
 
-fn initialize_submodules(repo_dir: &Path, extra_env: Option<&EnvPairs>) {
+fn submodule_warning(url: &str) {
+    crate::diagnostics::warn(&Diagnostic::new(
+        "SKILLS_SUBMODULE_OTHER_HOST",
+        format!(
+            "Skipping Git submodule on a different host than the repository: {}",
+            format_submodule_warning_url(url)
+        ),
+    ));
+}
+
+fn update_same_host_submodules(
+    repo_dir: &Path,
+    repo_host: Option<&str>,
+    depth: usize,
+    extra_env: &EnvPairs,
+) -> std::result::Result<(), Failure> {
+    if depth > MAX_SUBMODULE_DEPTH || !path_exists(&repo_dir.join(".gitmodules")) {
+        return Ok(());
+    }
+    let mut init_env = extra_env.clone();
+    if !has_explicit_file_protocol_opt_in(&git_env_for_other_repo()) {
+        env_set(&mut init_env, "GIT_ALLOW_PROTOCOL", NETWORK_GIT_PROTOCOLS);
+    }
+    client_run(
+        &["submodule".to_string(), "init".to_string()],
+        &init_env,
+        Some(repo_dir),
+    )?;
+    let urls = read_submodule_config(repo_dir, &init_env, &["--local".to_string()], "url");
+    if urls.is_empty() {
+        return Ok(());
+    }
+    let paths = read_submodule_config(
+        repo_dir,
+        &init_env,
+        &["-f".to_string(), ".gitmodules".to_string()],
+        "path",
+    );
+    let declared_urls = read_submodule_config(
+        repo_dir,
+        &init_env,
+        &["-f".to_string(), ".gitmodules".to_string()],
+        "url",
+    );
+
+    let mut allowed_paths = Vec::new();
+    let mut names: Vec<String> = urls.keys().cloned().collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        let url = urls.get(&name).map(String::as_str).unwrap_or("");
+        let Some(path) = paths.get(&name).map(String::as_str) else {
+            continue;
+        };
+        if is_same_host_submodule_url(url, repo_host) {
+            allowed_paths.push(path.to_string());
+        } else {
+            let remove_args = vec![
+                "config".to_string(),
+                "--local".to_string(),
+                "--remove-section".to_string(),
+                format!("submodule.{name}"),
+            ];
+            let _ = client_run(&remove_args, extra_env, Some(repo_dir));
+            let disable_args = vec![
+                "config".to_string(),
+                "--local".to_string(),
+                format!("submodule.{name}.active"),
+                "false".to_string(),
+            ];
+            let _ = client_run(&disable_args, extra_env, Some(repo_dir));
+            let warning_url = declared_urls.get(&name).map(String::as_str).unwrap_or(url);
+            submodule_warning(warning_url);
+        }
+    }
+    if allowed_paths.is_empty() {
+        return Ok(());
+    }
+
+    let mut args = vec![
+        "submodule".to_string(),
+        "update".to_string(),
+        "--depth".to_string(),
+        "1".to_string(),
+        "--".to_string(),
+    ];
+    args.extend(allowed_paths.iter().cloned());
+    client_run(&args, extra_env, Some(repo_dir))?;
+
+    let repo_root = crate::utils::paths::resolve_lexical(repo_dir);
+    for path in allowed_paths {
+        let path = Path::new(&path);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            continue;
+        }
+        let submodule_dir = crate::utils::paths::resolve_lexical(&repo_dir.join(path));
+        if submodule_dir == repo_root || !submodule_dir.starts_with(&repo_root) {
+            continue;
+        }
+        update_same_host_submodules(&submodule_dir, repo_host, depth + 1, extra_env)?;
+    }
+    Ok(())
+}
+
+fn initialize_submodules(
+    repo_dir: &Path,
+    repo_url: &str,
+    extra_env: Option<&EnvPairs>,
+    policy: &str,
+) {
     // Real clones always create `.git`; skip spawning `git submodule update`
     // when the cloned repository declares no `.gitmodules`.
     if path_exists(&repo_dir.join(".git")) && !path_exists(&repo_dir.join(".gitmodules")) {
         return;
     }
-    let extra_owned: EnvPairs = extra_env.cloned().unwrap_or_default();
-    let mut combined = current_env_pairs();
-    for (key, value) in &extra_owned {
-        env_set(&mut combined, key, value);
+    let mut sub_extra = git_env_for_other_repo();
+    if let Some(extra_env) = extra_env {
+        for (key, value) in extra_env {
+            env_set(&mut sub_extra, key, value);
+        }
     }
-    let allow_file = has_explicit_file_protocol_opt_in(&combined);
-    let mut sub_extra = extra_owned;
+    let allow_file = has_explicit_file_protocol_opt_in(&sub_extra);
     env_set(
         &mut sub_extra,
         "GIT_ALLOW_PROTOCOL",
@@ -792,18 +1129,34 @@ fn initialize_submodules(repo_dir: &Path, extra_env: Option<&EnvPairs>) {
             NETWORK_GIT_PROTOCOLS
         },
     );
-    let args: Vec<String> = [
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--depth",
-        "1",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    if client_run(&args, &sub_extra, Some(repo_dir)).is_err() {
+    env_set(&mut sub_extra, "GIT_LITERAL_PATHSPECS", "1");
+    if policy == "all" {
+        let args: Vec<String> = [
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--depth",
+            "1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        if client_run(&args, &sub_extra, Some(repo_dir)).is_err() {
+            eprintln!(
+                "Warning: failed to initialize Git submodules; installed skills may be incomplete."
+            );
+        }
+        return;
+    }
+    if update_same_host_submodules(
+        repo_dir,
+        git_remote_host(repo_url).as_deref(),
+        0,
+        &sub_extra,
+    )
+    .is_err()
+    {
         eprintln!(
             "Warning: failed to initialize Git submodules; installed skills may be incomplete."
         );
@@ -1066,6 +1419,7 @@ fn clone_into_temp_dir(
     reference: Option<&str>,
     options: &CloneOptions,
 ) -> Result<PathBuf> {
+    let submodules_policy = get_submodules_policy();
     if starts_with_ignore_case(url, "ext::") {
         return Err(unsupported_transport("ext"));
     }
@@ -1077,7 +1431,7 @@ fn clone_into_temp_dir(
     let temp_dir = mkdtemp_skills()?;
     if let Some(sparse_subpath) = normalize_sparse_subpath(options.subpath.as_deref()) {
         if try_sparse_clone(url, &temp_dir, &sparse_subpath, reference) {
-            initialize_submodules(&temp_dir, None);
+            initialize_submodules(&temp_dir, url, None, submodules_policy);
             return Ok(temp_dir);
         }
     }
@@ -1112,7 +1466,7 @@ fn clone_into_temp_dir(
     };
     match client_clone(url, &temp_dir, &primary_args_options, &primary_extra) {
         Ok(()) => {
-            initialize_submodules(&temp_dir, None);
+            initialize_submodules(&temp_dir, url, None, submodules_policy);
             Ok(temp_dir)
         }
         Err(error) => {
@@ -1126,7 +1480,7 @@ fn clone_into_temp_dir(
             {
                 reset_temp_dir(&temp_dir);
                 if clone_at_sha(url, reference, &temp_dir, None).is_ok() {
-                    initialize_submodules(&temp_dir, None);
+                    initialize_submodules(&temp_dir, url, None, submodules_policy);
                     return Ok(temp_dir);
                 }
                 // Fall through to standard error handling below.
@@ -1144,7 +1498,7 @@ fn clone_into_temp_dir(
                     reset_temp_dir(&temp_dir);
                     let gh_result = try_gh_clone(&repo_info, &temp_dir, reference);
                     if matches!(gh_result, Ok(true)) {
-                        initialize_submodules(&temp_dir, None);
+                        initialize_submodules(&temp_dir, url, None, submodules_policy);
                         return Ok(temp_dir);
                     }
 
@@ -1180,7 +1534,12 @@ fn clone_into_temp_dir(
                         }
                     };
                     if ssh_result.is_ok() {
-                        initialize_submodules(&temp_dir, Some(&ssh_env));
+                        initialize_submodules(
+                            &temp_dir,
+                            &repo_info.ssh_url,
+                            Some(&ssh_env),
+                            submodules_policy,
+                        );
                         return Ok(temp_dir);
                     }
                     // Fall through to the targeted auth error below.
@@ -1397,4 +1756,31 @@ pub fn cleanup_temp_dir(dir: &std::path::Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod submodule_warning_tests {
+    use super::format_submodule_warning_url;
+
+    #[test]
+    fn warning_urls_redact_userinfo_and_bound_length() {
+        for (url, expected) in [
+            (
+                "https://user:secret@example.com/repo.git",
+                "https://example.com/repo.git",
+            ),
+            (
+                "git@user:secret@example.com:org/repo.git",
+                "example.com:org/repo.git",
+            ),
+        ] {
+            let formatted = format_submodule_warning_url(url);
+            assert_eq!(formatted, expected);
+            assert!(!formatted.contains("secret"));
+        }
+        let long = format!("https://example.com/{}", "a".repeat(1_000));
+        let formatted = format_submodule_warning_url(&long);
+        assert!(formatted.ends_with("..."));
+        assert!(formatted.chars().count() <= 515);
+    }
 }

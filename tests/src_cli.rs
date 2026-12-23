@@ -46,6 +46,17 @@ fn version_is_semver() {
 }
 
 #[test]
+fn version_matches_package_version() {
+    // The snapshot clone is local-only (see PROCESS.md): only compare when present.
+    let Ok(raw) = std::fs::read_to_string("referenences/vendor/skills/package.json") else {
+        return;
+    };
+    let version = run_cli_output(&["--version"], None);
+    let package: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(version.trim(), package["version"].as_str().unwrap());
+}
+
+#[test]
 fn no_arguments_shows_banner_examples() {
     let result = run_cli(&[], None, None, None, None);
     let output = strip_logo(&result.stdout);
@@ -119,14 +130,14 @@ fn subcommand_help_short_circuits_handlers() {
 #[test]
 fn remove_help_uses_remove_screen() {
     let result = run_cli(&["remove", "--help"], None, None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("skills remove"));
 }
 
 #[test]
 fn update_help_does_not_run_update_flow() {
     let result = run_cli(&["update", "--help"], None, None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(!result.stdout.contains("Checking for skill updates"));
     assert!(!result.stderr.contains("Checking for skill updates"));
 }

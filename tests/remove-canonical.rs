@@ -45,10 +45,6 @@ fn setup_canonical(
     (canonical, claude, continue_path)
 }
 
-fn gone(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err()
-}
-
 fn present_link_or_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
         .map(|m| m.file_type().is_symlink() || m.is_dir())

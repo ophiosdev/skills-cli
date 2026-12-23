@@ -14,6 +14,7 @@
 //! `TryBlobInstallOptions::default()` unchanged. Git blob SHAs for the
 //! tree fixture are computed with `git hash-object` (the upstream test's
 //! `createHash('sha1')` equivalent), as in other blob test ports.
+mod common;
 
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{
@@ -21,18 +22,13 @@ use skills::sources::blob::{
     TryBlobInstallOptions,
 };
 use skills::sources::skills_sh::parse_skills_sh_paths;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, MAIN_SEPARATOR};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Helpers mirroring the upstream test file
 // ---------------------------------------------------------------------------
 
+use common::{env_guard, git_blob_sha};
 fn skill_md(name: &str) -> String {
     format!("---\nname: {name}\ndescription: {name} description\n---\n\n# {name}\n")
 }
@@ -307,147 +303,7 @@ fn find_paths_includes_skills_in_extra_containers_with_container_depth() {
 // tryBlobInstall — skills.sh.json paths (2): localhost server + env guard
 // ---------------------------------------------------------------------------
 
-struct Resp {
-    status: u16,
-    body: String,
-}
-
-impl Resp {
-    fn json(status: u16, body: serde_json::Value) -> Self {
-        Self {
-            status,
-            body: body.to_string(),
-        }
-    }
-    fn text(status: u16, body: &str) -> Self {
-        Self {
-            status,
-            body: body.to_string(),
-        }
-    }
-}
-
-struct Server {
-    base: String,
-    requests: Arc<Mutex<Vec<String>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Server {
-    fn start<F: Fn(&str) -> Resp + Send + 'static>(handler: F) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let recorded = requests.clone();
-        let stop = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let raw = String::from_utf8_lossy(&buf).into_owned();
-                    let path = raw
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
-                    recorded
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(path.clone());
-                    let resp = handler(&path);
-                    let out = format!(
-                        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        resp.status,
-                        resp.body.len(),
-                        resp.body
-                    );
-                    let _ = stream.write_all(out.as_bytes());
-                    let _ = stream.flush();
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            requests,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn recorded(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<std::ffi::OsString>)>,
-}
-
-fn env_guard(pairs: &[(&str, Option<String>)]) -> EnvGuard {
-    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved: Vec<(String, Option<std::ffi::OsString>)> = Vec::new();
-    for (key, value) in pairs {
-        if !saved.iter().any(|(k, _)| k == key) {
-            saved.push((key.to_string(), std::env::var_os(key)));
-        }
-        match value {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
-    }
-    EnvGuard { _lock: lock, saved }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in &self.saved {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+use common::{Resp, TestServer as Server};
 
 fn blob_env(base: &str) -> Vec<(&str, Option<String>)> {
     vec![
@@ -459,25 +315,6 @@ fn blob_env(base: &str) -> Vec<(&str, Option<String>)> {
         ("GH_TOKEN", None),
         ("GH_HOST", None),
     ]
-}
-
-/// `git hash-object` — the upstream test's sha1(`blob <len>\0<contents>`).
-fn git_blob_sha(contents: &str) -> String {
-    let mut child = Command::new("git")
-        .args(["hash-object", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("git hash-object");
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "git hash-object failed");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 fn tree_json(tree: &RepoTree) -> serde_json::Value {
@@ -517,7 +354,8 @@ fn try_blob_install_reads_skills_sh_json_from_the_tree_and_discovers_declared_pa
         }
     }
     let tree_body = tree_json(&tree);
-    let server = Server::start(move |path| {
+    let server = Server::start(move |req| {
+        let path = &req.path;
         let bare = path.split('?').next().unwrap_or(path);
         if bare.contains("/git/trees/") {
             Resp::json(200, tree_body.clone())
@@ -548,7 +386,7 @@ fn try_blob_install_reads_skills_sh_json_from_the_tree_and_discovers_declared_pa
         .expect("blob install result");
     let mut repo_paths: Vec<String> = result.skills.iter().map(|s| s.repo_path.clone()).collect();
     repo_paths.sort();
-    let recorded = server.recorded();
+    let recorded = server.paths();
     drop(_guard);
     drop(server);
 
@@ -595,7 +433,8 @@ fn try_blob_install_reads_skills_sh_json_from_the_tree_and_discovers_declared_pa
 fn try_blob_install_does_not_fetch_skills_sh_json_when_the_tree_does_not_contain_it() {
     let tree = make_tree(&["skills/standard/SKILL.md"]);
     let tree_body = tree_json(&tree);
-    let server = Server::start(move |path| {
+    let server = Server::start(move |req| {
+        let path = &req.path;
         let bare = path.split('?').next().unwrap_or(path);
         if bare.contains("/git/trees/") {
             Resp::json(200, tree_body.clone())
@@ -631,7 +470,7 @@ fn try_blob_install_does_not_fetch_skills_sh_json_when_the_tree_does_not_contain
         &TryBlobInstallOptions::default(),
     )
     .expect("try blob install");
-    let recorded = server.recorded();
+    let recorded = server.paths();
     drop(_guard);
     drop(server);
 

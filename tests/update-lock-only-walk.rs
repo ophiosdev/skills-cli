@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -7,31 +8,6 @@ use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
 const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\n# alpha\n";
-
-fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
-}
-
-fn is_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for entry in fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        let target = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(entries) = fs::read_dir(dir) {
@@ -160,6 +136,46 @@ impl Fx {
         )
     }
 
+    fn add_env(&self, env: &HashMap<String, String>) -> CliResult {
+        run_cli(
+            &[
+                "add",
+                &self.repo_url,
+                "--skill",
+                "alpha",
+                "-a",
+                "claude-code",
+                "-y",
+            ],
+            Some(&self.project),
+            Some(env),
+            None,
+            None,
+        )
+    }
+
+    fn prune_env(&self, env: &HashMap<String, String>) -> CliResult {
+        run_cli(
+            &["update", "-p", "-y", "--prune"],
+            Some(&self.project),
+            Some(env),
+            None,
+            None,
+        )
+    }
+
+    fn assert_locked(&self, name: &str) {
+        assert!(self.lock_skills().get(name).is_some());
+    }
+
+    fn assert_not_locked(&self, name: &str) {
+        assert!(self.lock_skills().get(name).is_none());
+    }
+
+    fn assert_project_path_exists(&self, rel: &str) {
+        assert!(self.project.join(rel).exists());
+    }
+
     fn lock(&self) -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(self.project.join("skills-lock.json")).unwrap())
             .unwrap()
@@ -180,7 +196,7 @@ fn does_not_warn_about_a_broken_skill_md_outside_the_lock() {
     let fx = Fx::new();
     assert_eq!(fx.add().exit_code, 0);
     let result = fx.update();
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("All project skills are up to date"));
     assert!(!format!("{}\n{}", result.stdout, result.stderr).contains("YAML parse error"));
 }
@@ -197,7 +213,7 @@ fn still_updates_the_skill_recorded_in_the_lock() {
     );
     fx.commit_repo("update alpha");
     let result = fx.update();
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("Updated alpha"));
     assert!(fs::read_to_string(fx.project.join(format!(
         ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
@@ -217,7 +233,7 @@ fn falls_back_to_discovery_when_a_locked_skill_path_is_missing() {
     .unwrap();
     fx.commit_repo("move alpha");
     let result = fx.update();
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("Updated alpha"));
     assert_eq!(
         fx.lock_skills()["alpha"]["skillPath"].as_str(),
@@ -244,7 +260,7 @@ fn falls_back_to_discovery_when_a_locked_skill_no_longer_parses() {
     );
     fx.commit_repo("break alpha, add copy");
     let result = fx.update();
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("Updated alpha"));
     assert_eq!(
         fx.lock_skills()["alpha"]["skillPath"].as_str(),
@@ -275,7 +291,7 @@ fn prunes_an_unchanged_deleted_skill_only_when_prune_is_requested() {
     assert_eq!(fx.add().exit_code, 0);
     fx.remove_upstream_skills();
     let result = fx.prune();
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(!result.stdout.contains("skills update -p --prune"));
     assert!(!fx
         .project
@@ -289,7 +305,7 @@ fn prunes_an_unchanged_deleted_skill_only_when_prune_is_requested() {
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
         ))
         .exists());
-    assert!(fx.lock_skills().get("alpha").is_none());
+    fx.assert_not_locked("alpha");
 }
 
 #[cfg(unix)]
@@ -315,13 +331,10 @@ fn keeps_the_lock_and_canonical_copy_when_an_agent_path_cannot_be_removed() {
         None,
         None,
     );
-    assert_eq!(installed.exit_code, 0);
-    assert!(fx
-        .project
-        .join(format!(
-            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
+    assert_ok(&installed);
+    fx.assert_project_path_exists(&format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
     fx.remove_upstream_skills();
     let agent_dir = fx.project.join(format!(".claude{MAIN_SEPARATOR}skills"));
     fs::set_permissions(&agent_dir, fs::Permissions::from_mode(0o555)).unwrap();
@@ -329,17 +342,14 @@ fn keeps_the_lock_and_canonical_copy_when_an_agent_path_cannot_be_removed() {
     fs::set_permissions(&agent_dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(result.exit_code, 1);
     assert!(format!("{}{}", result.stdout, result.stderr).contains("Failed to remove"));
-    assert!(fx
-        .project
-        .join(format!(
-            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("alpha");
 
     assert_eq!(fx.prune().exit_code, 0);
     assert!(!agent_dir.join("alpha").exists());
-    assert!(fx.lock_skills().get("alpha").is_none());
+    fx.assert_not_locked("alpha");
 }
 
 #[cfg(unix)]
@@ -355,7 +365,7 @@ fn keeps_a_skill_with_changed_file_mode_bits() {
     let result = fx.prune();
     assert!(result.stderr.contains("local changes"), "{}", result.stderr);
     assert!(installed.exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -413,13 +423,7 @@ fn keeps_a_tracked_skill_when_the_current_git_submodule_cannot_be_checked_out() 
         &file_url(&fx.root_path.join("unavailable-pack")),
     ]);
     fx.commit_repo("Change team pack URL");
-    let result = run_cli(
-        &["update", "-p", "-y", "--prune"],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
+    let result = fx.prune_env(&env);
 
     assert!(
         result
@@ -428,13 +432,10 @@ fn keeps_a_tracked_skill_when_the_current_git_submodule_cannot_be_checked_out() 
         "{}",
         result.stderr
     );
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}team-skill{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("team-skill").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}team-skill{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("team-skill");
 }
 
 #[test]
@@ -467,7 +468,7 @@ fn keeps_content_ignored_by_the_lock_hash(file: &str) {
     let result = fx.prune();
     assert!(result.stderr.contains("cannot prune"), "{}", result.stderr);
     assert_eq!(fs::read_to_string(&saved).unwrap(), "local data");
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -499,7 +500,7 @@ fn keeps_a_change_to_line_endings_even_though_the_lock_hash_normalizes_them() {
     let result = fx.prune();
     assert!(result.stderr.contains("cannot prune"), "{}", result.stderr);
     assert_eq!(fs::read_to_string(&installed).unwrap(), content);
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -519,7 +520,7 @@ fn keeps_all_copies_if_another_agent_has_a_locally_modified_copy() {
     assert!(result.stderr.contains("cannot prune"), "{}", result.stderr);
     assert!(canonical.join("SKILL.md").exists());
     assert_eq!(fs::read_to_string(other.join("notes.md")).unwrap(), "keep");
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[cfg(unix)]
@@ -537,7 +538,7 @@ fn keeps_a_skill_containing_a_symlink() {
     assert!(
         installed.join("link").exists() || fs::symlink_metadata(installed.join("link")).is_ok()
     );
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[cfg(unix)]
@@ -568,49 +569,26 @@ fn keeps_an_install_path_whose_parent_resolves_outside_the_project() {
     assert!(outside
         .join(format!("alpha{MAIN_SEPARATOR}SKILL.md"))
         .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[test]
 fn keeps_a_project_install_that_shares_a_path_with_global_skills() {
     let fx = Fx::new();
     let env = env_of(&[("HOME", fx.project.to_str().unwrap())]);
-    let added = run_cli(
-        &[
-            "add",
-            &fx.repo_url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y",
-        ],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
-    assert_eq!(added.exit_code, 0);
+    let added = fx.add_env(&env);
+    assert_ok(&added);
     fx.remove_upstream_skills();
-    let result = run_cli(
-        &["update", "-p", "-y", "--prune"],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
+    let result = fx.prune_env(&env);
     assert!(
         result.stderr.contains("shared with global skills"),
         "{}",
         result.stderr
     );
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("alpha");
 }
 
 #[cfg(unix)]
@@ -620,22 +598,8 @@ fn keeps_a_project_install_linked_from_a_global_agent_directory() {
     let home_path = fx.root_path.join("home");
     fs::create_dir_all(home_path.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
     let env = env_of(&[("HOME", home_path.to_str().unwrap())]);
-    let added = run_cli(
-        &[
-            "add",
-            &fx.repo_url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y",
-        ],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
-    assert_eq!(added.exit_code, 0);
+    let added = fx.add_env(&env);
+    assert_ok(&added);
     let installed = fx.project.join(format!(
         ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
     ));
@@ -647,20 +611,14 @@ fn keeps_a_project_install_linked_from_a_global_agent_directory() {
     )
     .unwrap();
     fx.remove_upstream_skills();
-    let result = run_cli(
-        &["update", "-p", "-y", "--prune"],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
+    let result = fx.prune_env(&env);
     assert!(
         result.stderr.contains("shared with global skills"),
         "{}",
         result.stderr
     );
     assert!(installed.join("SKILL.md").exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_locked("alpha");
 }
 
 #[cfg(unix)]
@@ -670,22 +628,8 @@ fn keeps_a_project_install_when_a_global_link_cannot_be_resolved() {
     let home_path = fx.root_path.join("home");
     fs::create_dir_all(home_path.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
     let env = env_of(&[("HOME", home_path.to_str().unwrap())]);
-    let added = run_cli(
-        &[
-            "add",
-            &fx.repo_url,
-            "--skill",
-            "alpha",
-            "-a",
-            "claude-code",
-            "-y",
-        ],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
-    assert_eq!(added.exit_code, 0);
+    let added = fx.add_env(&env);
+    assert_ok(&added);
     symlink(
         fx.root_path.join("missing"),
         home_path.join(format!(
@@ -694,13 +638,7 @@ fn keeps_a_project_install_when_a_global_link_cannot_be_resolved() {
     )
     .unwrap();
     fx.remove_upstream_skills();
-    let result = run_cli(
-        &["update", "-p", "-y", "--prune"],
-        Some(&fx.project),
-        Some(&env),
-        None,
-        None,
-    );
+    let result = fx.prune_env(&env);
     assert!(
         result
             .stderr
@@ -708,13 +646,10 @@ fn keeps_a_project_install_when_a_global_link_cannot_be_resolved() {
         "{}",
         result.stderr
     );
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -735,13 +670,10 @@ fn keeps_a_deleted_skill_when_the_original_commit_is_unavailable() {
         "{}",
         result.stderr
     );
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -764,12 +696,9 @@ fn keeps_the_files_when_two_lock_keys_resolve_to_the_same_install_name() {
         "{}",
         result.stderr
     );
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
     let lock = fx.lock_skills();
     let mut keys: Vec<&str> = lock
         .as_object()
@@ -793,17 +722,14 @@ fn does_not_delete_anything_for_check_prune() {
         None,
         None,
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result
         .stdout
         .contains("appear to have been deleted upstream"));
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -819,13 +745,10 @@ fn does_not_mistake_an_invalid_upstream_skill_md_for_deletion() {
     fx.commit_repo("break alpha");
     let result = fx.prune();
     assert!(result.stderr.contains("cannot prune"), "{}", result.stderr);
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
-    assert!(fx.lock_skills().get("alpha").is_some());
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+    ));
+    fx.assert_locked("alpha");
 }
 
 #[test]
@@ -854,7 +777,7 @@ fn does_not_prune_other_skills_from_the_same_source_when_updating_one_name() {
         None,
         None,
     );
-    assert_eq!(installed.exit_code, 0);
+    assert_ok(&installed);
     fx.remove_upstream_skills();
 
     run_cli(
@@ -865,14 +788,11 @@ fn does_not_prune_other_skills_from_the_same_source_when_updating_one_name() {
         None,
     );
 
-    assert!(fx.lock_skills().get("alpha").is_none());
-    assert!(fx.lock_skills().get("beta").is_some());
-    assert!(fx
-        .project
-        .join(format!(
-            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
-        ))
-        .exists());
+    fx.assert_not_locked("alpha");
+    fx.assert_locked("beta");
+    fx.assert_project_path_exists(&format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+    ));
 }
 
 #[cfg(unix)]
@@ -1008,7 +928,7 @@ fn updates_a_generic_git_skill_from_its_locked_path_despite_a_same_name_mirror()
         None,
         None,
     );
-    assert_eq!(added.exit_code, 0);
+    assert_ok(&added);
     assert_eq!(
         fx.lock_skills()["alpha"]["skillPath"].as_str(),
         Some("skills/alpha/SKILL.md")
@@ -1037,7 +957,7 @@ fn updates_a_generic_git_skill_from_its_locked_path_despite_a_same_name_mirror()
     let result = fx.update();
     let output = format!("{}\n{}", result.stdout, result.stderr);
 
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(!output.contains("Multiple current paths match"), "{output}");
     assert!(!output.contains("YAML parse error"), "{output}");
     assert!(result.stdout.contains("Updated alpha"));

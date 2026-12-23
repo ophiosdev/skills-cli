@@ -18,6 +18,7 @@
 //!   (upstream: Option<DownloadedSource>, null for plain URLs — asserted is_err),
 //!   prepare_notion_pack_source() takes no options (upstream: {yes, runNtn,
 //!   download, discover}) and PreparedNotionPackSource lacks root/temp dirs.
+mod common;
 use common::*;
 use serde_json::{json, Value};
 use skills::commands::notion_test::{
@@ -28,14 +29,8 @@ use skills::commands::notion_test::{
 };
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-
-mod common;
+use std::path::{PathBuf, MAIN_SEPARATOR};
+use std::sync::{Arc, Mutex};
 
 const PAGE_ID: &str = "c169bd0a-546a-45d4-8344-ffacad25d763";
 const A64: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -43,46 +38,6 @@ const B64: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 const C64: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
 // ---------- env / fake ntn helpers ----------
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvOverride {
-    _guard: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<OsString>)>,
-}
-
-impl EnvOverride {
-    fn new(pairs: &[(&str, String)]) -> Self {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = Vec::new();
-        for (k, v) in pairs {
-            saved.push(((*k).to_string(), std::env::var_os(k)));
-            std::env::set_var(k, v);
-        }
-        Self {
-            _guard: guard,
-            saved,
-        }
-    }
-}
-impl Drop for EnvOverride {
-    fn drop(&mut self) {
-        for (k, v) in self.saved.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(&k, v),
-                None => std::env::remove_var(&k),
-            }
-        }
-    }
-}
-
-fn chmod_755(_path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-}
 
 fn list_response(results: Value, has_more: bool, next_cursor: Option<&str>) -> String {
     json!({
@@ -168,67 +123,10 @@ fn route_script(cases: &str) -> String {
 
 // ---------- archive server / tar helpers ----------
 
-fn make_tgz(files: &[(&str, &str)]) -> Vec<u8> {
-    let stage = tempfile::tempdir().unwrap();
-    for (rel, content) in files {
-        write_file(&stage.path().join(rel), content);
-    }
-    // Archive lives outside the staged tree so tar does not include itself.
-    let out_dir = tempfile::tempdir().unwrap();
-    let archive = out_dir.path().join("out.tgz");
-    let status = std::process::Command::new("tar")
-        .args([
-            "-czf",
-            archive.to_str().unwrap(),
-            "-C",
-            stage.path().to_str().unwrap(),
-            ".",
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success(), "tar failed");
-    std::fs::read(&archive).unwrap()
-}
-
 fn spawn_archive_server(body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    stream
-                        .set_read_timeout(Some(Duration::from_millis(500)))
-                        .ok();
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    if let Some(target) = request.split_whitespace().nth(1) {
-                        captured
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(target.to_string());
-                    }
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    stream.write_all(resp.as_bytes()).ok();
-                    stream.write_all(&body).ok();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
+    capture_server_paths(move |_req| {
+        Resp::bytes(200, body.clone()).with_header("content-type", "application/gzip")
+    })
 }
 
 fn pack(id: &str, name: &str, version_id: &str) -> NotionPack {
@@ -955,21 +853,9 @@ fn cli_lists_packs_from_fake_ntn_on_path() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Company-wide"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Draft Skills"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Draft plugin pack"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Company-wide");
+    assert_stdout_contains(&result, "Draft Skills");
+    assert_stdout_contains(&result, "Draft plugin pack");
     let calls = fake.calls();
     assert!(
         calls.iter().any(|c| c

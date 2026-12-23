@@ -27,7 +27,6 @@
 //!   asserted instead: filtering is the only hide/show mechanism, it
 //!   reveals matches anywhere in the list, clearing the query (empty
 //!   string) restores every item, and filtering never mutates its input.
-mod common;
 use skills::ui::search_multiselect::{
     build_search_entries, filter_search_items, get_select_all_state, toggle_all_items,
     toggle_search_entry, SearchEntry, SearchItem,

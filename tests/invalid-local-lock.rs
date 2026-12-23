@@ -81,7 +81,7 @@ fn global_add_ignores_project_lock() {
         None,
         None,
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(home
         .join(format!(
             ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
@@ -134,7 +134,7 @@ fn sync_refuses_invalid_local_lock() {
 fn list_warns_and_still_lists_installed_skills() {
     let (_root, _, project, lock) = setup();
     let result = run_cli(&["list"], Some(&project), None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stderr.contains(&format!(
         "Warning: [SKILLS_INVALID_LOCAL_LOCK] Invalid {}",
         lock.display()
@@ -155,7 +155,7 @@ fn add_treats_invalid_source_repo_lock_as_empty() {
         None,
         None,
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(project
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"

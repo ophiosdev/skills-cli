@@ -7,12 +7,9 @@ use skills::lock::local::{compute_skill_file_hash, compute_skill_folder_hash, re
 use skills::sources::parser::{parse_source, ParseSourceOptions};
 use skills::types::{AgentType, InstallMode};
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 // upstream mocks `cloneRepo` (returns the local repo dir), stubs global fetch for
 // the GitHub trees/commits/raw/download endpoints, and calls runAdd /
@@ -56,20 +53,6 @@ struct Fixture {
     project: PathBuf,
     supporting_path: String,
     root_skill: bool,
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 fn make_fixture(skill_path: &str) -> Fixture {
@@ -191,41 +174,16 @@ fn raw_file(state: &ServerState, path: &str) -> Option<String> {
 }
 
 fn spawn_server(state: Arc<ServerState>) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request.clone());
-                    let (status, content_type, body) = respond(&state, &path);
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
+    capture_server(move |req| {
+        let (status, content_type, body) = respond(&state, &req.path);
+        let code: u16 = status
+            .split_whitespace()
+            .next()
+            .unwrap_or("200")
+            .parse()
+            .unwrap_or(200);
+        Resp::text(code, &body).with_header("content-type", content_type)
+    })
 }
 
 fn respond(state: &ServerState, path: &str) -> (&'static str, &'static str, String) {

@@ -1,3 +1,5 @@
+mod common;
+use common::current_umask;
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, InstallOptions,
 };
@@ -76,16 +78,6 @@ fn list_modes(dir: &Path) -> BTreeMap<String, u32> {
             (rel, mode)
         })
         .collect()
-}
-
-#[cfg(unix)]
-fn current_umask() -> u32 {
-    let out = std::process::Command::new("sh")
-        .args(["-c", "umask"])
-        .output()
-        .expect("run umask");
-    let text = String::from_utf8_lossy(&out.stdout);
-    u32::from_str_radix(text.trim(), 8).expect("parse umask")
 }
 
 fn install_both(
