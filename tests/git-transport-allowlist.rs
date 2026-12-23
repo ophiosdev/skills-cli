@@ -30,6 +30,17 @@ const ENV_KEYS: &[&str] = &[
     "XDG_CONFIG_HOME",
 ];
 
+/// Forward slashes only: backslash file URLs are ambiguous by design
+/// (upstream pathToFileURL form), unlike raw Windows path displays.
+fn file_url(path: &Path) -> String {
+    let text = path.display().to_string().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
+}
+
 struct SubmodulesPolicyReset;
 
 impl Drop for SubmodulesPolicyReset {
@@ -238,7 +249,7 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
     .expect("write parent SKILL.md");
     git_in(&parent, &["add", "."], &git_env);
     git_in(&parent, &["commit", "-q", "-m", "parent"], &git_env);
-    let child_url = format!("file://{}", child.display());
+    let child_url = file_url(&child);
     git_in(
         &parent,
         &["submodule", "add", "-q", &child_url, "vendor"],
@@ -254,7 +265,7 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
         &root_path.join("empty.gitconfig").to_string_lossy(),
     );
     env.set("GIT_CONFIG_NOSYSTEM", "1");
-    let parent_url = format!("file://{}", parent.display());
+    let parent_url = file_url(&parent);
 
     // The top-level file:// clone succeeds, but its file: submodule is skipped.
     let clone_dir = clone_repo(&parent_url, None, &CloneOptions::default())
@@ -341,7 +352,7 @@ fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodul
     write_file(&mid.join("mid.txt"), "same-host data");
     git_in(&mid, &["add", "."], &git_env);
     git_in(&mid, &["commit", "-q", "-m", "mid"], &git_env);
-    let leaf_url = format!("file://{}", leaf.display());
+    let leaf_url = file_url(&leaf);
     git_in(
         &mid,
         &["submodule", "add", "-q", &leaf_url, "nested/leaf"],
@@ -402,7 +413,7 @@ fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodul
     );
     git_in(&parent, &["add", "."], &git_env);
     git_in(&parent, &["commit", "-q", "-m", "parent"], &git_env);
-    let mid_url = format!("file://{}", mid.display());
+    let mid_url = file_url(&mid);
     git_in(
         &parent,
         &["submodule", "add", "-q", &mid_url, "vendor/mid"],
@@ -438,13 +449,7 @@ fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodul
     let warning_sink = Arc::clone(&warnings);
     let clone_dir = skills::diagnostics::with_warning_handler(
         move |diagnostic| warning_sink.lock().unwrap().push(diagnostic.clone()),
-        || {
-            clone_repo(
-                &format!("file://{}", parent.display()),
-                None,
-                &CloneOptions::default(),
-            )
-        },
+        || clone_repo(&file_url(&parent), None, &CloneOptions::default()),
     )
     .unwrap();
     assert!(
@@ -477,11 +482,7 @@ fn explicit_global_submodule_policy_all_allows_cross_host_url() {
         write_file(&child.join("secret.txt"), "cross-host data");
         git_in(&child, &["add", "."], &git_env);
         git_in(&child, &["commit", "-q", "-m", "child"], &git_env);
-        (
-            child.clone(),
-            format!("file://{}", child.display()),
-            String::new(),
-        )
+        (child.clone(), file_url(&child), String::new())
     };
     let parent = root_path.join("parent");
     std::fs::create_dir_all(&parent).unwrap();
@@ -516,12 +517,7 @@ fn explicit_global_submodule_policy_all_allows_cross_host_url() {
         "git:\n  submodules: all\n",
     );
     skills::config::cli::load_cli_config(&[], &Default::default()).unwrap();
-    let clone_dir = clone_repo(
-        &format!("file://{}", parent.display()),
-        None,
-        &CloneOptions::default(),
-    )
-    .unwrap();
+    let clone_dir = clone_repo(&file_url(&parent), None, &CloneOptions::default()).unwrap();
     assert_eq!(
         std::fs::read_to_string(clone_dir.join("vendor/secret.txt")).unwrap(),
         "cross-host data"

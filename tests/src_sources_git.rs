@@ -216,7 +216,14 @@ fn git_ok(root: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 fn file_url(dir: &Path) -> String {
-    format!("file://{}", dir.display())
+    // Forward slashes only: backslash file URLs are ambiguous by design
+    // (upstream pathToFileURL form), unlike raw Windows path displays.
+    let text = dir.display().to_string().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
 }
 
 fn create_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, String, String) {

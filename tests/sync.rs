@@ -2614,15 +2614,23 @@ fn cli_routing_advertises_sync_in_banner() {
 
 // ---- invalid root package.json (#3041) ----
 
-fn manifest_path(dir: &Path) -> PathBuf {
-    let base = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    // Windows canonicalize adds a `\\?\` verbatim prefix the child cwd lacks.
-    let base = base
-        .to_string_lossy()
-        .strip_prefix(r"\\?\")
-        .map(PathBuf::from)
-        .unwrap_or(base);
-    base.join("package.json")
+/// The child cwd may spell the temp dir differently than `dir` (Windows
+/// short `RUNNER~1` names vs canonical long names, macOS `/var` symlinks),
+/// so accept either form in the diagnostic path.
+fn stdout_has_manifest(stdout: &str, dir: &Path) -> bool {
+    let mut candidates = vec![dir.join("package.json").to_string_lossy().into_owned()];
+    if let Ok(base) = std::fs::canonicalize(dir) {
+        let text = base.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
+        let candidate = Path::new(&text)
+            .join("package.json")
+            .to_string_lossy()
+            .into_owned();
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates.iter().any(|c| stdout.contains(c.as_str()))
 }
 
 fn remove_manifest(dir: &Path) {
@@ -2671,7 +2679,6 @@ fn sync_without_root_package_json_does_nothing_on_first_sync() {
 fn sync_rejects_non_object_or_malformed_root_package_json() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
-    let manifest = manifest_path(dir);
     for (contents, reason) in [
         ("null", "expected a JSON object"),
         ("[]", "expected a JSON object"),
@@ -2689,7 +2696,7 @@ fn sync_rejects_non_object_or_malformed_root_package_json() {
             result.stdout
         );
         assert!(
-            result.stdout.contains(manifest.to_string_lossy().as_ref()),
+            stdout_has_manifest(&result.stdout, dir),
             "{contents}: {}",
             result.stdout
         );
@@ -2713,7 +2720,6 @@ fn sync_rejects_non_object_or_malformed_root_package_json() {
 fn sync_rejects_unreadable_root_package_json() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
-    let manifest = manifest_path(dir);
 
     std::fs::create_dir(dir.join("package.json")).unwrap();
     let result = sync(dir, &[]);
@@ -2731,7 +2737,7 @@ fn sync_rejects_unreadable_root_package_json() {
     assert_eq!(result.exit_code, 1, "{}", result.stdout);
     assert!(result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"));
     assert!(
-        result.stdout.contains(manifest.to_string_lossy().as_ref()),
+        stdout_has_manifest(&result.stdout, dir),
         "{}",
         result.stdout
     );
@@ -2794,9 +2800,7 @@ fn sync_preserves_synced_files_when_root_package_becomes_invalid() {
         malformed.stdout
     );
     assert!(
-        malformed
-            .stdout
-            .contains(manifest_path(dir).to_string_lossy().as_ref()),
+        stdout_has_manifest(&malformed.stdout, dir),
         "{}",
         malformed.stdout
     );

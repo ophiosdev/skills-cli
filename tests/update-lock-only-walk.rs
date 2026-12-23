@@ -9,7 +9,14 @@ use std::process::Command;
 const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\n# alpha\n";
 
 fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
+    // Forward slashes only: backslash file URLs are ambiguous by design
+    // (upstream pathToFileURL form), unlike raw Windows path displays.
+    let text = path.display().to_string().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
 }
 
 fn is_root() -> bool {
