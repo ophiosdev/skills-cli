@@ -126,6 +126,6 @@ jobs:
         run: |
           results="${{ needs.changes.result }} ${{ needs.lint.result }} ${{ needs.audit.result }} ${{ needs.test.result }}"
           echo "Job results:$results"
-          if [[ "$results" == *"failure"* || "$results" == *"cancelled"* ]]; then
+          if [[ "$results" == *"failure"* || "$results" == *"cancelled"* || "$results" == *"abandoned"* ]]; then
             exit 1
           fi
