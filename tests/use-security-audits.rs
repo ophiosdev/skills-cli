@@ -256,6 +256,7 @@ fn launches_agent_when_the_user_approves_the_flagged_prompt() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn warns_without_prompting_on_agent_when_stdin_is_not_a_tty() {
     let entry = flagged_entry();
@@ -310,6 +311,7 @@ fn warns_without_prompting_on_agent_when_stdin_is_not_a_tty() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn skips_security_audit_checks_under_bypass_audit() {
     let parsed = parse_use_options(&[

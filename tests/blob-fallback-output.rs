@@ -89,6 +89,7 @@ fn clone_fixture(root: &Path) -> PathBuf {
     fixture
 }
 
+#[cfg(unix)]
 fn fallback_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
