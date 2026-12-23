@@ -16,6 +16,9 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   changes:
     name: Changes
