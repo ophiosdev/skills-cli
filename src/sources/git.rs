@@ -9,7 +9,7 @@ use crate::sources::github_host::is_github_host;
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::Ipv6Addr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -134,7 +134,7 @@ fn auth_error_diag(url: &str, repo: Option<&GitHubRepoUrl>, message: &str) -> Di
                 ""
             };
             format!(
-                "Authentication failed for {url}.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add {ssh_url}\n  - Check access with: ssh -T git@{host}{gh_hint}{gitea_extra}"
+                "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add {ssh_url}\n  - Check access with: ssh -T git@{host}{gh_hint}{gitea_extra}"
             )
         }
         None => {
@@ -149,7 +149,7 @@ fn auth_error_diag(url: &str, repo: Option<&GitHubRepoUrl>, message: &str) -> Di
                 ""
             };
             format!(
-                "Authentication failed for {url}.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@{host}'\n  - For HTTPS: configure git credentials{gitea_hint}{github_hint}"
+                "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@{host}'\n  - For HTTPS: configure git credentials{gitea_hint}{github_hint}"
             )
         }
     };
@@ -1114,7 +1114,7 @@ fn update_same_host_submodules(
     args.extend(allowed_paths.iter().cloned());
     client_run(&args, extra_env, Some(repo_dir))?;
 
-    let repo_root = resolve_normalized(repo_dir);
+    let repo_root = crate::utils::paths::resolve_lexical(repo_dir);
     for path in allowed_paths {
         let path = Path::new(&path);
         if path.is_absolute()
@@ -1124,7 +1124,7 @@ fn update_same_host_submodules(
         {
             continue;
         }
-        let submodule_dir = resolve_normalized(&repo_dir.join(path));
+        let submodule_dir = crate::utils::paths::resolve_lexical(&repo_dir.join(path));
         if submodule_dir == repo_root || !submodule_dir.starts_with(&repo_root) {
             continue;
         }

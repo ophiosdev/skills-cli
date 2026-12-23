@@ -66,6 +66,7 @@ fn fix_for(error: &Diagnostic) -> Option<String> {
         "SKILLS_NO_TARGET_AGENTS" => "Name agents that config.agents allows, or widen config.agents.include.",
         "SKILLS_CONFIG_PARSE_ERROR" => "Fix the YAML syntax error or run `skills config validate` to inspect the file.",
         "SKILLS_CONFIG_FILE_EXISTS" => "Edit it with `skills config edit` or pass `--force` to overwrite.",
+        "SKILLS_SUBMODULE_OTHER_HOST" => "Run `skills config set -g git.submodules all` if you trust this repository",
         _ => return fix_derived(error),
     };
     Some(constant.to_string())
@@ -196,6 +197,7 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_SYMLINK_OUTSIDE_SKILL",
     "SKILLS_SYMLINK_CYCLE",
     "SKILLS_SKILL_MD_NOT_COPYABLE",
+    "SKILLS_INVALID_ROOT_PACKAGE_JSON",
     "SKILLS_PACKAGE_SKILLS_NOT_ARRAY",
     "SKILLS_PACKAGE_SKILLS_INVALID_ENTRY",
     "SKILLS_PACKAGE_SKILLS_NOT_GIT_SOURCE",

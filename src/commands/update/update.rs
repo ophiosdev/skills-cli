@@ -4298,7 +4298,7 @@ fn update_scope_skills(
     }
 
     if global_updates.is_empty() {
-        if !other_changed && skipped.is_empty() {
+        if !other_changed && skipped.is_empty() && counts.fail == 0 {
             log_text("✓ All global skills are up to date");
         }
     } else if reporter.active {

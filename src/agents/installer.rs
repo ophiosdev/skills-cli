@@ -1445,6 +1445,19 @@ pub fn list_installed_skills(options: &ListInstalledOptions) -> Vec<InstalledSki
     let resolve_dir = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
 
     for scope in &scopes {
+        // #3082: the canonical (shared) scope is only scanned when a filtered
+        // agent actually reads it; agent-specific scopes carry their own agent.
+        if scope.agent_types.is_none() {
+            if let Some(set) = &filter_set {
+                let has_reader = set.iter().any(|agent| {
+                    (!scope.global || definitions::supports_global_install(*agent))
+                        && get_agent_base_dir(*agent, scope.global, Some(&cwd), None) == scope.path
+                });
+                if !has_reader {
+                    continue;
+                }
+            }
+        }
         let real_scope = resolve_dir(&scope.path);
         let Some(entries) = read_entries(&real_scope) else {
             continue;
