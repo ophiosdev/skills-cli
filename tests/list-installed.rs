@@ -7,10 +7,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
-/// upstream stubs the test-home environment for the whole suite and mocks
-/// `detectInstalledAgents` per test. The Rust `ListInstalledOptions` has no
-/// detection injection, so tests stub HOME in-process (serialised) and, where
-/// upstream mocked a detection result, create the agent's real marker directory.
+// upstream stubs the test-home environment for the whole suite and mocks
+// `detectInstalledAgents` per test. The Rust `ListInstalledOptions` has no
+// detection injection, so tests stub HOME in-process (serialised) and, where
+// upstream mocked a detection result, create the agent's real marker directory.
 
 struct Fixture {
     _env: EnvGuard,

@@ -28,8 +28,8 @@ const ENV_KEYS: &[&str] = &[
     "XDG_CONFIG_HOME",
 ];
 
-/// Forward slashes only: backslash file URLs are ambiguous by design
-/// (upstream pathToFileURL form), unlike raw Windows path displays.
+// Forward slashes only: backslash file URLs are ambiguous by design
+// (upstream pathToFileURL form), unlike raw Windows path displays.
 
 struct SubmodulesPolicyReset;
 

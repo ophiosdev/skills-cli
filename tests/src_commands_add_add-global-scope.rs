@@ -92,9 +92,9 @@ impl Fixture {
     }
 }
 
-/// Search-multiselect keystrokes: type `query`, space to toggle the first
-/// match, then backspace the query away. Toggling a preselected default
-/// deselects it; toggling an unselected agent selects it.
+// Search-multiselect keystrokes: type `query`, space to toggle the first
+// match, then backspace the query away. Toggling a preselected default
+// deselects it; toggling an unselected agent selects it.
 
 /// Keystrokes picking exactly {codex, promptscript} from the default
 /// preselection {claude-code, opencode, codex, grok}: codex stays

@@ -89,8 +89,6 @@ fn fake_gh_error(dir: &std::path::Path) -> std::path::PathBuf {
     log
 }
 
-#[cfg(unix)]
-
 const SAMPLE_TREE: &str = r#"{"sha":"deadbeef","tree":[{"path":"README.md","type":"blob","sha":"aaaa"},{"path":"skills","type":"tree","sha":"bbbb"}]}"#;
 
 #[cfg(unix)]

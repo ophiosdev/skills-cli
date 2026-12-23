@@ -151,8 +151,8 @@ impl Fixture {
     }
 }
 
-/// Search-multiselect keystrokes: type `query`, space to toggle the first
-/// match, then backspace the query away.
+// Search-multiselect keystrokes: type `query`, space to toggle the first
+// match, then backspace the query away.
 
 /// Toggle off each of the default preselections except opencode
 /// (upstream P5 mock returns exactly ['opencode']).

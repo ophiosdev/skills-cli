@@ -325,8 +325,8 @@ impl InteractiveFixture {
     }
 }
 
-/// Search-multiselect keystrokes: type `query`, space to toggle the first
-/// match, then backspace the query away.
+// Search-multiselect keystrokes: type `query`, space to toggle the first
+// match, then backspace the query away.
 
 /// 'Installation scope' select: Ctrl+N moves Project -> Global, Enter confirms.
 const SCOPE_GLOBAL: &str = "\u{e}\r";
@@ -338,8 +338,8 @@ const SUBMIT_MODE_CONFIRM: &str = "\r\ry";
 
 /// upstream `scopeAskedFirst`: the scope prompt is invoked before the agent prompt.
 fn assert_scope_prompt_before_agent_prompt(result: &CliResult) {
-    assert_stdout_contains(&result, "Installation scope");
-    assert_stdout_contains(&result, AGENT_PROMPT);
+    assert_stdout_contains(result, "Installation scope");
+    assert_stdout_contains(result, AGENT_PROMPT);
     let scope_pos = result.stdout.find("Installation scope").unwrap();
     let agent_pos = result.stdout.find(AGENT_PROMPT).unwrap();
     assert!(

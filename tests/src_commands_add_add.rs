@@ -772,7 +772,7 @@ fn should_list_skills_from_local_path_with_list_flag() {
     let root = tempfile::tempdir().unwrap();
     let test_dir = root.path();
     write_skill_content(
-        &test_dir.join(format!("test-skill")),
+        &test_dir.join("test-skill"),
         "test-skill",
         "A test skill for testing",
         "Test Skill\n\nThis is a test skill.",
@@ -1423,7 +1423,7 @@ fn reports_the_real_copied_destination_in_the_summary_box_for_non_canonical_agen
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("summary-path-skill")),
+        &source.join("summary-path-skill"),
         "summary-path-skill",
         "Summary box path regression test",
         "Summary Path Skill",
@@ -1470,7 +1470,7 @@ fn should_describe_eve_project_installs_as_for_the_eve_agent_to_use() {
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("eve-skill")),
+        &source.join("eve-skill"),
         "eve-skill",
         "Skill for eve wording",
         "Eve Skill\n\nInstructions here.",
@@ -1504,7 +1504,7 @@ fn should_not_pick_eve_alone_for_a_global_install_in_an_eve_project() {
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("eve-skill")),
+        &source.join("eve-skill"),
         "eve-skill",
         "Global install from an Eve project",
         "Eve Skill",

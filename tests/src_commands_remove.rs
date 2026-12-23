@@ -41,8 +41,6 @@ fn symlink(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-#[cfg(unix)]
-
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
@@ -137,7 +135,6 @@ fn project() -> tempfile::TempDir {
 }
 
 /// upstream `beforeEach` of `describe('with skills installed')`.
-#[cfg(unix)]
 fn run_remove(dir: &Path, args: &[&str]) -> CliResult {
     run_cli(args, Some(dir), None, None, None)
 }
@@ -155,6 +152,7 @@ fn write_stale_lock(dir: &Path) -> PathBuf {
     lock_path
 }
 
+#[cfg(unix)]
 fn with_installed_skills() -> tempfile::TempDir {
     let d = project();
     let p = d.path();

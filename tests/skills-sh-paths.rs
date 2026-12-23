@@ -317,8 +317,6 @@ fn blob_env(base: &str) -> Vec<(&str, Option<String>)> {
     ]
 }
 
-/// `git hash-object` — the upstream test's sha1(`blob <len>\0<contents>`).
-
 fn tree_json(tree: &RepoTree) -> serde_json::Value {
     serde_json::json!({
         "sha": tree.sha,

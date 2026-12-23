@@ -41,7 +41,6 @@ fn fake_gh(dir: &std::path::Path, stdout_file: Option<&std::path::Path>) -> std:
 }
 
 #[cfg(unix)]
-
 fn has_flag_pair(line: &str, flag: &str, value: &str) -> bool {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     tokens.windows(2).any(|w| w[0] == flag && w[1] == value)
@@ -87,7 +86,6 @@ fn sample_resp(sha: &str) -> Resp {
     Resp::json(200, value)
 }
 
-#[cfg(unix)]
 fn api_env<'a>(
     base: &'a str,
     extra: &'a [(&'a str, Option<String>)],
@@ -154,6 +152,7 @@ fn commit_setup(responses: Vec<Resp>) -> (Server, EnvGuard) {
     (server, guard)
 }
 
+#[cfg(unix)]
 #[test]
 fn unauthenticated_success_skips_token_resolver_and_gh() {
     let fx = gh_setup(
@@ -177,7 +176,7 @@ fn unauthenticated_success_skips_token_resolver_and_gh() {
         "/repos/vercel/skills/git/trees/main?recursive=1"
     );
     assert_eq!(recorded[0].authorization, None);
-    assert_eq!(gh_log_lines(&gh_log).len(), 0);
+    assert_eq!(gh_log_lines(gh_log).len(), 0);
 }
 
 #[cfg(unix)]
@@ -211,7 +210,7 @@ fn rate_limit_retry_uses_env_token_with_bearer() {
         recorded[1].authorization.as_deref(),
         Some("Bearer ghp_fake_token")
     );
-    assert_eq!(gh_log_lines(&gh_log).len(), 0);
+    assert_eq!(gh_log_lines(gh_log).len(), 0);
 }
 
 #[cfg(unix)]
@@ -241,7 +240,7 @@ fn non_rate_limit_403_never_invokes_token_or_gh() {
     for req in server.recorded() {
         assert_eq!(req.authorization, None);
     }
-    assert_eq!(gh_log_lines(&gh_log).len(), 0);
+    assert_eq!(gh_log_lines(gh_log).len(), 0);
 }
 
 #[cfg(unix)]
@@ -268,7 +267,7 @@ fn private_repo_404_retry_uses_env_token() {
         recorded[1].authorization.as_deref(),
         Some("Bearer ghp_fake_token")
     );
-    assert_eq!(gh_log_lines(&gh_log).len(), 0);
+    assert_eq!(gh_log_lines(gh_log).len(), 0);
 }
 
 #[cfg(unix)]
@@ -282,7 +281,7 @@ fn gh_api_fallback_returns_private_tree_without_exporting_credential() {
         skills::sources::blob::fetch_repo_tree("private/repo", Some("main")).expect("gh api tree");
 
     assert_eq!(tree, sample_tree("deadbeef", "main"));
-    let gh_lines = gh_log_lines(&gh_log);
+    let gh_lines = gh_log_lines(gh_log);
     assert_eq!(gh_lines.len(), 1, "gh log: {gh_lines:?}");
     let tokens: Vec<&str> = gh_lines[0].split_whitespace().collect();
     assert!(tokens.contains(&"api"), "gh args: {tokens:?}");
@@ -320,7 +319,7 @@ fn gh_host_enterprise_hostname_used_for_gh_api() {
         server.paths(),
         ["/repos/private/repo/git/trees/main?recursive=1"]
     );
-    let gh_lines = gh_log_lines(&gh_log);
+    let gh_lines = gh_log_lines(gh_log);
     assert_eq!(gh_lines.len(), 1, "gh log: {gh_lines:?}");
     assert!(
         has_flag_pair(&gh_lines[0], "--hostname", "github.example.com"),
@@ -393,7 +392,7 @@ fn try_blob_install_stays_on_github_com_when_gh_host_is_set() {
     }
     // One `gh api` attempt per candidate branch (HEAD, main, master), each
     // pinned to github.com despite GH_HOST.
-    let gh_lines = gh_log_lines(&gh_log);
+    let gh_lines = gh_log_lines(gh_log);
     assert_eq!(gh_lines.len(), 3, "gh log: {gh_lines:?}");
     for line in &gh_lines {
         assert!(
@@ -442,7 +441,7 @@ fn malformed_owner_repos_rejected_without_a_request() {
         );
     }
     assert_eq!(server.recorded().len(), 0);
-    assert_eq!(gh_log_lines(&gh_log).len(), 0);
+    assert_eq!(gh_log_lines(gh_log).len(), 0);
 }
 
 #[cfg(unix)]
@@ -496,7 +495,7 @@ fn no_token_resolver_private_404_returns_error_gracefully() {
 
     assert!(result.is_err());
     assert_eq!(server.recorded().len(), 1);
-    assert_eq!(gh_log_lines(&gh_log).len(), 1);
+    assert_eq!(gh_log_lines(gh_log).len(), 1);
 }
 
 #[cfg(unix)]
@@ -518,7 +517,7 @@ fn no_token_resolver_rate_limit_returns_error_gracefully() {
     let recorded = server.recorded();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].authorization, None);
-    assert_eq!(gh_log_lines(&gh_log).len(), 1);
+    assert_eq!(gh_log_lines(gh_log).len(), 1);
 }
 
 #[cfg(unix)]
@@ -541,7 +540,7 @@ fn null_token_resolver_rate_limit_returns_error_gracefully() {
     assert!(result.is_err());
     assert_eq!(server.recorded().len(), 1);
     assert_eq!(server.recorded()[0].authorization, None);
-    assert_eq!(gh_log_lines(&gh_log).len(), 1);
+    assert_eq!(gh_log_lines(gh_log).len(), 1);
 }
 
 #[cfg(unix)]

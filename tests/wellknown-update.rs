@@ -724,8 +724,8 @@ fn cli_check_reports_changed_skills_without_downloading_them() {
     });
     let fx = CliFixture::new();
     let artifact = format!(
-        "{}/.well-known/skills/alpha-skill/SKILL.md",
-        format!("{}/p/testpack", server.base)
+        "{}/p/testpack/.well-known/skills/alpha-skill/SKILL.md",
+        server.base
     );
     fx.write_global_lock(serde_json::json!({
         "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_STALE),
@@ -757,17 +757,17 @@ fn cli_check_one_locked_skill_url_reports_only_genuinely_new_names() {
     });
     let fx = CliFixture::new();
     let alpha_url = format!(
-        "{}/.well-known/skills/alpha-skill/SKILL.md",
-        format!("{}/p/testpack", server.base)
+        "{}/p/testpack/.well-known/skills/alpha-skill/SKILL.md",
+        server.base
     );
     let beta_url = format!(
-        "{}/previous-artifacts/beta-skill/SKILL.md",
-        format!("{}/p/testpack", server.base)
+        "{}/p/testpack/previous-artifacts/beta-skill/SKILL.md",
+        server.base
     );
     fx.write_global_lock(serde_json::json!({
         "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &alpha_url, DIGEST_STALE),
         "my-beta": wk_lock_entry_named(
-            &format!("{}/", format!("{}/p/testpack", server.base)),
+            &format!("{}/p/testpack/", server.base),
             &beta_url,
             DIGEST_B,
             "beta-skill",
@@ -798,8 +798,8 @@ fn cli_check_next_to_empty_entry(with_source: bool) {
     });
     let fx = CliFixture::new();
     let artifact = format!(
-        "{}/.well-known/skills/alpha-skill/SKILL.md",
-        format!("{}/p/testpack", server.base)
+        "{}/p/testpack/.well-known/skills/alpha-skill/SKILL.md",
+        server.base
     );
     fx.write_global_lock(serde_json::json!({
         "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_STALE),
@@ -927,8 +927,8 @@ fn cli_check_reports_deleted_skills_from_filtered_group() {
     let fx = CliFixture::new();
     let artifact = |name: &str| {
         format!(
-            "{}/.well-known/skills/{name}/SKILL.md",
-            format!("{}/p/testpack", server.base)
+            "{}/p/testpack/.well-known/skills/{name}/SKILL.md",
+            server.base
         )
     };
     fx.write_global_lock(serde_json::json!({
@@ -955,8 +955,8 @@ fn cli_check_prints_diagnostics_for_oversized_index() {
     });
     let fx = CliFixture::new();
     let artifact = format!(
-        "{}/.well-known/skills/alpha-skill/SKILL.md",
-        format!("{}/p/testpack", server.base)
+        "{}/p/testpack/.well-known/skills/alpha-skill/SKILL.md",
+        server.base
     );
     fx.write_global_lock(serde_json::json!({
         "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_A),
@@ -966,8 +966,8 @@ fn cli_check_prints_diagnostics_for_oversized_index() {
     let text = output(&result);
     assert!(
         text.contains(&format!(
-            "Failed to check skills from {}",
-            format!("{}/p/testpack", server.base)
+            "Failed to check skills from {}/p/testpack",
+            server.base
         )),
         "{text}"
     );
@@ -1008,8 +1008,8 @@ fn cli_update_installs_changed_v1_skill_and_refreshes_digest() {
     });
     let fx = CliFixture::new();
     let artifact = format!(
-        "{}/.well-known/skills/alpha-skill/SKILL.md",
-        format!("{}/p/testpack", server.base)
+        "{}/p/testpack/.well-known/skills/alpha-skill/SKILL.md",
+        server.base
     );
     fx.write_global_lock(serde_json::json!({
         "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_STALE),

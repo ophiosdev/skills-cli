@@ -35,9 +35,9 @@ fn expect_nested_kept(dir: &Path) {
     }
 }
 
-/// upstream stubs the whole test-home environment and re-imports the installer per
-/// test; Rust reads HOME at call time, so set the same vars in-process,
-/// serialised across this binary's tests.
+// upstream stubs the whole test-home environment and re-imports the installer per
+// test; Rust reads HOME at call time, so set the same vars in-process,
+// serialised across this binary's tests.
 
 struct Fixture {
     _env: EnvGuard,

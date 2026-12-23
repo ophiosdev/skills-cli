@@ -210,7 +210,7 @@ fn assert_prompt_and_exit(result: &CliResult, prompt_seen: bool) {
         "confirmation prompt not shown before answer\nstdout={}\nstderr={}",
         result.stdout, result.stderr
     );
-    assert_ok_both(&result);
+    assert_ok_both(result);
 }
 
 // upstream `it.each([true, false])` body, run by the two tests below.

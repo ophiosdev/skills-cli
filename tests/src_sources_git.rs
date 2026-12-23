@@ -868,7 +868,7 @@ fn uses_the_enterprise_host_for_gh_authentication_fallback() {
     let _root = &fx.root;
 
     let dir = clone_expect("https://github.example.com/acme/agent-skills.git", None);
-    let gh_log = log_of(&gh_log);
+    let gh_log = log_of(gh_log);
     assert!(
         gh_log.contains("auth status -h github.example.com"),
         "{gh_log:?}"
@@ -907,13 +907,13 @@ fn falls_back_to_ssh_when_gh_clone_is_unavailable_or_fails() {
         get_head_commit(&dir).expect("head"),
         Some(fixture_head.clone())
     );
-    let gh_log = log_of(&gh_log);
+    let gh_log = log_of(gh_log);
     assert!(gh_log.contains("auth status -h github.com"), "{gh_log:?}");
     assert!(
         gh_log.contains("repo clone git@github.com:Giphy/giphy-codex-skills.git"),
         "{gh_log:?}"
     );
-    let git_log = log_of(&git_log);
+    let git_log = log_of(git_log);
     assert!(
         git_log.contains("git@github.com:Giphy/giphy-codex-skills.git"),
         "{git_log:?}"
@@ -1031,13 +1031,13 @@ fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
         "Could not access https://gitea.example.com/acme/skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitea.example.com'\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
     );
     // upstream: primary clone ran exactly once; gh was never invoked.
-    let git_log = log_of(&git_log);
+    let git_log = log_of(git_log);
     let clone_invocations = git_log
         .lines()
         .filter(|line| line.starts_with("ARGV clone") || line.contains(" clone "))
         .count();
     assert_eq!(clone_invocations, 1, "{git_log:?}");
-    assert_eq!(log_of(&gh_log), "");
+    assert_eq!(log_of(gh_log), "");
 }
 
 #[cfg(unix)]
@@ -1073,7 +1073,7 @@ fn does_not_try_gh_fallback_for_gitlab_clone_urls() {
         err.message,
         "Could not access https://gitlab.com/Giphy/giphy-codex-skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
     );
-    assert_eq!(log_of(&gh_log), "");
+    assert_eq!(log_of(gh_log), "");
 }
 
 #[cfg(unix)]
@@ -1101,7 +1101,7 @@ fn does_not_try_gh_fallback_for_github_ssh_clone_urls() {
         err.message,
         "Could not access git@github.com:Giphy/giphy-codex-skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
     );
-    assert_eq!(log_of(&gh_log), "");
+    assert_eq!(log_of(gh_log), "");
 }
 
 #[test]

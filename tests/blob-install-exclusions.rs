@@ -80,8 +80,6 @@ fn list_modes(dir: &Path) -> BTreeMap<String, u32> {
         .collect()
 }
 
-#[cfg(unix)]
-
 fn install_both(
     mode: InstallMode,
 ) -> (
