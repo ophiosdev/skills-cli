@@ -1,0 +1,338 @@
+---
+name: Sync Upstream Releases to Issues
+
+on:
+  schedule:
+    # Twice a day (06:00 and 18:00 UTC)
+    - cron: '0 6,18 * * *'
+  workflow_dispatch:
+    inputs:
+      since_tag:
+        description: 'Optional override for baseline tag (e.g. v1.11.0)'
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: upstream-sync-issues
+  cancel-in-progress: false
+
+jobs:
+  check-upstream-releases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Find latest repo tag matching vercel-labs/skills
+        id: match
+        uses: actions/github-script@v9
+        env:
+          INPUT_SINCE_TAG: ${{ inputs.since_tag || '' }}
+          BASELINE_VAR: ${{ vars.UPSTREAM_BASELINE_TAG || '' }}
+          UPSTREAM_OWNER: vercel-labs
+          UPSTREAM_REPO: skills
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const parseSemver = (raw) => {
+              if (!raw || typeof raw !== 'string') return null;
+              const cleaned = raw.trim().replace(/^v/i, '');
+              const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(cleaned);
+              if (!m) return null;
+              return {
+                major: Number(m[1]),
+                minor: Number(m[2]),
+                patch: Number(m[3]),
+                pre: m[4] ? m[4].split('.') : [],
+              };
+            };
+
+            const cmpSemver = (a, b) => {
+              if (a.major !== b.major) return a.major - b.major;
+              if (a.minor !== b.minor) return a.minor - b.minor;
+              if (a.patch !== b.patch) return a.patch - b.patch;
+              if (a.pre.length === 0 && b.pre.length === 0) return 0;
+              if (a.pre.length === 0) return 1;
+              if (b.pre.length === 0) return -1;
+              const len = Math.max(a.pre.length, b.pre.length);
+              for (let i = 0; i < len; i++) {
+                if (i >= a.pre.length) return -1;
+                if (i >= b.pre.length) return 1;
+                const x = a.pre[i];
+                const y = b.pre[i];
+                const xNum = /^\d+$/.test(x);
+                const yNum = /^\d+$/.test(y);
+                if (xNum && yNum) {
+                  if (Number(x) !== Number(y)) return Number(x) - Number(y);
+                } else if (xNum !== yNum) {
+                  return xNum ? -1 : 1;
+                } else if (x !== y) {
+                  return x < y ? -1 : 1;
+                }
+              }
+              return 0;
+            };
+
+            const override = process.env.INPUT_SINCE_TAG.trim();
+            if (override) {
+              core.info(`Using manual since_tag override: ${override}`);
+              core.setOutput('base_tag', override);
+              return;
+            }
+
+            const repoTags = await github.paginate(github.rest.repos.listTags, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+            });
+
+            const localTags = repoTags
+              .map((t) => t.name.trim())
+              .filter(Boolean)
+              .map((tag) => ({ tag, sv: parseSemver(tag) }))
+              .filter((entry) => entry.sv && entry.sv.pre.length === 0)
+              .sort((a, b) => cmpSemver(b.sv, a.sv));
+
+            if (localTags.length > 0) {
+              const releases = await github.paginate(github.rest.repos.listReleases, {
+                owner: process.env.UPSTREAM_OWNER,
+                repo: process.env.UPSTREAM_REPO,
+                per_page: 100,
+              });
+              const upstreamTags = new Set(
+                releases
+                  .filter((r) => !r.draft && !r.prerelease)
+                  .map((r) => r.tag_name)
+              );
+
+              const matched = localTags.find((entry) => upstreamTags.has(entry.tag));
+              if (matched) {
+                core.info(`Highest matching repo tag: ${matched.tag}`);
+                core.setOutput('base_tag', matched.tag);
+                return;
+              }
+            }
+
+            const fallback = process.env.BASELINE_VAR.trim();
+            if (fallback) {
+              core.info(`No matching tag found; using UPSTREAM_BASELINE_TAG=${fallback}`);
+              core.setOutput('base_tag', fallback);
+              return;
+            }
+
+            core.warning('No matching tag found; falling back to latest upstream release only.');
+            core.setOutput('base_tag', '');
+
+      - name: Fetch all upstream releases higher than base_tag
+        id: upstream_since
+        if: steps.match.outputs.base_tag != ''
+        uses: ophiosdev/github-action-latest-release@master
+        with:
+          repository: vercel-labs/skills
+          includeDrafts: false
+          includePreReleases: false
+          releasesSince: ${{ steps.match.outputs.base_tag }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Safety fallback when skills-cli has no matching tag yet:
+      # fetch only the single latest upstream release.
+      - name: Fetch single latest upstream release (no baseline tag yet)
+        id: upstream_latest
+        if: steps.match.outputs.base_tag == ''
+        uses: ophiosdev/github-action-latest-release@master
+        with:
+          repository: vercel-labs/skills
+          includeDrafts: false
+          includePreReleases: false
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create tracking issues for missing upstream releases
+        uses: actions/github-script@v9
+        env:
+          BASE_TAG: ${{ steps.match.outputs.base_tag }}
+          RELEASES_JSON: ${{ steps.upstream_since.outputs.release || '[]' }}
+          LATEST_TAG: ${{ steps.upstream_latest.outputs.release || '' }}
+          ISSUE_ASSIGNEES: ${{ vars.ISSUE_ASSIGNEES || '' }}
+          UPSTREAM_REPO: vercel-labs/skills
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const parseSemver = (raw) => {
+              if (!raw || typeof raw !== 'string') return null;
+              const cleaned = raw.trim().replace(/^v/i, '');
+              const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(cleaned);
+              if (!m) return null;
+              return {
+                major: Number(m[1]),
+                minor: Number(m[2]),
+                patch: Number(m[3]),
+                pre: m[4] ? m[4].split('.') : [],
+              };
+            };
+
+            const cmpSemver = (a, b) => {
+              if (a.major !== b.major) return a.major - b.major;
+              if (a.minor !== b.minor) return a.minor - b.minor;
+              if (a.patch !== b.patch) return a.patch - b.patch;
+              if (a.pre.length === 0 && b.pre.length === 0) return 0;
+              if (a.pre.length === 0) return 1;
+              if (b.pre.length === 0) return -1;
+              const len = Math.max(a.pre.length, b.pre.length);
+              for (let i = 0; i < len; i++) {
+                if (i >= a.pre.length) return -1;
+                if (i >= b.pre.length) return 1;
+                const x = a.pre[i];
+                const y = b.pre[i];
+                const xNum = /^\d+$/.test(x);
+                const yNum = /^\d+$/.test(y);
+                if (xNum && yNum) {
+                  if (Number(x) !== Number(y)) return Number(x) - Number(y);
+                } else if (xNum !== yNum) {
+                  return xNum ? -1 : 1;
+                } else if (x !== y) {
+                  return x < y ? -1 : 1;
+                }
+              }
+              return 0;
+            };
+
+            const baseTag = process.env.BASE_TAG.trim();
+            const upstreamRepo = process.env.UPSTREAM_REPO;
+
+            let releases = [];
+            if (baseTag) {
+              releases = JSON.parse(process.env.RELEASES_JSON || '[]');
+            } else if (process.env.LATEST_TAG.trim()) {
+              releases = [{ release: process.env.LATEST_TAG.trim() }];
+            }
+
+            if (!Array.isArray(releases) || releases.length === 0) {
+              core.info('No newer upstream releases found.');
+              return;
+            }
+
+            // Create issues oldest-to-newest by SemVer
+            releases.sort((a, b) => {
+              const sa = parseSemver(a.release);
+              const sb = parseSemver(b.release);
+              if (sa && sb) return cmpSemver(sa, sb);
+              return String(a.release).localeCompare(String(b.release));
+            });
+
+            // Resolve assignees from vars.ISSUE_ASSIGNEES or via API from CODEOWNERS
+            const rawAssignees = new Set();
+            const fromVar = process.env.ISSUE_ASSIGNEES
+              .split(/[,\s]+/)
+              .map((s) => s.trim().replace(/^@/, ''))
+              .filter((s) => s && !s.includes('/'));
+            for (const user of fromVar) rawAssignees.add(user);
+
+            if (rawAssignees.size === 0) {
+              for (const candidate of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) {
+                try {
+                  const { data } = await github.rest.repos.getContent({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    path: candidate,
+                  });
+                  if (!('content' in data) || !data.content) continue;
+                  const text = Buffer.from(data.content, 'base64').toString('utf8');
+                  for (const line of text.split(/\r?\n/)) {
+                    const stripped = line.replace(/#.*$/, '').trim();
+                    if (!stripped) continue;
+                    for (const tok of stripped.split(/\s+/).slice(1)) {
+                      if (tok.startsWith('@') && !tok.includes('/')) {
+                        rawAssignees.add(tok.slice(1));
+                      }
+                    }
+                  }
+                  if (rawAssignees.size > 0) break;
+                } catch (err) {
+                  if (err.status !== 404) throw err;
+                }
+              }
+            }
+
+            const validAssignees = [];
+            for (const user of [...rawAssignees].slice(0, 10)) {
+              try {
+                await github.rest.issues.checkUserCanBeAssigned({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  assignee: user,
+                });
+                validAssignees.push(user);
+              } catch {
+                core.warning(`Skipping non-assignable user: ${user}`);
+              }
+            }
+
+            // Load open & closed issues to avoid duplicates
+            const existingIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'all',
+              per_page: 100,
+            });
+            const trackedIssues = existingIssues.filter((i) => !i.pull_request);
+
+            let prevTag = baseTag;
+            for (const rel of releases) {
+              const tag = rel.release;
+              const marker = `<!-- upstream-release:${upstreamRepo}@${tag} -->`;
+              const duplicate = trackedIssues.find(
+                (i) =>
+                  (i.body && i.body.includes(marker)) ||
+                  (i.title && i.title.includes(tag) && i.title.includes(upstreamRepo))
+              );
+
+              if (duplicate) {
+                core.info(`Release ${tag} already tracked by issue #${duplicate.number} (${duplicate.state}).`);
+                prevTag = tag;
+                continue;
+              }
+
+              const releaseUrl = `https://github.com/${upstreamRepo}/releases/tag/${encodeURIComponent(tag)}`;
+              const bodyLines = [
+                marker,
+                `A new upstream release **${tag}** is available in [\`${upstreamRepo}\`](https://github.com/${upstreamRepo}).`,
+                '',
+                `- **Upstream Release:** ${releaseUrl}`,
+              ];
+
+              if (prevTag) {
+                bodyLines.push(
+                  `- **Upstream Diff:** https://github.com/${upstreamRepo}/compare/${encodeURIComponent(prevTag)}...${encodeURIComponent(tag)}`
+                );
+              }
+              if (baseTag) {
+                bodyLines.push(`- **Current Matched Tag:** \`${baseTag}\``);
+              }
+
+              bodyLines.push(
+                '',
+                '### Integration Checklist',
+                '- [ ] Review upstream release changes and decide which apply to the Rust CLI',
+                '- [ ] Implement features / fixes and add tests',
+                `- [ ] Tag \`${tag}\` in \`${context.repo.owner}/${context.repo.repo}\` once parity is reached`
+              );
+
+              const payload = {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `feat(upstream): integrate ${upstreamRepo} ${tag}`,
+                body: bodyLines.join('\n'),
+              };
+              if (validAssignees.length > 0) {
+                payload.assignees = validAssignees;
+              }
+
+              const { data: created } = await github.rest.issues.create(payload);
+              core.info(`Created issue #${created.number} for ${tag}`);
+              prevTag = tag;
+            }
