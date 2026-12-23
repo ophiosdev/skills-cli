@@ -112,11 +112,7 @@ fn still_consults_lockfile_when_global_directories_are_empty() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        !result.stdout.contains("No skills found to remove"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "No skills found to remove");
     assert!(read_lock_skills(&f.lock_path)
         .get("managed-skill")
         .is_none());

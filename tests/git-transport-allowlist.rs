@@ -10,14 +10,12 @@
 //! parent fixture; the in-process clone asserts the same outcomes the spy
 //! accompanied (SKILL.md present, `vendor/secret.txt` absent).
 mod common;
-use common::{env_of, run_cli, write_file};
+use common::{env_of, file_url, run_cli, write_file};
 use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+use std::sync::{Arc, Mutex};
 
 const ENV_KEYS: &[&str] = &[
     "GIT_ALLOW_PROTOCOL",
@@ -32,14 +30,6 @@ const ENV_KEYS: &[&str] = &[
 
 /// Forward slashes only: backslash file URLs are ambiguous by design
 /// (upstream pathToFileURL form), unlike raw Windows path displays.
-fn file_url(path: &Path) -> String {
-    let text = path.display().to_string().replace('\\', "/");
-    if text.starts_with('/') {
-        format!("file://{text}")
-    } else {
-        format!("file:///{text}")
-    }
-}
 
 struct SubmodulesPolicyReset;
 
@@ -50,42 +40,7 @@ impl Drop for SubmodulesPolicyReset {
     }
 }
 
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        let lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let saved = ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-        Self { _lock: lock, saved }
-    }
-
-    fn set(&self, key: &str, value: &str) {
-        std::env::set_var(key, value);
-    }
-
-    fn remove(&self, key: &str) {
-        std::env::remove_var(key);
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, old) in &self.saved {
-            match old {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+use common::SavedEnv;
 
 fn run_git(args: &[&str], env: &HashMap<String, String>) -> String {
     let output = Command::new("git")
@@ -148,7 +103,7 @@ fn git_in(dir: &Path, args: &[&str], env: &HashMap<String, String>) {
 
 #[test]
 fn overrides_inherited_allowances_for_command_capable_transports() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let root = tempfile::tempdir().expect("temp root");
     let root_path: PathBuf = root.path().to_path_buf();
     let global_config = root_path.join("global.gitconfig");
@@ -222,7 +177,7 @@ fn overrides_inherited_allowances_for_command_capable_transports() {
 
 #[test]
 fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let root = tempfile::tempdir().expect("temp root");
     let root_path: PathBuf = root.path().to_path_buf();
     std::fs::create_dir_all(root_path.join("home")).expect("mkdir home");
@@ -319,7 +274,7 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
 
 #[test]
 fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodules() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let root = tempfile::tempdir().expect("temp root");
     let root_path = root.path();
     std::fs::create_dir_all(root_path.join("home")).unwrap();
@@ -467,7 +422,7 @@ fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodul
 
 #[test]
 fn explicit_global_submodule_policy_all_allows_cross_host_url() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let root = tempfile::tempdir().expect("temp root");
     let root_path = root.path();
     std::fs::create_dir_all(root_path.join("home")).unwrap();

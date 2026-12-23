@@ -94,11 +94,7 @@ fn reports_a_project_lock_it_could_not_update_and_exits_1() {
             .exists(),
         "{result:?}"
     );
-    assert!(
-        result.stdout.contains("could not record it in"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "could not record it in");
     assert_eq!(
         result.exit_code, 1,
         "stdout={} stderr={}",
@@ -142,11 +138,7 @@ fn reports_a_global_lock_it_could_not_update_and_exits_1() {
             .exists(),
         "{result:?}"
     );
-    assert!(
-        result.stdout.contains("could not record it in"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "could not record it in");
     assert_eq!(
         result.exit_code, 1,
         "stdout={} stderr={}",

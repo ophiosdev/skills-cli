@@ -24,96 +24,26 @@
 //!   not called, `process.exitCode`); the CLI port asserts the rendered
 //!   stdout lines, absence of the Eve subagent prompt text, installed
 //!   file contents, and exact exit codes.
-
 mod common;
+
 use common::*;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 const SKILL_NAME: &str = "global-scope-skill";
 const CONTENT: &str = "---\nname: global-scope-skill\ndescription: Global scope regression\n---\n";
 
 /// Minimal HTTP/1.1 Well-Known server on a thread (v1 index + SKILL.md).
-struct WkServer {
-    url: String,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
+use common::{Resp, TestServer};
 
-impl WkServer {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = shutdown.clone();
-        let index_body = serde_json::json!({
-            "skills": [{ "name": SKILL_NAME, "description": "Global scope regression", "files": ["SKILL.md"] }]
-        })
-        .to_string();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&buf);
-                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                    let (status, ctype, body) = if path == "/.well-known/agent-skills/index.json" {
-                        (200, "application/json", index_body.clone())
-                    } else if path == "/.well-known/agent-skills/global-scope-skill/SKILL.md" {
-                        (200, "text/plain", CONTENT.to_string())
-                    } else {
-                        (404, "text/plain", String::new())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        });
-        Self {
-            url: format!("http://127.0.0.1:{port}"),
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-}
-
-impl Drop for WkServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
+fn wk_server() -> TestServer {
+    TestServer::start(|req| match req.path.as_str() {
+        "/.well-known/agent-skills/index.json" => Resp::json(
+            200,
+            serde_json::json!({"skills": [{ "name": SKILL_NAME, "description": "Global scope regression", "files": ["SKILL.md"] }]}),
+        ),
+        "/.well-known/agent-skills/global-scope-skill/SKILL.md" => Resp::text(200, CONTENT),
+        _ => Resp::text(404, ""),
+    })
 }
 
 struct Fixture {
@@ -165,9 +95,6 @@ impl Fixture {
 /// Search-multiselect keystrokes: type `query`, space to toggle the first
 /// match, then backspace the query away. Toggling a preselected default
 /// deselects it; toggling an unselected agent selects it.
-fn toggle(query: &str) -> String {
-    format!("{} {}", query, "\u{7f}".repeat(query.len()))
-}
 
 /// Keystrokes picking exactly {codex, promptscript} from the default
 /// preselection {claude-code, opencode, codex, grok}: codex stays
@@ -262,16 +189,8 @@ fn keeps_agents_picked_before_choosing_global_for_a_local_source() {
         "stdout={}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Proceed with installation?"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Installation scope");
+    assert_stdout_contains(&result, "Proceed with installation?");
     // The source copy itself is untouched.
     assert_eq!(
         std::fs::read_to_string(f.local_source.join("SKILL.md")).unwrap(),
@@ -282,7 +201,7 @@ fn keeps_agents_picked_before_choosing_global_for_a_local_source() {
 #[test]
 fn keeps_agents_picked_before_choosing_global_for_a_well_known_source() {
     let f = Fixture::new();
-    let server = WkServer::start();
+    let server = wk_server();
 
     let mut input = pick_codex_and_promptscript();
     input.push_str(SCOPE_GLOBAL);
@@ -315,16 +234,8 @@ fn keeps_agents_picked_before_choosing_global_for_a_well_known_source() {
         "stdout={}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Proceed with installation?"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Installation scope");
+    assert_stdout_contains(&result, "Proceed with installation?");
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +247,7 @@ fn keeps_agents_picked_before_choosing_global_for_a_well_known_source() {
 fn reports_final_well_known_targets_after_choosing_global_with_agent_detection() {
     let f = Fixture::new();
     f.detect_promptscript();
-    let server = WkServer::start();
+    let server = wk_server();
 
     let mut input = String::from(SCOPE_GLOBAL);
     input.push_str(CONFIRM_YES);
@@ -347,16 +258,8 @@ fn reports_final_well_known_targets_after_choosing_global_with_agent_detection()
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, "Installation scope");
 
     // upstream (automatic 'detected'): exactly one destination line, matching
     // /^Installing to: .*\bCodex\b/ and not containing PromptScript.
@@ -402,7 +305,7 @@ fn reports_final_well_known_targets_after_choosing_global_with_agent_detection()
 fn reports_final_well_known_targets_after_choosing_global_with_the_agent_wildcard() {
     let f = Fixture::new();
     f.detect_promptscript();
-    let server = WkServer::start();
+    let server = wk_server();
 
     // upstream globalAgentCount: Object.values(agents) filtered to those with a
     // globalSkillsDir. Of the 79 agent specs only eve and promptscript
@@ -418,16 +321,8 @@ fn reports_final_well_known_targets_after_choosing_global_with_the_agent_wildcar
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, "Installation scope");
 
     let destinations = installing_to_lines(&result.stdout);
     assert_eq!(
@@ -492,11 +387,7 @@ fn skips_the_automatic_eve_subagent_prompt_when_global_is_selected_by_flag() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(
         !result
             .stdout
@@ -504,16 +395,8 @@ fn skips_the_automatic_eve_subagent_prompt_when_global_is_selected_by_flag() {
         "stdout={}",
         result.stdout
     );
-    assert!(
-        !result.stdout.contains("Root agent"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "Root agent");
+    assert_stdout_not_contains(&result, "Installation scope");
     assert_eq!(
         std::fs::read_to_string(f.installed_skill_md()).unwrap(),
         CONTENT
@@ -545,16 +428,8 @@ fn skips_the_automatic_eve_subagent_prompt_when_global_is_selected_by_the_scope_
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(
-        result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_ok_both(&result);
+    assert_stdout_contains(&result, "Installation scope");
     assert!(
         !result
             .stdout
@@ -562,11 +437,7 @@ fn skips_the_automatic_eve_subagent_prompt_when_global_is_selected_by_the_scope_
         "stdout={}",
         result.stdout
     );
-    assert!(
-        !result.stdout.contains("Root agent"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "Root agent");
     assert_eq!(
         std::fs::read_to_string(f.installed_skill_md()).unwrap(),
         CONTENT
@@ -618,11 +489,7 @@ fn reports_named_eve_as_unsupported_globally_without_asking_for_a_project_subage
         "stdout={}",
         result.stdout
     );
-    assert!(
-        !result.stdout.contains("Root agent"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "Root agent");
     assert!(std::fs::symlink_metadata(f.installed_skill_md()).is_err());
 }
 
@@ -660,11 +527,7 @@ fn offers_only_globally_supported_agents_when_none_are_detected() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(
         result
             .stdout
@@ -672,17 +535,9 @@ fn offers_only_globally_supported_agents_when_none_are_detected() {
         "stdout={}",
         result.stdout
     );
-    assert!(
-        result.stdout.contains("No matches found"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stdout.contains("PromptScript"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(result.stdout.contains("Codex"), "stdout={}", result.stdout);
+    assert_stdout_contains(&result, "No matches found");
+    assert_stdout_not_contains(&result, "PromptScript");
+    assert_stdout_contains(&result, "Codex");
     assert_eq!(
         std::fs::read_to_string(f.installed_skill_md()).unwrap(),
         CONTENT

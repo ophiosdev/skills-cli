@@ -22,12 +22,7 @@
 mod common;
 use common::*;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{PathBuf, MAIN_SEPARATOR};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const SKILL_URL: &str = "https://downloads.example.com/skills/alpha.md";
 const SKILL_PATH: &str = "/skills/alpha.md";
@@ -38,30 +33,7 @@ fn skill_md(name: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: {name}\n---\n\n# {body}\n")
 }
 
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-}
-
-fn out(result: &CliResult) -> String {
-    format!("{}{}", result.stdout, result.stderr)
-}
-
 // --- tar.gz writer (manual ustar + stored-block gzip) ---------------------
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut c = !0u32;
-    for &b in bytes {
-        c ^= u32::from(b);
-        for _ in 0..8 {
-            c = if c & 1 == 1 {
-                (c >> 1) ^ 0xedb8_8320
-            } else {
-                c >> 1
-            };
-        }
-    }
-    !c
-}
 
 fn gzip_stored(data: &[u8]) -> Vec<u8> {
     // Gzip wrapper around stored (uncompressed) DEFLATE blocks: a valid gzip
@@ -123,197 +95,7 @@ fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 // --- mutable localhost HTTP server ----------------------------------------
 
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-    headers: Vec<(String, String)>,
-}
-
-type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
-
-struct Server {
-    base: String,
-    routes: Routes,
-    recorded: Arc<Mutex<Vec<Recorded>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-fn status_text(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        _ => "X",
-    }
-}
-
-fn content_type(path: &str) -> &'static str {
-    let bare = path.split('?').next().unwrap_or(path);
-    if bare.ends_with(".json") {
-        "application/json"
-    } else if bare.ends_with(".tgz") || bare.ends_with(".tar.gz") || bare.ends_with(".gz") {
-        "application/gzip"
-    } else {
-        "text/plain"
-    }
-}
-
-impl Server {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
-        let recorded: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_routes = routes.clone();
-        let thread_recorded = recorded.clone();
-        let thread_shutdown = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let routes = thread_routes.clone();
-                    let recorded = thread_recorded.clone();
-                    std::thread::spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut buf: Vec<u8> = Vec::new();
-                        let mut chunk = [0u8; 4096];
-                        let mut content_length: usize;
-                        loop {
-                            match stream.read(&mut chunk) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    buf.extend_from_slice(&chunk[..n]);
-                                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                                    {
-                                        let head =
-                                            String::from_utf8_lossy(&buf[..pos]).into_owned();
-                                        content_length = head
-                                            .lines()
-                                            .find_map(|line| {
-                                                let (name, value) = line.split_once(':')?;
-                                                if name
-                                                    .trim()
-                                                    .eq_ignore_ascii_case("content-length")
-                                                {
-                                                    value.trim().parse().ok()
-                                                } else {
-                                                    None
-                                                }
-                                            })
-                                            .unwrap_or(0);
-                                        if buf.len() >= pos + 4 + content_length {
-                                            break;
-                                        }
-                                    }
-                                    if buf.len() > 65536 {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        let raw = String::from_utf8_lossy(&buf).into_owned();
-                        let path = raw
-                            .lines()
-                            .next()
-                            .and_then(|line| line.split_whitespace().nth(1))
-                            .unwrap_or("")
-                            .to_string();
-                        let headers: Vec<(String, String)> = raw
-                            .lines()
-                            .skip(1)
-                            .filter_map(|line| {
-                                let (name, value) = line.split_once(':')?;
-                                Some((name.trim().to_string(), value.trim().to_string()))
-                            })
-                            .collect();
-                        recorded
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(Recorded {
-                                path: path.clone(),
-                                headers,
-                            });
-                        let (status, body) = if path.starts_with("/tele/") {
-                            (200, b"{}".to_vec())
-                        } else {
-                            routes
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .get(&path)
-                                .cloned()
-                                .unwrap_or_else(|| (404, b"not found".to_vec()))
-                        };
-                        let resp = format!(
-                            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            status,
-                            status_text(status),
-                            content_type(&path),
-                            body.len()
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.write_all(&body);
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            routes,
-            recorded,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn set(&self, path: &str, status: u16, body: Vec<u8>) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_string(), (status, body));
-    }
-
-    fn recorded(&self) -> Vec<Recorded> {
-        self.recorded
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.recorded().into_iter().map(|r| r.path).collect()
-    }
-
-    fn authorization_for(&self, path: &str) -> Option<String> {
-        self.recorded()
-            .into_iter()
-            .filter(|r| r.path == path)
-            .find_map(|r| {
-                r.headers
-                    .into_iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-                    .map(|(_, value)| value)
-            })
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
+use common::TestServer as Server;
 
 // --- fixture ---------------------------------------------------------------
 
@@ -334,7 +116,7 @@ impl Fixture {
         Self {
             home,
             project,
-            server: Server::start(),
+            server: Server::routes(),
             _root: root,
         }
     }

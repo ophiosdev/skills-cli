@@ -1,10 +1,10 @@
 //! Adapted to central stub: ListOptions.global is Option<bool>.
+mod common;
 use skills::commands::list::{parse_list_options, ListOptions};
 use skills::skills::hash::compute_skill_folder_hash;
 use std::collections::HashMap;
 use std::path::{Path, MAIN_SEPARATOR};
 
-mod common;
 use common::*;
 
 /// upstream `createTestSkill(dir, name, description)`: `.agents/skills/<name>/SKILL.md`.
@@ -125,7 +125,7 @@ fn project_lock_status_json_contains_expected_fields() {
     let dir = tempfile::tempdir().unwrap();
     lock_status_fixture(dir.path());
     let r = run_cli(&["list", "--json"], Some(dir.path()), None, None, None);
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     let skills: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
     let by_name: HashMap<String, String> = skills
         .as_array()
@@ -194,7 +194,7 @@ fn human_output_lists_multiple_project_skills() {
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
     assert!(r.stdout.contains("skill-one") && r.stdout.contains("skill-two"));
     assert!(r.stdout.contains("Project Skills"));
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn global_only_filter_uses_isolated_home() {
@@ -204,7 +204,7 @@ fn global_only_filter_uses_isolated_home() {
     skill(&home, "global-skill", "A global skill");
     let env = env_of(&[("HOME", home.to_str().unwrap())]);
     let r = run_cli(&["list", "-g"], Some(dir.path()), Some(&env), None, None);
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     assert!(!r.stdout.contains("project-skill"));
     assert!(r.stdout.contains("global-skill"));
     assert!(r.stdout.contains("Global Skills"));
@@ -228,7 +228,7 @@ fn global_provenance_supports_lock_key_different_from_folder() {
         None,
         None,
     );
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     let skills: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
     assert_eq!(skills.as_array().unwrap().len(), 1);
     assert_eq!(skills[0]["name"], "ce-review");
@@ -252,7 +252,7 @@ fn global_plugin_name_constructor_is_grouped() {
     );
     let env = env_of(&[("HOME", home.to_str().unwrap())]);
     let r = run_cli(&["list", "-g"], Some(dir.path()), Some(&env), None, None);
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     assert!(r.stdout.contains("Constructor"));
     assert!(r.stdout.contains("beta"));
 }
@@ -294,7 +294,7 @@ fn valid_agent_filter_lists_skill() {
         None,
     );
     assert!(r.stdout.contains("test-skill"));
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn ignores_directories_without_skill_md() {
@@ -309,7 +309,7 @@ fn ignores_directories_without_skill_md() {
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
     assert!(r.stdout.contains("valid-skill"));
     assert!(!r.stdout.contains("invalid-skill"));
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn ignores_skill_file_with_missing_frontmatter() {
@@ -324,7 +324,7 @@ fn ignores_skill_file_with_missing_frontmatter() {
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
     assert!(r.stdout.contains("valid-skill"));
     assert!(!r.stdout.contains("invalid-skill"));
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn human_output_shows_project_skill_path() {
@@ -349,7 +349,7 @@ fn does_not_shorten_project_path_sharing_home_prefix() {
     skill(&project, "demo", "A demo skill");
     let env = env_of(&[("HOME", home.to_str().unwrap())]);
     let r = run_cli(&["list"], Some(&project), Some(&env), None, None);
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     assert!(!r.stdout.contains("~x"));
     let expected = format!(".{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo");
     assert!(

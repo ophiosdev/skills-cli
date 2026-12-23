@@ -21,173 +21,15 @@ use common::*;
 use skills::commands::add::pipeline::{fetch_sources, release_source, SourceRequest};
 use skills::types::{ParsedSource, SourceKind};
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const ALPHA_SKILL_MD: &str = "---\nname: alpha\ndescription: alpha skill\n---\n";
 const BETA_SKILL_MD: &str = "---\nname: beta\ndescription: beta skill\n---\n";
 const GAMMA_SKILL_MD: &str = "---\nname: gamma\ndescription: gamma skill\n---\n";
 const ROOT_SKILL_MD: &str = "---\nname: root-skill\ndescription: Root\n---\n";
 
-fn out(result: &CliResult) -> String {
-    format!("{}{}", result.stdout, result.stderr)
-}
-
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-}
-
-// --- delay HTTP server recording intervals + peak in-flight ------------------
-
-#[derive(Debug, Clone)]
-struct Interval {
-    path: String,
-    start: Instant,
-    end: Instant,
-}
-
-struct DelayServer {
-    base: String,
-    routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    intervals: Arc<Mutex<Vec<Interval>>>,
-    peak: Arc<AtomicUsize>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl DelayServer {
-    fn start(delay: Duration) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
-        let intervals: Arc<Mutex<Vec<Interval>>> = Arc::new(Mutex::new(Vec::new()));
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_routes = routes.clone();
-        let thread_intervals = intervals.clone();
-        let thread_in_flight = in_flight.clone();
-        let thread_peak = peak.clone();
-        let thread_shutdown = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let routes = thread_routes.clone();
-                    let intervals = thread_intervals.clone();
-                    let in_flight = thread_in_flight.clone();
-                    let peak = thread_peak.clone();
-                    std::thread::spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut buf: Vec<u8> = Vec::new();
-                        let mut chunk = [0u8; 4096];
-                        loop {
-                            match stream.read(&mut chunk) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    buf.extend_from_slice(&chunk[..n]);
-                                    if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536
-                                    {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        let raw = String::from_utf8_lossy(&buf).into_owned();
-                        let path = raw
-                            .lines()
-                            .next()
-                            .and_then(|line| line.split_whitespace().nth(1))
-                            .unwrap_or("")
-                            .to_string();
-                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                        peak.fetch_max(now, Ordering::SeqCst);
-                        let start = Instant::now();
-                        std::thread::sleep(delay);
-                        let (status, body) =
-                            match routes.lock().unwrap_or_else(|e| e.into_inner()).get(&path) {
-                                Some(body) => (200, body.clone()),
-                                None => (404, b"not found".to_vec()),
-                            };
-                        let end = Instant::now();
-                        in_flight.fetch_sub(1, Ordering::SeqCst);
-                        intervals
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(Interval {
-                                path: path.clone(),
-                                start,
-                                end,
-                            });
-                        let resp = format!(
-                            "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            status,
-                            if path.ends_with(".json") { "application/json" } else { "text/plain" },
-                            body.len()
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.write_all(&body);
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            routes,
-            intervals,
-            peak,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn set(&self, path: &str, body: &str) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_string(), body.as_bytes().to_vec());
-    }
-
-    fn peak(&self) -> usize {
-        self.peak.load(Ordering::SeqCst)
-    }
-
-    fn intervals(&self) -> Vec<Interval> {
-        self.intervals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn first_interval_containing(&self, needle: &str) -> Interval {
-        self.intervals()
-            .into_iter()
-            .find(|i| i.path.contains(needle))
-            .unwrap_or_else(|| panic!("no recorded request containing {needle}"))
-    }
-}
-
-impl Drop for DelayServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
+use common::DelayServer;
 
 fn wk_index_json(name: &str, description: &str) -> String {
     serde_json::json!({
@@ -216,7 +58,7 @@ fn well_known_request(base: &str, prefix: &str, skill: &str) -> SourceRequest {
 
 #[test]
 fn fetches_sources_in_parallel_with_overlapping_requests() {
-    let server = DelayServer::start(Duration::from_millis(30));
+    let server = DelayServer::routes(Duration::from_millis(30));
     server.set(
         "/one/.well-known/agent-skills/index.json",
         &wk_index_json("alpha-skill", "alpha"),
@@ -275,20 +117,6 @@ fn fetches_sources_in_parallel_with_overlapping_requests() {
 
 // --- CLI install-from-lock fixtures -------------------------------------------
 
-fn git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 struct CliFx {
     _root: tempfile::TempDir,
     home: PathBuf,
@@ -328,7 +156,7 @@ impl CliFx {
         git(&beta_repo, &["add", "."]);
         git(&beta_repo, &["commit", "-q", "-m", "beta"]);
 
-        let wk = DelayServer::start(Duration::from_millis(1));
+        let wk = DelayServer::routes(Duration::from_millis(1));
         wk.set(
             "/.well-known/agent-skills/index.json",
             &wk_index_json("gamma", "gamma skill"),

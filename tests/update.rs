@@ -40,8 +40,8 @@
 //! them (local source, missing source/path/commit, renamed) cannot be
 //! constructed purely yet — only the four literals reachable with the current
 //! struct are asserted below.
-
 mod common;
+
 use common::*;
 use skills::commands::add::targets::skip_agents_without_global_dir;
 use skills::commands::update::prune::{prune_skip_reason, PruneLockEntry};
@@ -54,79 +54,16 @@ use skills::lock::local::{compute_skill_file_hash, compute_skill_folder_hash};
 use skills::types::AgentType;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Local GitHub API stub: 404 for every path, so a GitHub-source update falls
 // back to cloning (the upstream "authenticated API access unavailable" case).
 // ---------------------------------------------------------------------------
 
-struct Api404 {
-    base: String,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-fn start_api_404() -> Api404 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind api stub");
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let thread_shutdown = shutdown.clone();
-    let handle = std::thread::spawn(move || loop {
-        if thread_shutdown.load(Ordering::Relaxed) {
-            break;
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                stream.set_nonblocking(false).expect("blocking stream");
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut buf: Vec<u8> = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            buf.extend_from_slice(&chunk[..n]);
-                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let body = "{\"message\":\"Not Found\"}";
-                let resp = format!(
-                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    });
-    Api404 {
-        base,
-        shutdown,
-        handle: Some(handle),
-    }
-}
-
-impl Drop for Api404 {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
+fn start_api_404() -> TestServer {
+    TestServer::start(|_req| Resp::not_found())
 }
 
 // ---------------------------------------------------------------------------
@@ -135,17 +72,6 @@ impl Drop for Api404 {
 
 fn skill_content(name: &str, version: &str) -> String {
     format!("---\nname: {name}\ndescription: {name}\n---\n{version}\n")
-}
-
-fn file_url(path: &Path) -> String {
-    // Forward slashes only: backslash file URLs are ambiguous by design
-    // (upstream pathToFileURL form), unlike raw Windows path displays.
-    let text = path.display().to_string().replace('\\', "/");
-    if text.starts_with('/') {
-        format!("file://{text}")
-    } else {
-        format!("file:///{text}")
-    }
 }
 
 fn ok(r: &CliResult) {
@@ -243,7 +169,7 @@ impl Fx {
         m
     }
 
-    fn github_env(&self, remote: &str, api: &Api404) -> HashMap<String, String> {
+    fn github_env(&self, remote: &str, api: &TestServer) -> HashMap<String, String> {
         let mut m = self.redirect_env(remote);
         m.insert("SKILLS_GITHUB_API_URL".into(), api.base.clone());
         m
@@ -385,6 +311,72 @@ impl Fx {
             }
         }
         panic!("no installed global skill {name}");
+    }
+
+    fn skill_v1(&self, name: &str) {
+        self.skill(
+            &format!("skills{MAIN_SEPARATOR}{name}"),
+            name,
+            &format!("{name}-v1"),
+        );
+    }
+
+    fn add_global_v1(&self, name: &str) {
+        self.skill_v1(name);
+        self.commit("v1");
+        self.add_global(name);
+    }
+
+    fn add_project_v1(&self, name: &str) {
+        self.skill_v1(name);
+        self.commit("v1");
+        self.add_project(name);
+    }
+
+    fn assert_global_contains(&self, name: &str, needle: &str) {
+        let installed = self.global_installed(name);
+        assert!(installed.contains(needle), "{installed}");
+    }
+
+    fn assert_global_not_contains(&self, name: &str, needle: &str) {
+        let installed = self.global_installed(name);
+        assert!(!installed.contains(needle), "{installed}");
+    }
+
+    fn assert_project_contains(&self, name: &str, needle: &str) {
+        assert!(self.project_installed(name).contains(needle));
+    }
+
+    fn rewrite_global_source(
+        &self,
+        name: &str,
+        source: &str,
+        source_url: &str,
+        source_type: &str,
+        hash: Option<serde_json::Value>,
+    ) {
+        let mut lock = self.global_lock();
+        lock["skills"][name]["source"] = serde_json::json!(source);
+        lock["skills"][name]["sourceUrl"] = serde_json::json!(source_url);
+        lock["skills"][name]["sourceType"] = serde_json::json!(source_type);
+        if let Some(hash) = hash {
+            lock["skills"][name]["skillFolderHash"] = hash;
+        }
+        self.write_global_lock(&lock);
+    }
+
+    fn rewrite_project_source(
+        &self,
+        name: &str,
+        source: &str,
+        source_url: &str,
+        source_type: &str,
+    ) {
+        let mut lock = self.project_lock();
+        lock["skills"][name]["source"] = serde_json::json!(source);
+        lock["skills"][name]["sourceUrl"] = serde_json::json!(source_url);
+        lock["skills"][name]["sourceType"] = serde_json::json!(source_type);
+        self.write_project_lock(&lock);
     }
 }
 
@@ -953,8 +945,8 @@ fn project_update_skips_deletion_non_interactive_and_prints_prune_tip() {
     // upstream: skip deletion in non-interactive mode (--yes) +
     // tips: --prune tip when deleted project skills are skipped.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("alpha");
+    fx.skill_v1("beta");
     fx.commit("v1");
     fx.add_project("alpha");
     fx.add_project("beta");
@@ -983,8 +975,8 @@ fn project_update_skips_deletion_when_stdin_is_not_a_tty() {
     // upstream: skip deletion when isTTY is false (no --yes either). The harness
     // stdin is a pipe, so run_cli exercises the non-interactive branch.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("alpha");
+    fx.skill_v1("beta");
     fx.commit("v1");
     fx.add_project("alpha");
     fx.add_project("beta");
@@ -1037,9 +1029,7 @@ fn project_update_keeps_deep_skill_via_full_depth_discovery() {
 #[test]
 fn project_update_reinstalls_relocated_skill_with_unchanged_content() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     fs::create_dir_all(fx.repo.join("moved")).unwrap();
     fs::rename(
         fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha")),
@@ -1055,16 +1045,14 @@ fn project_update_reinstalls_relocated_skill_with_unchanged_content() {
         fx.project_lock()["skills"]["alpha"]["skillPath"],
         "moved/alpha/SKILL.md"
     );
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
 }
 
 #[test]
 fn project_update_does_not_reinstall_unchanged_skill() {
     // Also covers upstream runUpdate exit status: success leaves exit code 0.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     let before = fx.project_lock()["skills"]["alpha"].clone();
 
     let r = fx.cli(&["update", "-p", "-y"]);
@@ -1081,8 +1069,8 @@ fn project_update_does_not_reinstall_unchanged_skill() {
 #[test]
 fn project_update_reinstalls_only_changed_skills() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("alpha");
+    fx.skill_v1("beta");
     fx.commit("v1");
     fx.add_project("alpha");
     fx.add_project("beta");
@@ -1094,8 +1082,8 @@ fn project_update_reinstalls_only_changed_skills() {
     ok(&r);
     assert!(r.stdout.contains("Updated beta"), "{}", r.stdout);
     assert!(!r.stdout.contains("Updated alpha"), "{}", r.stdout);
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
-    assert!(fx.project_installed("beta").contains("beta-v2"));
+    fx.assert_project_contains("alpha", "alpha-v1");
+    fx.assert_project_contains("beta", "beta-v2");
     assert_eq!(
         fx.project_lock()["skills"]["alpha"]["computedHash"],
         alpha_hash_before
@@ -1111,24 +1099,20 @@ fn project_update_bypass_audit_flag_installs_changed_skill() {
     // Behavioural half of upstream "skips security audit checks under --bypass-audit";
     // the flagged-audit invocation itself has no Rust seam (see header).
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.commit("v2");
 
     let r = fx.cli(&["update", "-p", "-y", "--bypass-audit"]);
     ok(&r);
     assert!(r.stdout.contains("Updated alpha"), "{}", r.stdout);
-    assert!(fx.project_installed("alpha").contains("alpha-v2"));
+    fx.assert_project_contains("alpha", "alpha-v2");
 }
 
 #[test]
 fn project_update_skips_ambiguous_relocation_without_deleting() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     fs::remove_dir_all(fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha"))).unwrap();
     fx.skill(&format!("a1{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.skill(&format!("a2{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v3");
@@ -1141,7 +1125,7 @@ fn project_update_skips_ambiguous_relocation_without_deleting() {
         "{}",
         r.stdout
     );
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
     assert_eq!(
         fx.project_lock()["skills"]["alpha"]["skillPath"],
         "skills/alpha/SKILL.md"
@@ -1151,14 +1135,13 @@ fn project_update_skips_ambiguous_relocation_without_deleting() {
 #[test]
 fn project_update_uses_locked_path_when_github_mirror_exists() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
-    let mut lock = fx.project_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/repo");
-    lock["skills"]["alpha"]["sourceUrl"] = serde_json::json!("https://github.com/owner/repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    fx.write_project_lock(&lock);
+    fx.add_project_v1("alpha");
+    fx.rewrite_project_source(
+        "alpha",
+        "owner/repo",
+        "https://github.com/owner/repo.git",
+        "github",
+    );
 
     fx.skill(
         &format!("skills{MAIN_SEPARATOR}alpha"),
@@ -1183,9 +1166,7 @@ fn project_update_uses_locked_path_when_github_mirror_exists() {
 #[test]
 fn project_update_uses_locked_path_when_generic_git_mirror_exists() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
 
     fx.skill(
         &format!("skills{MAIN_SEPARATOR}alpha"),
@@ -1211,16 +1192,14 @@ fn run_update_sets_nonzero_exit_code_when_clone_fails() {
     // upstream: does not reinstall project skills when source discovery fails +
     // runUpdate exit status: non-zero when requested updates fail.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     let before = fx.project_lock();
     fs::remove_dir_all(&fx.repo).unwrap();
 
     let r = fx.cli(&["update", "-p", "-y"]);
     assert_eq!(r.exit_code, 1, "{}", combined(&r));
     assert!(combined(&r).contains("Failed to check"), "{}", combined(&r));
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
     assert_eq!(fx.project_lock(), before);
 }
 
@@ -1233,9 +1212,7 @@ fn global_update_and_check_exit_1_when_source_cannot_be_fetched() {
         (vec!["check", "-g"], "check"),
     ] {
         let fx = Fx::new();
-        fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-        fx.commit("v1");
-        fx.add_global("alpha");
+        fx.add_global_v1("alpha");
         fs::remove_dir_all(&fx.repo).unwrap();
 
         let r = fx.cli(&args);
@@ -1275,7 +1252,7 @@ fn project_update_uses_source_url_for_self_hosted_gitlab_deep_skill() {
     let env = fx.redirect_env("https://gitlab.example.com/acme/skills.git");
     let r = fx.cli_env(&["update", "-p", "-y"], &env);
     ok(&r);
-    assert!(fx.project_installed("alpha").contains("alpha-v2"));
+    fx.assert_project_contains("alpha", "alpha-v2");
     assert_eq!(
         fx.project_lock()["skills"]["alpha"]["skillPath"],
         format!("{deep}/SKILL.md")
@@ -1299,7 +1276,7 @@ fn project_update_normalizes_github_shorthand_and_keeps_deep_path() {
     let env = fx.redirect_env("https://github.com/owner/repo.git");
     let r = fx.cli_env(&["update", "-p", "-y"], &env);
     ok(&r);
-    assert!(fx.project_installed("alpha").contains("alpha-v2"));
+    fx.assert_project_contains("alpha", "alpha-v2");
     assert_eq!(
         fx.project_lock()["skills"]["alpha"]["skillPath"],
         format!("{deep}/SKILL.md")
@@ -1311,7 +1288,7 @@ fn project_update_reinstalls_eve_root_and_recorded_subagent() {
     // upstream: reinstalls into the Eve subagents recorded at install time
     // (root '' plus 'research'). Pattern mirrors tests/update-global-agent.rs.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
+    fx.skill_v1("alpha");
     fx.commit("v1");
     fs::create_dir_all(fx.project.join(format!(
         "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
@@ -1423,14 +1400,13 @@ fn project_update_root_blob_reinstall_records_folder_hash_without_scope() {
 #[test]
 fn project_update_pins_github_shorthand_despite_gh_host() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
-    let mut lock = fx.project_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/repo");
-    lock["skills"]["alpha"]["sourceUrl"] = serde_json::json!("https://github.com/owner/repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    fx.write_project_lock(&lock);
+    fx.add_project_v1("alpha");
+    fx.rewrite_project_source(
+        "alpha",
+        "owner/repo",
+        "https://github.com/owner/repo.git",
+        "github",
+    );
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.commit("v2");
@@ -1438,15 +1414,13 @@ fn project_update_pins_github_shorthand_despite_gh_host() {
     env.insert("GH_HOST".into(), "github.example.com".into());
     let r = fx.cli_env(&["update", "-p", "-y"], &env);
     ok(&r);
-    assert!(fx.project_installed("alpha").contains("alpha-v2"));
+    fx.assert_project_contains("alpha", "alpha-v2");
 }
 
 #[test]
 fn project_update_rejects_generic_git_shorthand_without_source_url() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     let mut lock = fx.project_lock();
     lock["skills"]["alpha"]["source"] = serde_json::json!("acme/skills");
     lock["skills"]["alpha"]["sourceType"] = serde_json::json!("git");
@@ -1464,7 +1438,7 @@ fn project_update_rejects_generic_git_shorthand_without_source_url() {
         "{}",
         combined(&r)
     );
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
     assert_eq!(fx.project_lock(), before);
 }
 
@@ -1477,8 +1451,8 @@ fn global_update_skips_deletion_non_interactive_without_prune_tip() {
     // Non-interactive equivalent of upstream global prompt-to-remove, plus tips:
     // no --prune tip for global deleted skills.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("alpha");
+    fx.skill_v1("beta");
     fx.commit("v1");
     fx.add_global("alpha");
     fx.add_global("beta");
@@ -1488,7 +1462,7 @@ fn global_update_skips_deletion_non_interactive_without_prune_tip() {
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
     assert!(!r.stdout.contains("--prune"), "{}", r.stdout);
-    assert!(fx.global_installed("beta").contains("beta-v1"));
+    fx.assert_global_contains("beta", "beta-v1");
     assert!(fx.global_lock()["skills"].get("beta").is_some());
 }
 
@@ -1496,8 +1470,8 @@ fn global_update_skips_deletion_non_interactive_without_prune_tip() {
 fn global_update_with_prune_keeps_deleted_skill_it_cannot_verify() {
     // upstream: keeps global deleted skills when --prune cannot verify contents.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("alpha");
+    fx.skill_v1("beta");
     fx.commit("v1");
     fx.add_global("alpha");
     fx.add_global("beta");
@@ -1511,22 +1485,21 @@ fn global_update_with_prune_keeps_deleted_skill_it_cannot_verify() {
         "{}",
         combined(&r)
     );
-    assert!(fx.global_installed("beta").contains("beta-v1"));
+    fx.assert_global_contains("beta", "beta-v1");
     assert!(fx.global_lock()["skills"].get("beta").is_some());
 }
 
 #[test]
 fn global_update_uses_exact_locked_path_when_github_mirror_exists() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/repo");
-    lock["skills"]["alpha"]["sourceUrl"] = serde_json::json!("https://github.com/owner/repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!(fx.tree_hash("skills/alpha"));
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "owner/repo",
+        "https://github.com/owner/repo.git",
+        "github",
+        Some(serde_json::json!(fx.tree_hash("skills/alpha"))),
+    );
 
     fx.skill(
         &format!("skills{MAIN_SEPARATOR}alpha"),
@@ -1543,9 +1516,8 @@ fn global_update_uses_exact_locked_path_when_github_mirror_exists() {
     let env = fx.github_env("https://github.com/owner/repo.git", &api);
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    let installed = fx.global_installed("alpha");
-    assert!(installed.contains("v2-locked"), "{installed}");
-    assert!(!installed.contains("v3-mirror"), "{installed}");
+    fx.assert_global_contains("alpha", "v2-locked");
+    fx.assert_global_not_contains("alpha", "v3-mirror");
     assert_eq!(
         fx.global_lock()["skills"]["alpha"]["skillFolderHash"],
         fx.tree_hash("skills/alpha")
@@ -1555,9 +1527,7 @@ fn global_update_uses_exact_locked_path_when_github_mirror_exists() {
 #[test]
 fn global_update_reinstalls_relocated_skill_with_unchanged_content() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     fs::create_dir_all(fx.repo.join("moved")).unwrap();
     fs::rename(
         fx.repo.join(format!("skills{MAIN_SEPARATOR}alpha")),
@@ -1573,7 +1543,7 @@ fn global_update_reinstalls_relocated_skill_with_unchanged_content() {
         fx.global_lock()["skills"]["alpha"]["skillPath"],
         "moved/alpha/SKILL.md"
     );
-    assert!(fx.global_installed("alpha").contains("alpha-v1"));
+    fx.assert_global_contains("alpha", "alpha-v1");
 }
 
 #[test]
@@ -1629,13 +1599,13 @@ fn global_update_checks_same_repo_refs_independently() {
     // Clone-path equivalent of upstream per-ref GitHub Trees grouping: skill-b on
     // v2 must not be checked (and reported deleted) against v1's tree.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
+    fx.skill_v1("alpha");
     fx.commit("alpha");
     fx.git(&["checkout", "-b", "v1"]);
     let alpha_hash = fx.folder_hash(&format!("skills{MAIN_SEPARATOR}alpha"));
     fx.git(&["checkout", "--orphan", "v2"]);
     fs::remove_dir_all(fx.repo.join("skills")).unwrap();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("beta");
     fx.commit("beta only");
     let beta_hash = fx.folder_hash(&format!("skills{MAIN_SEPARATOR}beta"));
 
@@ -1668,8 +1638,8 @@ fn global_update_checks_same_repo_refs_independently() {
         "{}",
         r.stdout
     );
-    assert!(fx.global_installed("alpha").contains("alpha-v1"));
-    assert!(fx.global_installed("beta").contains("beta-v1"));
+    fx.assert_global_contains("alpha", "alpha-v1");
+    fx.assert_global_contains("beta", "beta-v1");
 }
 
 #[test]
@@ -1677,16 +1647,14 @@ fn global_update_falls_back_to_clone_when_github_api_unavailable() {
     // upstream: checks a private GitHub update by cloning when authenticated API
     // access is unavailable. The 404 API stub forces the same fallback.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/private-repo");
-    lock["skills"]["alpha"]["sourceUrl"] =
-        serde_json::json!("https://github.com/owner/private-repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!("old-content-hash");
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "owner/private-repo",
+        "https://github.com/owner/private-repo.git",
+        "github",
+        Some(serde_json::json!("old-content-hash")),
+    );
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.commit("v2");
@@ -1695,7 +1663,7 @@ fn global_update_falls_back_to_clone_when_github_api_unavailable() {
     let env = fx.github_env("https://github.com/owner/private-repo.git", &api);
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
     assert_eq!(
         fx.global_lock()["skills"]["alpha"]["skillFolderHash"],
         expected_hash
@@ -1705,16 +1673,14 @@ fn global_update_falls_back_to_clone_when_github_api_unavailable() {
 #[test]
 fn global_update_unchanged_tree_hash_after_api_fallback_stays_up_to_date() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/private-repo");
-    lock["skills"]["alpha"]["sourceUrl"] =
-        serde_json::json!("https://github.com/owner/private-repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!(fx.tree_hash("skills/alpha"));
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "owner/private-repo",
+        "https://github.com/owner/private-repo.git",
+        "github",
+        Some(serde_json::json!(fx.tree_hash("skills/alpha"))),
+    );
     let before = fx.global_lock();
 
     let api = start_api_404();
@@ -1732,16 +1698,14 @@ fn global_update_unchanged_tree_hash_after_api_fallback_stays_up_to_date() {
 #[test]
 fn global_update_reinstalls_unchanged_missing_skill_after_api_fallback() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/private-repo");
-    lock["skills"]["alpha"]["sourceUrl"] =
-        serde_json::json!("https://github.com/owner/private-repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!(fx.tree_hash("skills/alpha"));
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "owner/private-repo",
+        "https://github.com/owner/private-repo.git",
+        "github",
+        Some(serde_json::json!(fx.tree_hash("skills/alpha"))),
+    );
     fx.remove_global_installed("alpha");
 
     let api = start_api_404();
@@ -1749,7 +1713,7 @@ fn global_update_reinstalls_unchanged_missing_skill_after_api_fallback() {
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
     assert!(r.stdout.contains("Updated alpha"), "{}", r.stdout);
-    assert!(fx.global_installed("alpha").contains("alpha-v1"));
+    fx.assert_global_contains("alpha", "alpha-v1");
 }
 
 #[test]
@@ -1769,7 +1733,7 @@ fn global_update_checks_non_github_git_source_by_cloning_deep_path() {
     let env = fx.redirect_env("https://git.example.com/owner/repo.git");
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
     assert_eq!(
         fx.global_lock()["skills"]["alpha"]["skillPath"],
         format!("{deep}/SKILL.md")
@@ -1779,9 +1743,7 @@ fn global_update_checks_non_github_git_source_by_cloning_deep_path() {
 #[test]
 fn global_update_uses_locked_path_when_generic_git_mirror_exists() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
 
     fx.skill(
         &format!("skills{MAIN_SEPARATOR}alpha"),
@@ -1797,44 +1759,41 @@ fn global_update_uses_locked_path_when_generic_git_mirror_exists() {
 
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
-    let installed = fx.global_installed("alpha");
-    assert!(installed.contains("v2-locked"), "{installed}");
-    assert!(!installed.contains("v3-mirror"), "{installed}");
+    fx.assert_global_contains("alpha", "v2-locked");
+    fx.assert_global_not_contains("alpha", "v3-mirror");
 }
 
 #[test]
 fn global_update_uses_source_url_for_host_stripped_git_source() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("acme/skills");
-    lock["skills"]["alpha"]["sourceUrl"] =
-        serde_json::json!("https://gitlab.example.com/acme/skills.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("git");
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "acme/skills",
+        "https://gitlab.example.com/acme/skills.git",
+        "git",
+        None,
+    );
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.commit("v2");
     let env = fx.redirect_env("https://gitlab.example.com/acme/skills.git");
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
 }
 
 #[test]
 fn global_update_pins_github_despite_gh_host() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/repo");
-    lock["skills"]["alpha"]["sourceUrl"] = serde_json::json!("https://github.com/owner/repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!(fx.tree_hash("skills/alpha"));
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "owner/repo",
+        "https://github.com/owner/repo.git",
+        "github",
+        Some(serde_json::json!(fx.tree_hash("skills/alpha"))),
+    );
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.commit("v2");
@@ -1843,7 +1802,7 @@ fn global_update_pins_github_despite_gh_host() {
     env.insert("GH_HOST".into(), "github.example.com".into());
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
     assert_eq!(
         fx.global_lock()["skills"]["alpha"]["skillFolderHash"],
         fx.tree_hash("skills/alpha")
@@ -1853,9 +1812,7 @@ fn global_update_pins_github_despite_gh_host() {
 #[test]
 fn global_update_keeps_github_enterprise_url_and_targets_locked_skill() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     let mut lock = fx.global_lock();
     lock["skills"]["alpha"]["source"] =
         serde_json::json!("https://github.example.com/acme/skills.git");
@@ -1869,7 +1826,7 @@ fn global_update_keeps_github_enterprise_url_and_targets_locked_skill() {
     let env = fx.redirect_env("https://github.example.com/acme/skills.git");
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
 }
 
 #[test]
@@ -1901,23 +1858,20 @@ fn global_update_keeps_locked_ref_when_refetching() {
 
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
-    let installed = fx.global_installed("alpha");
-    assert!(installed.contains("v2ref"), "{installed}");
-    assert!(!installed.contains("v3main"), "{installed}");
+    fx.assert_global_contains("alpha", "v2ref");
+    fx.assert_global_not_contains("alpha", "v3main");
 }
 
 #[test]
 fn global_update_reinstalls_unchanged_skill_whose_folder_is_missing() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     fx.remove_global_installed("alpha");
 
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
     assert!(r.stdout.contains("Updated alpha"), "{}", r.stdout);
-    assert!(fx.global_installed("alpha").contains("alpha-v1"));
+    fx.assert_global_contains("alpha", "alpha-v1");
 }
 
 #[test]
@@ -1942,7 +1896,7 @@ fn global_update_updates_renamed_skill_by_source_name_keeping_installed_name() {
 
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
-    assert!(fx.global_installed("beta").contains("alpha-v2"));
+    fx.assert_global_contains("beta", "alpha-v2");
     let skills = fx.global_lock()["skills"].clone();
     assert!(skills.get("beta").is_some(), "{skills}");
     assert!(skills.get("alpha").is_none(), "{skills}");
@@ -1956,7 +1910,7 @@ fn global_update_updates_renamed_skill_by_source_name_keeping_installed_name() {
 #[test]
 fn global_update_reinstalls_copied_skill_as_copy() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
+    fx.skill_v1("alpha");
     fx.commit("v1");
     fx.add_global_extra("alpha", &["universal", "--copy"]);
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
@@ -1983,8 +1937,8 @@ fn global_update_updates_multiple_changed_skills_in_one_run() {
     // Behavioural half of upstream "fetches every global update before installing
     // any" (batching/audit ordering internals have no subprocess seam).
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("alpha");
+    fx.skill_v1("beta");
     fx.commit("v1");
     fx.add_global("alpha");
     fx.add_global("beta");
@@ -1996,16 +1950,14 @@ fn global_update_updates_multiple_changed_skills_in_one_run() {
     ok(&r);
     assert!(r.stdout.contains("Updated alpha"), "{}", r.stdout);
     assert!(r.stdout.contains("Updated beta"), "{}", r.stdout);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
-    assert!(fx.global_installed("beta").contains("beta-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
+    fx.assert_global_contains("beta", "beta-v2");
 }
 
 #[test]
 fn global_update_migrated_entry_without_hash_is_filled() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     let mut lock = fx.global_lock();
     lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!("");
     fx.write_global_lock(&lock);
@@ -2027,15 +1979,14 @@ fn global_update_migrated_entry_without_hash_is_filled() {
 #[test]
 fn global_update_migrated_github_entry_checked_via_clone_fills_tree_hash() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
-    let mut lock = fx.global_lock();
-    lock["skills"]["alpha"]["source"] = serde_json::json!("owner/repo");
-    lock["skills"]["alpha"]["sourceUrl"] = serde_json::json!("https://github.com/owner/repo.git");
-    lock["skills"]["alpha"]["sourceType"] = serde_json::json!("github");
-    lock["skills"]["alpha"]["skillFolderHash"] = serde_json::json!("");
-    fx.write_global_lock(&lock);
+    fx.add_global_v1("alpha");
+    fx.rewrite_global_source(
+        "alpha",
+        "owner/repo",
+        "https://github.com/owner/repo.git",
+        "github",
+        Some(serde_json::json!("")),
+    );
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
     fx.commit("v2");
@@ -2043,7 +1994,7 @@ fn global_update_migrated_github_entry_checked_via_clone_fills_tree_hash() {
     let env = fx.github_env("https://github.com/owner/repo.git", &api);
     let r = fx.cli_env(&["update", "-g", "-y"], &env);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
     assert_eq!(
         fx.global_lock()["skills"]["alpha"]["skillFolderHash"],
         fx.tree_hash("skills/alpha")
@@ -2068,9 +2019,7 @@ fn unchecked_entry() -> serde_json::Value {
 #[test]
 fn global_skipped_listing_reports_all_up_to_date_when_none_skipped() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
 
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
@@ -2085,9 +2034,7 @@ fn global_skipped_listing_reports_all_up_to_date_when_none_skipped() {
 #[test]
 fn global_skipped_listing_replaces_all_up_to_date_message() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     let mut lock = fx.global_lock();
     lock["skills"]["skill-b"] = unchecked_entry();
     fx.write_global_lock(&lock);
@@ -2121,9 +2068,7 @@ fn global_skipped_listing_replaces_all_up_to_date_message() {
 #[test]
 fn global_skipped_listing_in_check_mode() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     let mut lock = fx.global_lock();
     lock["skills"]["skill-b"] = unchecked_entry();
     fx.write_global_lock(&lock);
@@ -2146,9 +2091,7 @@ fn global_skipped_listing_in_check_mode() {
 #[test]
 fn global_skipped_listing_after_installing_updates() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     let mut lock = fx.global_lock();
     lock["skills"]["skill-b"] = unchecked_entry();
     fx.write_global_lock(&lock);
@@ -2157,7 +2100,7 @@ fn global_skipped_listing_after_installing_updates() {
     fx.commit("v2");
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
-    assert!(fx.global_installed("alpha").contains("alpha-v2"));
+    fx.assert_global_contains("alpha", "alpha-v2");
     assert!(
         r.stdout
             .contains("1 skill(s) cannot be checked automatically"),
@@ -2200,9 +2143,7 @@ fn global_skipped_listing_when_no_skill_could_be_checked() {
 #[test]
 fn check_project_reports_update_without_prompt_or_install() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     let before = fx.project_lock();
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
@@ -2210,16 +2151,14 @@ fn check_project_reports_update_without_prompt_or_install() {
     let r = fx.cli(&["check"]);
     assert_eq!(r.exit_code, 1, "{}", combined(&r));
     assert!(r.stdout.contains("alpha has an update"), "{}", r.stdout);
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
     assert_eq!(fx.project_lock(), before);
 }
 
 #[test]
 fn check_global_reports_update_without_installing() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
     let before = fx.global_lock();
 
     fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v2");
@@ -2227,7 +2166,7 @@ fn check_global_reports_update_without_installing() {
     let r = fx.cli(&["check", "-g"]);
     assert_eq!(r.exit_code, 1, "{}", combined(&r));
     assert!(r.stdout.contains("alpha has an update"), "{}", r.stdout);
-    assert!(fx.global_installed("alpha").contains("alpha-v1"));
+    fx.assert_global_contains("alpha", "alpha-v1");
     assert_eq!(fx.global_lock(), before);
 }
 
@@ -2238,11 +2177,9 @@ fn check_global_reports_update_without_installing() {
 #[test]
 fn discover_tip_printed_for_new_global_skill() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
 
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("beta");
     fx.commit("beta");
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
@@ -2263,9 +2200,7 @@ fn discover_tip_printed_for_new_global_skill() {
 #[test]
 fn discover_tip_truncates_long_new_skill_list() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
 
     for n in ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] {
         fx.skill(&format!("skills{MAIN_SEPARATOR}{n}"), n, "v1");
@@ -2292,9 +2227,7 @@ fn discover_tip_ignores_locked_mirror() {
     // mirrors in GitHub tree --discover tips" (the tree-filter half needs the
     // hardcoded Trees seam; see header).
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_global("alpha");
+    fx.add_global_v1("alpha");
 
     fx.skill(
         &format!(".openclaw{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"),
@@ -2305,17 +2238,15 @@ fn discover_tip_ignores_locked_mirror() {
     let r = fx.cli(&["update", "-g", "-y"]);
     ok(&r);
     assert!(!r.stdout.contains("--discover"), "{}", r.stdout);
-    assert!(fx.global_installed("alpha").contains("alpha-v1"));
+    fx.assert_global_contains("alpha", "alpha-v1");
 }
 
 #[test]
 fn discover_tip_printed_for_new_project_skill() {
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
 
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("beta");
     fx.commit("beta");
     let r = fx.cli(&["update", "-p", "-y"]);
     ok(&r);
@@ -2351,9 +2282,7 @@ fn project_update_pinned_commit_up_to_date_without_changes() {
     // Observable behaviour: an unchanged, pinned, tracked skill is simply
     // up to date with exit 0.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     pin_project_commit(&fx);
 
     let r = fx.cli(&["update", "-p", "-y"]);
@@ -2371,9 +2300,7 @@ fn project_update_clones_when_locked_hash_differs_despite_pinned_commit() {
     // if the pinned commit still matches HEAD. A stale zero hash forces the
     // clone path, which reinstalls and records the real folder hash.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     pin_project_commit(&fx);
     let mut lock = fx.project_lock();
     lock["skills"]["alpha"]["computedHash"] = serde_json::json!("0".repeat(64));
@@ -2386,7 +2313,7 @@ fn project_update_clones_when_locked_hash_differs_despite_pinned_commit() {
         fx.project_lock()["skills"]["alpha"]["computedHash"],
         fx.folder_hash(&format!("skills{MAIN_SEPARATOR}alpha"))
     );
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
 }
 
 #[test]
@@ -2394,12 +2321,10 @@ fn project_update_still_discovers_new_skills_with_pinned_commit_when_discover_fl
     // upstream: still clones when --discover is passed even if the remote HEAD
     // matches the pin — observable because the new skill gets installed.
     let fx = Fx::new();
-    fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
-    fx.commit("v1");
-    fx.add_project("alpha");
+    fx.add_project_v1("alpha");
     pin_project_commit(&fx);
 
-    fx.skill(&format!("skills{MAIN_SEPARATOR}beta"), "beta", "beta-v1");
+    fx.skill_v1("beta");
     fx.commit("beta");
     let r = fx.cli(&["update", "-p", "-y", "--discover"]);
     ok(&r);
@@ -2414,7 +2339,7 @@ fn project_update_still_discovers_new_skills_with_pinned_commit_when_discover_fl
             ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
         ))
         .exists());
-    assert!(fx.project_installed("alpha").contains("alpha-v1"));
+    fx.assert_project_contains("alpha", "alpha-v1");
 }
 
 // ---------------------------------------------------------------------------

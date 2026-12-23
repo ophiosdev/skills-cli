@@ -29,12 +29,7 @@ use common::*;
 use skills::agents::definitions::reads_canonical_globally;
 use skills::types::AgentType;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{PathBuf, MAIN_SEPARATOR};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 const SKILL_CONTENT: &str = "---\nname: probe-skill\ndescription: Probe\n---\nBody\n";
 const AGENT_PROMPT: &str = "Which agents do you want to install to?";
@@ -81,7 +76,7 @@ fn antigravity_does_not_read_canonical_dir_globally() {
 #[test]
 fn copies_to_gemini_config_when_installed_alone() {
     let (_root, home, result) = install(&["antigravity-cli"], &[], &[]);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     let target = home.join(format!(
         ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
     ));
@@ -95,7 +90,7 @@ fn copies_to_gemini_config_when_installed_alone() {
 #[test]
 fn links_gemini_config_to_canonical_copy_beside_other_agents() {
     let (_root, home, result) = install(&["antigravity", "codex", "claude-code"], &[], &[]);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     let canonical = home.join(format!(
         ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
     ));
@@ -116,7 +111,7 @@ fn links_gemini_config_to_canonical_copy_beside_other_agents() {
 #[test]
 fn links_gemini_config_when_other_agent_reads_agents_skills() {
     let (_root, home, result) = install(&["antigravity", "codex"], &[], &[]);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     let canonical = home.join(format!(
         ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
     ));
@@ -176,7 +171,7 @@ fn installs_when_antigravity_ide_marker_exists() {
         ],
         &[],
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(home
         .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
@@ -192,7 +187,7 @@ fn installs_when_gemini_config_skills_directory_exists() {
         ],
         &[],
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(home
         .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
@@ -208,7 +203,7 @@ fn installs_when_gemini_config_file_exists() {
             "{}",
         )],
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(home
         .join(format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
@@ -221,7 +216,7 @@ fn does_not_detect_antigravity_from_gemini_cli_skills_only() {
         &[".claude", &format!(".gemini{MAIN_SEPARATOR}skills")],
         &[],
     );
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(home
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
@@ -237,7 +232,7 @@ fn does_not_detect_antigravity_from_gemini_cli_skills_only() {
 #[test]
 fn keeps_universal_agent_in_canonical_directory() {
     let (_root, home, result) = install(&["github-copilot"], &[], &[]);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(home
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"
@@ -332,9 +327,6 @@ impl InteractiveFixture {
 
 /// Search-multiselect keystrokes: type `query`, space to toggle the first
 /// match, then backspace the query away.
-fn toggle(query: &str) -> String {
-    format!("{} {}", query, "\u{7f}".repeat(query.len()))
-}
 
 /// 'Installation scope' select: Ctrl+N moves Project -> Global, Enter confirms.
 const SCOPE_GLOBAL: &str = "\u{e}\r";
@@ -346,16 +338,8 @@ const SUBMIT_MODE_CONFIRM: &str = "\r\ry";
 
 /// upstream `scopeAskedFirst`: the scope prompt is invoked before the agent prompt.
 fn assert_scope_prompt_before_agent_prompt(result: &CliResult) {
-    assert!(
-        result.stdout.contains("Installation scope"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(AGENT_PROMPT),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Installation scope");
+    assert_stdout_contains(&result, AGENT_PROMPT);
     let scope_pos = result.stdout.find("Installation scope").unwrap();
     let agent_pos = result.stdout.find(AGENT_PROMPT).unwrap();
     assert!(
@@ -381,29 +365,13 @@ fn interactive_global_add_lets_detected_claude_and_codex_pick_antigravity() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert_scope_prompt_before_agent_prompt(&result);
     // Offered output contains antigravity (label + global hint rendered
     // by the search toggle) and it was picked.
-    assert!(
-        result.stdout.contains("Antigravity"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(".gemini/config/skills"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("Installation method"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Antigravity");
+    assert_stdout_contains(&result, ".gemini/config/skills");
+    assert_stdout_contains(&result, "Installation method");
     assert!(f.global_canonical_skill_md().exists());
     assert!(f.gemini_skill().join("SKILL.md").exists());
     // upstream select mock returns 'symlink': the gemini entry links to canonical.
@@ -443,11 +411,7 @@ fn interactive_global_add_declines_detected_eve_and_picks_antigravity() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert!(
         result
             .stdout
@@ -456,16 +420,8 @@ fn interactive_global_add_declines_detected_eve_and_picks_antigravity() {
         result.stdout
     );
     assert_scope_prompt_before_agent_prompt(&result);
-    assert!(
-        result.stdout.contains("Antigravity"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(".gemini/config/skills"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Antigravity");
+    assert_stdout_contains(&result, ".gemini/config/skills");
     assert!(f.global_canonical_skill_md().exists());
     assert!(f.gemini_skill().join("SKILL.md").exists());
     assert_eq!(
@@ -476,80 +432,17 @@ fn interactive_global_add_declines_detected_eve_and_picks_antigravity() {
 
 // Minimal HTTP/1.1 Well-Known server (index + SKILL.md), as in
 // tests/src_commands_add_add-global-scope.rs.
-struct WkServer {
-    url: String,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
+use common::{Resp, TestServer};
 
-impl WkServer {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = shutdown.clone();
-        let index_body =
-            r#"{"skills":[{"name":"probe-skill","description":"Probe","files":["SKILL.md"]}]}"#;
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&buf);
-                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                    let (status, ctype, body) = if path == "/.well-known/agent-skills/index.json" {
-                        (200, "application/json", index_body.to_string())
-                    } else if path == "/.well-known/agent-skills/probe-skill/SKILL.md" {
-                        (200, "text/plain", SKILL_CONTENT.to_string())
-                    } else {
-                        (404, "text/plain", String::new())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        });
-        Self {
-            url: format!("http://127.0.0.1:{port}"),
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-}
-
-impl Drop for WkServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
+fn wk_server() -> TestServer {
+    TestServer::start(|req| match req.path.as_str() {
+        "/.well-known/agent-skills/index.json" => Resp::json(
+            200,
+            serde_json::json!({"skills":[{"name":"probe-skill","description":"Probe","files":["SKILL.md"]}]}),
+        ),
+        "/.well-known/agent-skills/probe-skill/SKILL.md" => Resp::text(200, SKILL_CONTENT),
+        _ => Resp::text(404, ""),
+    })
 }
 
 #[test]
@@ -560,7 +453,7 @@ fn interactive_global_add_from_well_known_source_picks_antigravity() {
     // scope Global. The TcpListener server serves the same index + skill.
     let f = InteractiveFixture::new();
     f.mark_claude_and_codex();
-    let server = WkServer::start();
+    let server = wk_server();
 
     let mut input = String::from(SCOPE_GLOBAL);
     input.push_str(&toggle("antigravity"));
@@ -572,22 +465,10 @@ fn interactive_global_add_from_well_known_source_picks_antigravity() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert_scope_prompt_before_agent_prompt(&result);
-    assert!(
-        result.stdout.contains("Antigravity"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains(".gemini/config/skills"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Antigravity");
+    assert_stdout_contains(&result, ".gemini/config/skills");
     assert!(f.gemini_skill().join("SKILL.md").exists());
     assert_eq!(
         fs::read_to_string(f.gemini_skill().join("SKILL.md")).unwrap(),
@@ -622,22 +503,10 @@ fn interactive_project_add_keeps_project_agent_prompt_without_antigravity() {
         Some(&f.env()),
     );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={}\nstderr={}",
-        result.stdout, result.stderr
-    );
+    assert_ok_both(&result);
     assert_scope_prompt_before_agent_prompt(&result);
-    assert!(
-        result.stdout.contains("No matches found"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        !result.stdout.contains("Antigravity"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "No matches found");
+    assert_stdout_not_contains(&result, "Antigravity");
     assert!(f
         .project
         .join(format!(

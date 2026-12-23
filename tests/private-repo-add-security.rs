@@ -4,12 +4,8 @@ use skills::commands::add::pipeline::is_github_com_source;
 use skills::sources::git::parse_github_repo_url;
 use skills::sources::parser::{parse_source, ParseSourceOptions};
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::process::Command;
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -32,20 +28,6 @@ struct Fixture {
     project: PathBuf,
     gh_bin: PathBuf,
     gh_log: PathBuf,
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 fn make_fixture() -> Fixture {
@@ -85,46 +67,13 @@ fn make_fixture() -> Fixture {
 }
 
 fn spawn_capture() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind capture server");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 16384];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request.clone());
-                    let (status, body) = if path.contains("/repos/") {
-                        // upstream fetch stub: every request answers 404.
-                        ("404 Not Found", "not found".to_string())
-                    } else {
-                        ("200 OK", "{}".to_string())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
+    capture_server(|req| {
+        if req.path.contains("/repos/") {
+            Resp::text(404, "not found").with_header("content-type", "application/json")
+        } else {
+            Resp::json(200, serde_json::json!({}))
         }
-    });
-    (base, requests)
+    })
 }
 
 fn captured_paths(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {

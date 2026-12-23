@@ -4,11 +4,8 @@ use skills::security::audit::{find_flagged_audits, FlaggedSkillAudit};
 use skills::sources::parser::{parse_source, ParseSourceOptions};
 use skills::types::{ParsedSource, Skill, SourceKind};
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::MAIN_SEPARATOR;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 // upstream mocks `fetch` and `lookupGitHubRepo`. Rust seam: a local capture server
 // behind `SKILLS_AUDIT_URL` (/tele/audit compact + /skills/audit/ detail) and
@@ -19,6 +16,7 @@ use std::time::{Duration, Instant};
 // (diagnostics::warn prints to stderr); that case asserts the observable
 // wire/return effects (no audit fetch, empty result, lookup slugs) instead.
 
+use common::{percent_decode, query_pairs, request_target, snapshot, SavedEnv};
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 static ENV_KEYS: &[&str] = &[
     "SKILLS_AUDIT_URL",
@@ -26,28 +24,6 @@ static ENV_KEYS: &[&str] = &[
     "DISABLE_TELEMETRY",
     "DO_NOT_TRACK",
 ];
-
-struct SavedEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-impl SavedEnv {
-    fn capture() -> Self {
-        SavedEnv(ENV_KEYS.iter().map(|k| (*k, std::env::var_os(k))).collect())
-    }
-    fn set(&self, pairs: &[(&str, &str)]) {
-        for (k, v) in pairs {
-            std::env::set_var(k, v);
-        }
-    }
-}
-impl Drop for SavedEnv {
-    fn drop(&mut self) {
-        for (k, v) in self.0.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Vis {
@@ -57,46 +33,23 @@ enum Vis {
     NotFound,
 }
 
+use common::{capture_server, Resp};
+
 fn spawn_capture_server(
     visibility: HashMap<String, Vis>,
     compact_body: String,
     detail: HashMap<String, (String, String)>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request.clone());
-                    let (status, body) =
-                        response_for(&request, &visibility, &compact_body, &detail);
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
+    capture_server(move |req| {
+        let (status, body) = response_for(&req.raw, &visibility, &compact_body, &detail);
+        let code: u16 = status
+            .split_whitespace()
+            .next()
+            .unwrap_or("200")
+            .parse()
+            .unwrap_or(200);
+        Resp::text(code, &body).with_header("content-type", "application/json")
+    })
 }
 
 fn response_for(
@@ -135,53 +88,6 @@ fn response_for(
         };
     }
     ("404 Not Found".to_string(), "not found".to_string())
-}
-
-fn request_target(request: &str) -> String {
-    request.split_whitespace().nth(1).unwrap_or("").to_string()
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex, 16) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn query_pairs(request: &str) -> Vec<(String, String)> {
-    let target = request_target(request);
-    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-    query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (percent_decode(k), percent_decode(v))
-        })
-        .collect()
-}
-
-fn snapshot(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn audit_requests(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
@@ -231,7 +137,7 @@ fn flagged_for(sources: &[(ParsedSource, Vec<Skill>)]) -> Vec<FlaggedSkillAudit>
 
 fn audit_env(saved: &SavedEnv, base: &str) {
     let audit_url = format!("{base}/tele/audit");
-    saved.set(&[
+    saved.set_pairs(&[
         ("SKILLS_AUDIT_URL", &audit_url),
         ("SKILLS_GITHUB_API_URL", base),
         ("DISABLE_TELEMETRY", ""),
@@ -250,7 +156,7 @@ fn ts_audit(risk: &str, alerts: Option<u64>) -> serde_json::Value {
 #[test]
 fn warns_about_skills_the_audits_flag_with_findings_and_links() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let compact = json!({
         "alpha": {"ath": ts_audit("high", None), "socket": ts_audit("safe", Some(2)), "snyk": ts_audit("low", None)},
         "beta": {"ath": ts_audit("safe", None), "socket": ts_audit("safe", Some(0)), "snyk": ts_audit("low", None)},
@@ -349,7 +255,7 @@ fn warns_about_skills_the_audits_flag_with_findings_and_links() {
 #[test]
 fn asks_once_per_repository() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let (base, requests) = spawn_capture_server(
         HashMap::from([
             ("acme/skills".to_string(), Vis::Public),
@@ -406,7 +312,7 @@ fn asks_once_per_repository() {
 #[test]
 fn never_sends_private_or_unconfirmed_repositories_to_the_audit_service() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let (base, requests) = spawn_capture_server(
         HashMap::from([
             ("acme/private".to_string(), Vis::Private),
@@ -439,7 +345,7 @@ fn never_sends_private_or_unconfirmed_repositories_to_the_audit_service() {
 #[test]
 fn warns_only_when_github_cannot_confirm_a_repository_is_public() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let (base, requests) = spawn_capture_server(
         HashMap::from([
             ("acme/unknown".to_string(), Vis::NullPrivate),
@@ -482,7 +388,7 @@ fn warns_only_when_github_cannot_confirm_a_repository_is_public() {
 #[test]
 fn skips_sources_without_audits_and_runs_with_tracking_opt_out_env() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let (base, requests) = spawn_capture_server(
         HashMap::from([("acme/skills".to_string(), Vis::Public)]),
         "{}".to_string(),
@@ -524,7 +430,7 @@ fn skips_sources_without_audits_and_runs_with_tracking_opt_out_env() {
 #[test]
 fn looks_up_a_renamed_skill_by_its_source_name() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let compact = json!({
         "alpha": {"snyk": ts_audit("critical", None)}
     })

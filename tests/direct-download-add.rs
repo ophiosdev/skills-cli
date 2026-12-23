@@ -32,12 +32,7 @@
 mod common;
 use common::*;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const DISCOVERY_SCHEMA_V2: &str = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
 const INSTALL_URL: &str = "https://registry.example.com/p/example-pack";
@@ -47,26 +42,7 @@ const HEALTHY_SKILL_MD: &str =
 const DIRECT_SKILL_MD: &str =
     "---\nname: direct-skill\ndescription: Direct skill\n---\n\n# Direct skill\n";
 
-fn out(result: &CliResult) -> String {
-    format!("{}{}", result.stdout, result.stderr)
-}
-
 // --- tar.gz + sha256 helpers ------------------------------------------------
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut c = !0u32;
-    for &b in bytes {
-        c ^= u32::from(b);
-        for _ in 0..8 {
-            c = if c & 1 == 1 {
-                (c >> 1) ^ 0xedb8_8320
-            } else {
-                c >> 1
-            };
-        }
-    }
-    !c
-}
 
 fn gzip_stored(data: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff];
@@ -196,158 +172,7 @@ fn sha256_hex(data: &[u8]) -> String {
 
 // --- mutable localhost HTTP server ------------------------------------------
 
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-}
-
-type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
-
-struct Server {
-    base: String,
-    routes: Routes,
-    recorded: Arc<Mutex<Vec<Recorded>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-fn status_text(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        404 => "Not Found",
-        _ => "Too Many Requests",
-    }
-}
-
-fn content_type(path: &str) -> &'static str {
-    let bare = path.split('?').next().unwrap_or(path);
-    if bare.ends_with(".json") {
-        "application/json"
-    } else if bare.ends_with(".tgz") || bare.ends_with(".tar.gz") || bare.ends_with(".gz") {
-        "application/gzip"
-    } else {
-        "text/plain"
-    }
-}
-
-impl Server {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
-        let recorded: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_routes = routes.clone();
-        let thread_recorded = recorded.clone();
-        let thread_shutdown = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let routes = thread_routes.clone();
-                    let recorded = thread_recorded.clone();
-                    std::thread::spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut buf: Vec<u8> = Vec::new();
-                        let mut chunk = [0u8; 4096];
-                        loop {
-                            match stream.read(&mut chunk) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    buf.extend_from_slice(&chunk[..n]);
-                                    if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536
-                                    {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        let raw = String::from_utf8_lossy(&buf).into_owned();
-                        let path = raw
-                            .lines()
-                            .next()
-                            .and_then(|line| line.split_whitespace().nth(1))
-                            .unwrap_or("")
-                            .to_string();
-                        recorded
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(Recorded { path: path.clone() });
-                        let (status, body) = if path.starts_with("/tele/") {
-                            (200, b"{}".to_vec())
-                        } else {
-                            routes
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .get(&path)
-                                .cloned()
-                                .unwrap_or_else(|| (404, b"not found".to_vec()))
-                        };
-                        let resp = format!(
-                            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            status,
-                            status_text(status),
-                            content_type(&path),
-                            body.len()
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.write_all(&body);
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            routes,
-            recorded,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn set(&self, path: &str, status: u16, body: Vec<u8>) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_string(), (status, body));
-    }
-
-    fn set_text(&self, path: &str, status: u16, body: &str) {
-        self.set(path, status, body.as_bytes().to_vec());
-    }
-
-    fn recorded(&self) -> Vec<Recorded> {
-        self.recorded
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.recorded().into_iter().map(|r| r.path).collect()
-    }
-
-    fn fetched(&self, path: &str) -> bool {
-        self.paths().iter().any(|p| p == path)
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
+use common::{Resp, TestServer as Server};
 
 // Tracking removed: no wait/parse helper for /tele/t events remains;
 // cases assert absence directly on server.paths().
@@ -371,7 +196,9 @@ impl Fixture {
         Self {
             home,
             project,
-            server: Server::start(),
+            server: Server::routes_with(|req| {
+                (req.path.starts_with("/tele/")).then(|| Resp::json(200, serde_json::json!({})))
+            }),
             _root: root,
         }
     }
@@ -503,9 +330,6 @@ fn assert_healthy_only(fx: &Fixture) {
 
 /// Search-multiselect keystrokes: type query, space toggles the first match,
 /// backspaces clear the query (same helper as tests/src_commands_add_add-prompt.rs).
-fn toggle(query: &str) -> String {
-    format!("{} {}", query, "\u{7f}".repeat(query.len()))
-}
 
 // --- upstream: installs a signed direct URL without persisting it ------------------
 

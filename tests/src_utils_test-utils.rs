@@ -33,7 +33,7 @@ fn redirects_grok_and_sarvam_homes() {
 fn common_harness_drops_ambient_vars_for_cli() {
     let env = env_of(&[("CODEX_SANDBOX", "sandboxed")]);
     let r = run_cli(&[], None, Some(&env), None, None);
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     let _ = stub::run_cli(&[], None, Some(&env), None, None);
 }
 #[test]
@@ -47,26 +47,26 @@ fn run_cli_does_not_inherit_parent_agent_environment() {
         None => std::env::remove_var("CODEX_SANDBOX"),
     }
     assert!(strip_logo(&r.stdout).contains("The open agent skills ecosystem"));
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn common_harness_accepts_input() {
     let r = run_cli_with_input(&[], "", None, None);
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
     let _ = stub::run_cli_with_input(&[], "", None, None);
 }
 #[test]
 fn run_cli_with_input_does_not_inherit_parent_agent_environment() {
     let r = run_cli_with_input(&[], "", None, None);
     assert!(strip_logo(&r.stdout).contains("The open agent skills ecosystem"));
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn common_harness_explicit_agent_override() {
     let env = env_of(&[("AI_AGENT", "codex")]);
     let r = run_cli(&[], None, Some(&env), None, None);
     assert_eq!(r.stdout, "");
-    assert_eq!(r.exit_code, 0);
+    assert_ok(&r);
 }
 #[test]
 fn filters_ambient_agent_proxy_xdg_and_ci_vars() {
@@ -179,7 +179,7 @@ fn lists_ambient_agent_and_ci_variables() {
 #[test]
 fn tests_stub_run_cli_output_and_async_variants() {
     let result = run_cli_async(&[], None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     let output = run_cli_output(&[], None);
     assert!(!output.is_empty());
     let env = env_of(&[("AI_AGENT", "codex")]);

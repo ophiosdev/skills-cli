@@ -1,44 +1,11 @@
+mod common;
 use skills::agents::definitions::{get_agent, is_posit_assistant_installed};
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{find_skill_md_paths, RepoTree, TreeEntry};
 use skills::types::AgentType;
-use std::ffi::OsString;
 use std::path::{Path, MAIN_SEPARATOR};
-use std::sync::{Mutex, MutexGuard};
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvGuard {
-    fn set(pairs: &[(&'static str, Option<String>)]) -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let mut saved = Vec::with_capacity(pairs.len());
-        for (key, value) in pairs {
-            saved.push((*key, std::env::var_os(key)));
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-        Self { _lock: lock, saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in &self.saved {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
-
+use common::EnvGuard;
 #[test]
 fn uses_documented_project_and_global_directories() {
     let home = tempfile::tempdir().unwrap();

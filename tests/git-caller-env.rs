@@ -18,9 +18,6 @@ use skills::sources::git_env::{
 };
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 const ENV_KEYS: &[&str] = &[
     "GIT_CONFIG_GLOBAL",
@@ -42,68 +39,32 @@ const ENV_KEYS: &[&str] = &[
     "GIT_SSH_COMMAND",
 ];
 
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        let lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let saved = ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-        Self { _lock: lock, saved }
-    }
-
-    fn set(&self, key: &str, value: &str) {
-        std::env::set_var(key, value);
-    }
-
-    fn remove(&self, key: &str) {
-        std::env::remove_var(key);
-    }
-
-    /// upstream `beforeEach`: isolated empty global config, no caller repo vars.
-    fn isolate(&self, root: &Path) {
-        self.set(
-            "GIT_CONFIG_GLOBAL",
-            &root.join("empty.gitconfig").to_string_lossy(),
-        );
-        self.set("GIT_CONFIG_NOSYSTEM", "1");
-        for key in [
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_KEY_0",
-            "GIT_CONFIG_KEY_1",
-            "GIT_CONFIG_KEY_2",
-            "GIT_CONFIG_VALUE_0",
-            "GIT_CONFIG_VALUE_1",
-            "GIT_CONFIG_VALUE_2",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_EXEC_PATH",
-            "GIT_TEMPLATE_DIR",
-            "GIT_ALLOW_PROTOCOL",
-            "GIT_SSH_COMMAND",
-        ] {
-            self.remove(key);
-        }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, old) in &self.saved {
-            match old {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
+mod common;
+use common::{env_get, setup_root, SavedEnv};
+fn isolate(env: &SavedEnv, root: &Path) {
+    env.set(
+        "GIT_CONFIG_GLOBAL",
+        &root.join("empty.gitconfig").to_string_lossy(),
+    );
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    for key in [
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_KEY_2",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_VALUE_1",
+        "GIT_CONFIG_VALUE_2",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR",
+        "GIT_ALLOW_PROTOCOL",
+        "GIT_SSH_COMMAND",
+    ] {
+        env.remove(key);
     }
 }
 
@@ -153,14 +114,6 @@ fn git(root: &Path, cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn setup_root() -> (tempfile::TempDir, PathBuf) {
-    let root = tempfile::tempdir().expect("temp root");
-    let root_path = root.path().to_path_buf();
-    std::fs::create_dir_all(root_path.join("home")).expect("mkdir home");
-    std::fs::write(root_path.join("empty.gitconfig"), "").expect("write empty gitconfig");
-    (root, root_path)
-}
-
 /// upstream `createRepo`: write files, init, add -A, commit "init".
 fn create_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, String, String) {
     let dir = root.join(name);
@@ -180,10 +133,6 @@ fn create_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, Str
     (dir, url, head)
 }
 
-fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-}
-
 /// `resolve()` against the test process cwd, with `.` segments normalized
 /// (upstream `path.resolve` semantics).
 fn resolved(value: &str) -> String {
@@ -201,9 +150,9 @@ fn resolved(value: &str) -> String {
 
 #[test]
 fn clones_when_environment_sets_git_exec_path() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_source_dir, source_url, _head) =
         create_repo(&root, "source", &[("skills/demo/SKILL.md", "demo")]);
 
@@ -219,9 +168,9 @@ fn clones_when_environment_sets_git_exec_path() {
 
 #[test]
 fn clones_when_environment_sets_git_template_dir() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_source_dir, source_url, _head) =
         create_repo(&root, "source", &[("skills/demo/SKILL.md", "demo")]);
 
@@ -237,9 +186,9 @@ fn clones_when_environment_sets_git_template_dir() {
 
 #[test]
 fn clones_when_environment_sets_core_fsmonitor_config() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let (_source_dir, source_url, _head) =
         create_repo(&root, "source", &[("skills/demo/SKILL.md", "demo")]);
 
@@ -263,8 +212,8 @@ fn git_dir_case(reference_is_sha: bool) {
         create_repo(&root, "caller", &[("file.txt", "caller")]);
 
     let cloned_head_and_dir = {
-        let env = EnvGuard::new();
-        env.isolate(&root);
+        let env = SavedEnv::capture_locked(ENV_KEYS);
+        isolate(&env, &root);
         env.set("GIT_DIR", &caller_dir.join(".git").to_string_lossy());
         env.set("GIT_WORK_TREE", &caller_dir.to_string_lossy());
         env.set(
@@ -307,9 +256,9 @@ fn clones_and_reads_clone_not_caller_under_git_dir_with_sha_ref() {
 #[cfg(unix)]
 #[test]
 fn never_runs_hooks_from_cloned_repository() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let marker = root.join("hook-ran");
     let hook = format!("#!/bin/sh\ntouch \"{}\"\n", marker.display());
     let (source_dir, source_url, _head) = create_repo(
@@ -342,9 +291,9 @@ fn never_runs_hooks_from_cloned_repository() {
 #[cfg(unix)]
 #[test]
 fn never_runs_executables_under_relative_git_exec_path() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let marker = root.join("exec-path-ran");
     let payload = format!("#!/bin/sh\ntouch \"{}\"\n", marker.display());
     let (source_dir, source_url, _head) = create_repo(
@@ -374,9 +323,9 @@ fn never_runs_executables_under_relative_git_exec_path() {
 
 #[test]
 fn resolves_relative_init_template_and_include_paths_against_caller_cwd() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
 
     env.set("GIT_CONFIG_COUNT", "3");
     env.set("GIT_CONFIG_KEY_0", "init.templateDir");
@@ -417,9 +366,9 @@ fn resolves_relative_init_template_and_include_paths_against_caller_cwd() {
 
 #[test]
 fn normalizes_split_quoted_escaped_and_includeif_entries_in_parameters() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
 
     env.set(
         "GIT_CONFIG_PARAMETERS",
@@ -480,9 +429,9 @@ fn normalizes_split_quoted_escaped_and_includeif_entries_in_parameters() {
 
 #[test]
 fn drops_malformed_git_config_parameters_rather_than_forwarding_unrebased_paths() {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
 
     for raw in [
         "init.templateDir=.template",
@@ -507,9 +456,9 @@ fn drops_malformed_git_config_parameters_rather_than_forwarding_unrebased_paths(
 
 #[cfg(unix)]
 fn template_filter_case(row: u32) {
-    let env = EnvGuard::new();
+    let env = SavedEnv::capture_locked(ENV_KEYS);
     let (_root, root) = setup_root();
-    env.isolate(&root);
+    isolate(&env, &root);
     let marker = root.join("template-filter-ran");
 
     let (_sub_dir, sub_url, _sub_head) = create_repo(

@@ -3,17 +3,10 @@ use common::*;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::process::Command;
 
-fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
-}
-
 // Fixture attributes keep cloned text files as LF on every platform.
-fn read_text(path: &Path) -> String {
-    fs::read_to_string(path).unwrap()
-}
 
 const SKILL_MD: &str = "---\nname: alpha\ndescription: alpha\n---\n# alpha\n";
 // Six levels down, past where discovery walks, as getsentry/toolkit keeps sentry-cli.
@@ -181,7 +174,7 @@ fn update_leaves_an_unchanged_skill_at_its_locked_real_folder() {
     let hash = fx.real_hash();
     fx.install_from_real_folder(&hash, &fx.repo_url.clone());
     let result = run_cli(&["update", "-y"], Some(&fx.project), None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("All project skills are up to date"));
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
     assert_eq!(
@@ -199,7 +192,7 @@ fn update_reinstalls_a_changed_skill_from_its_locked_real_folder() {
     let source = fx.repo_url.clone();
     fx.install_from_real_folder("stale", &source);
     let result = run_cli(&["update", "-y"], Some(&fx.project), None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("Updated alpha"));
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
     assert_eq!(read_text(&fx.installed().join("SKILL.md")), SKILL_MD);
@@ -219,7 +212,7 @@ fn generic_git_host_update_leaves_an_unchanged_skill_at_its_locked_real_folder()
     fx.install_from_real_folder(&hash, SOURCE);
     let env = fx.generic_env();
     let result = run_cli(&["update", "-y"], Some(&fx.project), Some(&env), None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
     assert_eq!(
         read_text(
@@ -236,7 +229,7 @@ fn generic_git_host_update_reinstalls_a_changed_skill_from_its_locked_real_folde
     fx.install_from_real_folder("stale", SOURCE);
     let env = fx.generic_env();
     let result = run_cli(&["update", "-y"], Some(&fx.project), Some(&env), None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("Updated alpha"));
     assert_eq!(fx.locked_skill_path(), format!("{REAL_DIR}/SKILL.md"));
     assert_eq!(read_text(&fx.installed().join("SKILL.md")), SKILL_MD);
@@ -293,7 +286,7 @@ fn global_update_leaves_an_unchanged_skill_at_its_locked_real_folder() {
         None,
     );
 
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("All global skills are up to date"));
     let global_locked_path =
         serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&global_lock_path).unwrap())

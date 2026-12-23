@@ -16,8 +16,8 @@
 //! Until step 2 honours the seam the CLI exits before creating `ready`;
 //! the poll loop below treats that early exit as a failure carrying the
 //! child's output, so the test is red but never passes vacuously.
-
 mod common;
+
 use common::*;
 use std::fs;
 use std::path::MAIN_SEPARATOR;

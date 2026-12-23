@@ -1,3 +1,5 @@
+mod common;
+use common::assert_err_contains;
 use skills::sources::parser::{get_owner_repo, parse_add_source, parse_source, ParseSourceOptions};
 use skills::types::{ParsedSource, SourceKind};
 
@@ -20,15 +22,6 @@ fn fields(
     assert_eq!(got.subpath.as_deref(), subpath, "{input}: subpath");
     assert_eq!(got.skill_filter.as_deref(), filter, "{input}: skill_filter");
     assert_eq!(got.local_path, None, "{input}: local_path");
-}
-
-fn assert_err_contains<T: std::fmt::Debug>(
-    result: skills::diagnostics::Result<T>,
-    needle: &str,
-    label: &str,
-) {
-    let err = result.unwrap_err();
-    assert!(err.to_string().contains(needle), "{label}: {err}");
 }
 
 #[test]

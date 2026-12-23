@@ -1,3 +1,5 @@
+mod common;
+use common::{make_skill_source, skill};
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, install_well_known_skill_for_agent,
     should_skip_project_agent_dir, InstallOptions,
@@ -13,27 +15,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-
-fn make_skill_source(root: &Path, name: &str) -> PathBuf {
-    let dir = root.join("source-skill");
-    fs::create_dir_all(&dir).expect("mkdir skill source");
-    fs::write(
-        dir.join("SKILL.md"),
-        format!("---\nname: {name}\ndescription: test\n---\n"),
-    )
-    .expect("write SKILL.md");
-    dir
-}
-
-fn skill(name: &str, dir: &Path) -> Skill {
-    Skill {
-        name: name.into(),
-        description: "test".into(),
-        path: dir.to_string_lossy().into_owned(),
-        ..Skill::default()
-    }
-}
+use std::path::{Path, MAIN_SEPARATOR};
 
 fn opts(project: &Path, create_missing: bool) -> InstallOptions {
     InstallOptions {

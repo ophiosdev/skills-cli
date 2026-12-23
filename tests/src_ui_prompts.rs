@@ -25,7 +25,6 @@
 //! - `errorOutro(message)` renders the outro with `message`.
 //! - `diagnosticDetail(message)` / `confirmationNote(message, title, required)`
 //!   surface the message (and title) verbatim.
-mod common;
 use skills::ui::prompts::{
     agent_detected_note, confirmation_lines, confirmation_note, diagnostic_detail, error_outro,
     security_note,

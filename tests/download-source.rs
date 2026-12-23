@@ -15,152 +15,29 @@
 //! - `SKILLS_EXTRACT_MAX_FILES=1` stubEnv in upstream maps to the Rust option
 //!   field `extract_max_files: Some(1)` (the stub has no env seam reason
 //!   to prefer env here; the option is the public knob).
+mod common;
 
 use skills::diagnostics::Diagnostic;
 use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::download::{download_source, DownloadSourceOptions, DownloadedSource};
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::MAIN_SEPARATOR;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Localhost HTTP server
 // ---------------------------------------------------------------------------
 
-struct Resp {
-    status: u16,
-    /// Overrides the real body length when set (lying Content-Length).
-    content_length: Option<usize>,
-    body: Vec<u8>,
-}
-
-struct Server {
-    base: String,
-    requests: Arc<Mutex<Vec<String>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Server {
-    fn start<F: Fn(&str) -> Resp + Send + 'static>(handler: F) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let recorded = requests.clone();
-        let stop = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let raw = String::from_utf8_lossy(&buf).into_owned();
-                    let path = raw
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
-                    recorded
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(path.clone());
-                    let resp = handler(&path);
-                    let reason = match resp.status {
-                        200 => "OK",
-                        404 => "Not Found",
-                        _ => "X",
-                    };
-                    let content_length = resp.content_length.unwrap_or(resp.body.len());
-                    let head = format!(
-                        "HTTP/1.1 {} {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        resp.status, reason, content_length
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(&resp.body);
-                    let _ = stream.flush();
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            requests,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn url(&self) -> String {
-        format!("{}/download", self.base)
-    }
-
-    fn recorded(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
+use common::crc32;
+use common::{current_umask, Resp, TestServer as Server};
 
 fn serve(body: Vec<u8>, lying_content_length: Option<usize>) -> Server {
-    Server::start(move |_path| Resp {
-        status: 200,
-        content_length: lying_content_length,
-        body: body.clone(),
+    Server::start(move |_req| {
+        Resp::bytes(200, body.clone()).with_content_length(lying_content_length)
     })
 }
 
 // ---------------------------------------------------------------------------
 // Payload builders (tar + gzip + zip)
 // ---------------------------------------------------------------------------
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
 
 fn tar_entry(name: &str, mode: u32, is_dir: bool, data: &[u8]) -> Vec<u8> {
     assert!(name.len() <= 100, "ustar name too long: {name}");
@@ -342,19 +219,9 @@ fn discovered_names(root: &std::path::Path) -> Vec<String> {
 }
 
 #[cfg(unix)]
-fn current_umask() -> u32 {
-    let out = std::process::Command::new("sh")
-        .args(["-c", "umask"])
-        .output()
-        .expect("run umask");
-    let text = String::from_utf8_lossy(&out.stdout);
-    u32::from_str_radix(text.trim(), 8).expect("parse umask")
-}
-
 // ---------------------------------------------------------------------------
 // Tests (mirror tests/download-source.test)
 // ---------------------------------------------------------------------------
-
 #[test]
 fn accepts_a_direct_skill_md_download() {
     let body = skill_md(
@@ -362,8 +229,12 @@ fn accepts_a_direct_skill_md_download() {
         "A skill served as a bare markdown download",
     );
     let server = serve(body.clone(), None);
-    let downloaded = download_source(&server.url(), &DownloadSourceOptions::default()).unwrap();
-    assert_eq!(server.recorded(), ["/download"]);
+    let downloaded = download_source(
+        &format!("{}/download", server.base),
+        &DownloadSourceOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(server.paths(), ["/download"]);
     let root = downloaded.root_dir.clone();
     let kind = downloaded.kind.clone();
     let names = discovered_names(&root);
@@ -380,8 +251,12 @@ fn accepts_a_tar_archive_download_without_relying_on_the_url_extension() {
     let contents = skill_md("archive-url-skill", "A skill served from an archive");
     let tar = tar_payload("repo-main/skills/archive-url-skill", &contents);
     let server = serve(tar, None);
-    let downloaded = download_source(&server.url(), &DownloadSourceOptions::default()).unwrap();
-    assert_eq!(server.recorded(), ["/download"]);
+    let downloaded = download_source(
+        &format!("{}/download", server.base),
+        &DownloadSourceOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(server.paths(), ["/download"]);
     let root = downloaded.root_dir.clone();
     let kind = downloaded.kind.clone();
     let names = discovered_names(&root);
@@ -399,8 +274,12 @@ fn accepts_a_tgz_archive_download_without_relying_on_the_url_extension() {
         &contents,
     ));
     let server = serve(tgz, None);
-    let downloaded = download_source(&server.url(), &DownloadSourceOptions::default()).unwrap();
-    assert_eq!(server.recorded(), ["/download"]);
+    let downloaded = download_source(
+        &format!("{}/download", server.base),
+        &DownloadSourceOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(server.paths(), ["/download"]);
     let root = downloaded.root_dir.clone();
     let kind = downloaded.kind.clone();
     let names = discovered_names(&root);
@@ -438,7 +317,7 @@ fn accepts_an_explicit_provider_download_size_limit_without_changing_the_default
 
     // Default limit unchanged (10 MiB): the valid ~11 MiB download fails.
     let err = expect_err(download_source(
-        &server.url(),
+        &format!("{}/download", server.base),
         &DownloadSourceOptions::default(),
     ));
     assert_eq!(err.code, "SKILLS_DOWNLOAD_TOO_LARGE");
@@ -448,7 +327,7 @@ fn accepts_an_explicit_provider_download_size_limit_without_changing_the_default
         "{err:?}"
     );
     assert!(err.message.contains("SKILLS_DOWNLOAD_MAX_BYTES"), "{err:?}");
-    assert_eq!(server.recorded(), ["/download"]);
+    assert_eq!(server.paths(), ["/download"]);
 
     // Explicit 12 MiB limit admits the same download.
     let options = DownloadSourceOptions {
@@ -456,8 +335,8 @@ fn accepts_an_explicit_provider_download_size_limit_without_changing_the_default
         extract_max_bytes: None,
         extract_max_files: None,
     };
-    let downloaded = download_source(&server.url(), &options).unwrap();
-    assert_eq!(server.recorded(), ["/download", "/download"]);
+    let downloaded = download_source(&format!("{}/download", server.base), &options).unwrap();
+    assert_eq!(server.paths(), ["/download", "/download"]);
     let root = downloaded.root_dir.clone();
     let kind = downloaded.kind.clone();
     let names = discovered_names(&root);
@@ -479,10 +358,10 @@ fn rejects_a_truncated_download_response() {
     ));
     let server = serve(tgz.clone(), Some(tgz.len() + 4096));
     let err = expect_err(download_source(
-        &server.url(),
+        &format!("{}/download", server.base),
         &DownloadSourceOptions::default(),
     ));
-    assert_eq!(server.recorded(), ["/download"]);
+    assert_eq!(server.paths(), ["/download"]);
     assert_ne!(err.code, "SKILLS_DOWNLOAD_TOO_LARGE");
     let detail = format!("{} {}", err.code, err.message).to_ascii_lowercase();
     assert!(
@@ -510,8 +389,12 @@ fn accepts_a_zip_archive_download_without_relying_on_the_url_extension() {
         0o100644,
     )]);
     let server = serve(zip, None);
-    let downloaded = download_source(&server.url(), &DownloadSourceOptions::default()).unwrap();
-    assert_eq!(server.recorded(), ["/download"]);
+    let downloaded = download_source(
+        &format!("{}/download", server.base),
+        &DownloadSourceOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(server.paths(), ["/download"]);
     let root = downloaded.root_dir.clone();
     let kind = downloaded.kind.clone();
     let names = discovered_names(&root);
@@ -533,7 +416,11 @@ fn keeps_the_executable_bit_of_zip_archive_entries() {
         ),
     ]);
     let server = serve(zip, None);
-    let downloaded = download_source(&server.url(), &DownloadSourceOptions::default()).unwrap();
+    let downloaded = download_source(
+        &format!("{}/download", server.base),
+        &DownloadSourceOptions::default(),
+    )
+    .unwrap();
     let root = downloaded.root_dir.clone();
     #[cfg(unix)]
     let (run_mode, skill_mode) = {
@@ -569,7 +456,7 @@ fn reports_unsafe_archive_paths_instead_of_treating_the_archive_as_unsupported()
     let zip = zip_file(&[("../SKILL.md", &contents, 0o100644)]);
     let server = serve(zip, None);
     let err = expect_err(download_source(
-        &server.url(),
+        &format!("{}/download", server.base),
         &DownloadSourceOptions::default(),
     ));
     assert_eq!(err.code, "SKILLS_ARCHIVE_UNSAFE_PATH");
@@ -598,7 +485,10 @@ fn reports_archive_file_count_limit_errors_instead_of_treating_the_archive_as_un
         extract_max_bytes: None,
         extract_max_files: Some(1),
     };
-    let err = expect_err(download_source(&server.url(), &options));
+    let err = expect_err(download_source(
+        &format!("{}/download", server.base),
+        &options,
+    ));
     assert_eq!(err.code, "SKILLS_ARCHIVE_TOO_MANY_FILES");
     assert!(
         err.message.contains("Archive contains too many files"),
@@ -618,7 +508,10 @@ fn counts_tar_directory_entries_toward_the_archive_entry_limit() {
         extract_max_bytes: None,
         extract_max_files: Some(1),
     };
-    let err = expect_err(download_source(&server.url(), &options));
+    let err = expect_err(download_source(
+        &format!("{}/download", server.base),
+        &options,
+    ));
     assert_eq!(err.code, "SKILLS_ARCHIVE_TOO_MANY_FILES");
     assert!(
         err.message.contains("Archive contains too many files"),

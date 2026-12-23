@@ -130,14 +130,14 @@ fn subcommand_help_short_circuits_handlers() {
 #[test]
 fn remove_help_uses_remove_screen() {
     let result = run_cli(&["remove", "--help"], None, None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("skills remove"));
 }
 
 #[test]
 fn update_help_does_not_run_update_flow() {
     let result = run_cli(&["update", "--help"], None, None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(!result.stdout.contains("Checking for skill updates"));
     assert!(!result.stderr.contains("Checking for skill updates"));
 }

@@ -18,187 +18,13 @@
 //! fields (pipeline passes all of them); the snapshot-glob case also needs
 //! that selection to happen inside the CLI from server data, which the
 //! server below provides.
-
 mod common;
+
 use common::*;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-}
-
-#[derive(Debug, Clone)]
-struct Resp {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
-impl Resp {
-    fn json(status: u16, body: serde_json::Value) -> Self {
-        Self {
-            status,
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
-            body: body.to_string(),
-        }
-    }
-    fn text(status: u16, body: &str) -> Self {
-        Self {
-            status,
-            headers: Vec::new(),
-            body: body.to_string(),
-        }
-    }
-    fn rate_limited() -> Self {
-        Self {
-            status: 403,
-            headers: vec![
-                ("content-type".to_string(), "application/json".to_string()),
-                ("x-ratelimit-remaining".to_string(), "0".to_string()),
-            ],
-            body: "{\"message\":\"API rate limit exceeded\"}".to_string(),
-        }
-    }
-    fn not_found() -> Self {
-        Self::json(404, serde_json::json!({ "message": "Not Found" }))
-    }
-}
-
-struct Server {
-    base: String,
-    requests: Arc<Mutex<Vec<Recorded>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Server {
-    fn start<F: Fn(&Recorded) -> Resp + Send + 'static>(handler: F) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let requests: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let recorded = requests.clone();
-        let stop = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let raw = String::from_utf8_lossy(&buf).into_owned();
-                    let path = raw
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
-                    let req = Recorded { path };
-                    recorded
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(req.clone());
-                    let resp = handler(&req);
-                    let mut out = format!(
-                        "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        resp.status,
-                        resp.body.len()
-                    );
-                    for (name, value) in &resp.headers {
-                        out.push_str(&format!("{name}: {value}\r\n"));
-                    }
-                    out.push_str(&format!("\r\n{}", resp.body));
-                    let _ = stream.write_all(out.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            requests,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|r| r.path.clone())
-            .collect()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn git_blob_sha(contents: &str) -> String {
-    let mut child = Command::new("git")
-        .args(["hash-object", "--stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("git hash-object");
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "git hash-object failed");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-fn real_git() -> PathBuf {
-    for dir in std::env::var_os("PATH")
-        .unwrap_or_default()
-        .to_string_lossy()
-        .split(':')
-    {
-        let candidate = Path::new(dir).join("git");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from(format!(
-        "{MAIN_SEPARATOR}usr{MAIN_SEPARATOR}bin{MAIN_SEPARATOR}git"
-    ))
-}
+use common::{Resp, TestServer as Server};
 
 /// Write fake `gh` (always fails) and fake `git` (clone copies the fixture)
 /// into `<root>/bin`. Returns (git_log, gh_log).
@@ -263,6 +89,19 @@ fn clone_fixture(root: &Path) -> PathBuf {
     fixture
 }
 
+fn fallback_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let fixture = clone_fixture(root.path());
+    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    (root, project, fixture, git_log, gh_log)
+}
+
+fn run_add_cli(project: &Path, env: &HashMap<String, String>, args: &[&str]) -> CliResult {
+    run_cli(args, Some(project), Some(env), None, None)
+}
+
 fn log_lines(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .map(|s| s.lines().map(str::to_string).collect())
@@ -299,11 +138,7 @@ fn fallback_server(tree_resp: Resp) -> Server {
 #[cfg(unix)]
 #[test]
 fn silently_falls_back_to_cloning_when_the_blob_fast_path_is_unavailable() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::not_found());
     let env = cli_env(
         &server.base,
@@ -314,12 +149,10 @@ fn silently_falls_back_to_cloning_when_the_blob_fast_path_is_unavailable() {
         &[],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &["add", "remotion-dev/skills", "-y", "-a", "codex", "--copy"],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(
@@ -327,14 +160,10 @@ fn silently_falls_back_to_cloning_when_the_blob_fast_path_is_unavailable() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(
-        !combined.contains("Falling back to clone"),
-        "output={combined}"
-    );
-    assert!(combined.contains("Cloning repository"), "output={combined}");
-    assert!(combined.contains("Repository cloned"), "output={combined}");
-    assert!(!combined.contains("rate limit"), "output={combined}");
+    assert_output_not_contains(&result, "Falling back to clone");
+    assert_output_contains(&result, "Cloning repository");
+    assert_output_contains(&result, "Repository cloned");
+    assert_output_not_contains(&result, "rate limit");
     assert_eq!(
         clone_lines(&git_log).len(),
         1,
@@ -356,11 +185,7 @@ fn silently_falls_back_to_cloning_when_the_blob_fast_path_is_unavailable() {
 #[test]
 fn installs_snapshot_glob_matches_with_internal_opt_in() {
     for include_internal in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        let fixture = clone_fixture(root.path());
-        let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+        let (root, project, fixture, git_log, gh_log) = fallback_fixture();
 
         let md_of = |name: &str| -> String {
             if name == "fallback-internal" {
@@ -428,7 +253,9 @@ fn installs_snapshot_glob_matches_with_internal_opt_in() {
             &[("INSTALL_INTERNAL_SKILLS", internal_value)],
         );
 
-        let result = run_cli(
+        let result = run_add_cli(
+            &project,
+            &env,
             &[
                 "add",
                 "remotion-dev/skills@fallback-*",
@@ -437,10 +264,6 @@ fn installs_snapshot_glob_matches_with_internal_opt_in() {
                 "universal",
                 "--copy",
             ],
-            Some(&project),
-            Some(&env),
-            None,
-            None,
         );
 
         assert_eq!(
@@ -497,11 +320,7 @@ fn installs_snapshot_glob_matches_with_internal_opt_in() {
 #[cfg(unix)]
 #[test]
 fn tells_the_user_about_a_github_rate_limit_and_still_clones() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::rate_limited());
     let env = cli_env(
         &server.base,
@@ -512,12 +331,10 @@ fn tells_the_user_about_a_github_rate_limit_and_still_clones() {
         &[],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &["add", "remotion-dev/skills", "-y", "-a", "codex", "--copy"],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(
@@ -525,17 +342,16 @@ fn tells_the_user_about_a_github_rate_limit_and_still_clones() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(
-        combined.contains("GitHub API rate limit reached, falling back to git clone (slower)"),
-        "output={combined}"
+    assert_output_contains(
+        &result,
+        "GitHub API rate limit reached, falling back to git clone (slower)",
     );
-    assert!(
-        combined.contains("Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path."),
-        "output={combined}"
+    assert_output_contains(
+        &result,
+        "Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path.",
     );
-    assert!(combined.contains("Cloning repository"), "output={combined}");
-    assert!(combined.contains("Repository cloned"), "output={combined}");
+    assert_output_contains(&result, "Cloning repository");
+    assert_output_contains(&result, "Repository cloned");
     assert_eq!(
         clone_lines(&git_log).len(),
         1,
@@ -547,11 +363,7 @@ fn tells_the_user_about_a_github_rate_limit_and_still_clones() {
 #[cfg(unix)]
 #[test]
 fn preserves_the_rate_limit_warning_on_stderr_in_quiet_mode() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::rate_limited());
     let env = cli_env(
         &server.base,
@@ -562,7 +374,9 @@ fn preserves_the_rate_limit_warning_on_stderr_in_quiet_mode() {
         &[("GITHUB_TOKEN", "ghp_test")],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &[
             "add",
             "remotion-dev/skills",
@@ -572,10 +386,6 @@ fn preserves_the_rate_limit_warning_on_stderr_in_quiet_mode() {
             "--copy",
             "--quiet",
         ],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(
@@ -583,11 +393,7 @@ fn preserves_the_rate_limit_warning_on_stderr_in_quiet_mode() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stderr.contains("GitHub API rate limit reached"),
-        "stderr={}",
-        result.stderr
-    );
+    assert_stderr_contains(&result, "GitHub API rate limit reached");
     assert_eq!(
         clone_lines(&git_log).len(),
         1,
@@ -599,11 +405,7 @@ fn preserves_the_rate_limit_warning_on_stderr_in_quiet_mode() {
 #[cfg(unix)]
 #[test]
 fn skips_the_auth_tip_when_a_github_token_is_already_set() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::rate_limited());
     let env = cli_env(
         &server.base,
@@ -614,12 +416,10 @@ fn skips_the_auth_tip_when_a_github_token_is_already_set() {
         &[("GITHUB_TOKEN", "ghp_test")],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &["add", "remotion-dev/skills", "-y", "-a", "codex", "--copy"],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(
@@ -628,7 +428,7 @@ fn skips_the_auth_tip_when_a_github_token_is_already_set() {
         result.stdout, result.stderr
     );
     let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(combined.contains("rate limit"), "output={combined}");
+    assert_output_contains(&result, "rate limit");
     assert!(
         !combined.contains("set GITHUB_TOKEN"),
         "tip must be skipped with a token set; output={combined}"
@@ -644,11 +444,7 @@ fn skips_the_auth_tip_when_a_github_token_is_already_set() {
 #[cfg(unix)]
 #[test]
 fn stays_silent_when_the_tree_is_unavailable_for_another_reason() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::not_found());
     let env = cli_env(
         &server.base,
@@ -659,12 +455,10 @@ fn stays_silent_when_the_tree_is_unavailable_for_another_reason() {
         &[],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &["add", "remotion-dev/skills", "-y", "-a", "codex", "--copy"],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(
@@ -672,10 +466,9 @@ fn stays_silent_when_the_tree_is_unavailable_for_another_reason() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(!combined.contains("rate limit"), "output={combined}");
-    assert!(!combined.contains("GITHUB_TOKEN"), "output={combined}");
-    assert!(combined.contains("Cloning repository"), "output={combined}");
+    assert_output_not_contains(&result, "rate limit");
+    assert_output_not_contains(&result, "GITHUB_TOKEN");
+    assert_output_contains(&result, "Cloning repository");
     assert_eq!(
         clone_lines(&git_log).len(),
         1,
@@ -684,24 +477,10 @@ fn stays_silent_when_the_tree_is_unavailable_for_another_reason() {
     );
 }
 
-fn parse_json_entries(stdout: &str) -> serde_json::Value {
-    let trimmed = stdout.trim();
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        return value;
-    }
-    let start = stdout.find('[').expect("json array in stdout");
-    let end = stdout.rfind(']').expect("json array in stdout");
-    serde_json::from_str(&stdout[start..=end]).expect("parse json entries")
-}
-
 #[cfg(unix)]
 #[test]
 fn json_records_the_fallback_on_the_installed_entry() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::rate_limited());
     let env = cli_env(
         &server.base,
@@ -712,7 +491,9 @@ fn json_records_the_fallback_on_the_installed_entry() {
         &[],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &[
             "add",
             "remotion-dev/skills",
@@ -722,10 +503,6 @@ fn json_records_the_fallback_on_the_installed_entry() {
             "--copy",
             "--json",
         ],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(
@@ -745,11 +522,7 @@ fn json_records_the_fallback_on_the_installed_entry() {
 #[cfg(unix)]
 #[test]
 fn json_leaves_fallback_out_when_the_fast_path_gave_no_reason() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let fixture = clone_fixture(root.path());
-    let (git_log, gh_log) = fake_bin(root.path(), &fixture);
+    let (root, project, fixture, git_log, gh_log) = fallback_fixture();
     let server = fallback_server(Resp::not_found());
     let env = cli_env(
         &server.base,
@@ -760,7 +533,9 @@ fn json_leaves_fallback_out_when_the_fast_path_gave_no_reason() {
         &[],
     );
 
-    let result = run_cli(
+    let result = run_add_cli(
+        &project,
+        &env,
         &[
             "add",
             "remotion-dev/skills",
@@ -770,10 +545,6 @@ fn json_leaves_fallback_out_when_the_fast_path_gave_no_reason() {
             "--copy",
             "--json",
         ],
-        Some(&project),
-        Some(&env),
-        None,
-        None,
     );
 
     assert_eq!(

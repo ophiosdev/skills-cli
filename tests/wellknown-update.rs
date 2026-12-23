@@ -24,12 +24,8 @@ use skills::sources::wellknown::{
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 const DIGEST_A: &str = concat!(
     "sha256:", "aaaaaaaa", "aaaaaaaa", "aaaaaaaa", "aaaaaaaa", "aaaaaaaa", "aaaaaaaa", "aaaaaaaa",
@@ -130,11 +126,7 @@ fn item(name: &str, digest: &str) -> WellKnownUpdateItem {
 
 // --- HTTP test server ---------------------------------------------------
 
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    path: String,
-    update_check: Option<String>,
-}
+use common::{RecordedRequest, Resp, TestServer};
 
 #[derive(Default)]
 struct WkConfig {
@@ -143,14 +135,6 @@ struct WkConfig {
     contents: HashMap<String, String>,
     exact: HashMap<String, String>,
     content_length_override: Option<u64>,
-}
-
-struct WkServer {
-    url: String,
-    base_url: String,
-    requests: Arc<Mutex<Vec<RecordedRequest>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 fn skill_name_from_path(path: &str) -> Option<&str> {
@@ -169,144 +153,96 @@ fn skill_name_from_path(path: &str) -> Option<&str> {
     None
 }
 
-impl WkServer {
-    fn start<F>(make_config: F) -> Self
-    where
-        F: FnOnce(&str) -> WkConfig,
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).unwrap();
-        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let config = make_config(&origin);
-        let requests: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
-        let thread_requests = requests.clone();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if thread_shutdown.load(Ordering::Relaxed) {
-                break;
+fn wk_server<F>(make_config: F) -> TestServer
+where
+    F: FnOnce(&str) -> WkConfig,
+{
+    let config: Arc<Mutex<Option<WkConfig>>> = Arc::new(Mutex::new(None));
+    let thread_config = config.clone();
+    let server = TestServer::start(move |req| {
+        let path = &req.path;
+        let is_agent_index = path.ends_with("/.well-known/agent-skills/index.json");
+        let is_skills_index = path.ends_with("/.well-known/skills/index.json");
+        let guard = thread_config.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(config) = guard.as_ref() else {
+            return Resp::text(404, "");
+        };
+        let (status, body, override_len) = if let Some(body) = config.exact.get(path) {
+            (200, body.clone(), None)
+        } else if config.content_length_override.is_some() && (is_agent_index || is_skills_index) {
+            (200, "{}".to_string(), config.content_length_override)
+        } else if is_agent_index {
+            match &config.agent_index {
+                Some(body) => (200, body.clone(), None),
+                None => (404, String::new(), None),
             }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&buf).into_owned();
-                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                    let update_check = req.lines().skip(1).find_map(|line| {
-                        let (key, value) = line.split_once(':')?;
-                        if key.trim().eq_ignore_ascii_case("x-skills-update-check") {
-                            Some(value.trim().to_string())
-                        } else {
-                            None
-                        }
-                    });
-                    thread_requests
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(RecordedRequest {
-                            path: path.clone(),
-                            update_check,
-                        });
-
-                    let is_agent_index = path.ends_with("/.well-known/agent-skills/index.json");
-                    let is_skills_index = path.ends_with("/.well-known/skills/index.json");
-                    let (status, body, override_len) = if let Some(body) = config.exact.get(&path) {
-                        (200, body.clone(), None)
-                    } else if config.content_length_override.is_some()
-                        && (is_agent_index || is_skills_index)
-                    {
-                        (200, "{}".to_string(), config.content_length_override)
-                    } else if is_agent_index {
-                        match &config.agent_index {
-                            Some(body) => (200, body.clone(), None),
-                            None => (404, String::new(), None),
-                        }
-                    } else if is_skills_index {
-                        match &config.skills_index {
-                            Some(body) => (200, body.clone(), None),
-                            None => (404, String::new(), None),
-                        }
-                    } else if let Some(name) = skill_name_from_path(&path) {
-                        match config.contents.get(name) {
-                            Some(body) => (200, body.clone(), None),
-                            None => (404, String::new(), None),
-                        }
-                    } else {
-                        (404, String::new(), None)
-                    };
-                    let status_text = if status == 200 { "OK" } else { "Not Found" };
-                    let content_type = if is_agent_index || is_skills_index {
-                        "application/json"
-                    } else {
-                        "text/plain"
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        override_len.unwrap_or(body.len() as u64)
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        } else if is_skills_index {
+            match &config.skills_index {
+                Some(body) => (200, body.clone(), None),
+                None => (404, String::new(), None),
             }
-        });
-        Self {
-            base_url: format!("{origin}/p/testpack"),
-            url: origin,
-            requests,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
+        } else if let Some(name) = skill_name_from_path(path) {
+            match config.contents.get(name) {
+                Some(body) => (200, body.clone(), None),
+                None => (404, String::new(), None),
+            }
+        } else {
+            (404, String::new(), None)
+        };
+        let ctype = if is_agent_index || is_skills_index {
+            "application/json"
+        } else {
+            "text/plain"
+        };
+        Resp::text(status, &body)
+            .with_header("content-type", ctype)
+            .with_content_length(override_len.map(|n| n as usize))
+    });
+    *config.lock().unwrap_or_else(|e| e.into_inner()) = Some(make_config(&server.base));
+    server
+}
 
-    fn recorded(&self) -> Vec<RecordedRequest> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
+fn check_ok(
+    server: &TestServer,
+    items: &[WellKnownUpdateItem],
+) -> skills::commands::update::update::WellKnownCheckResult {
+    check_well_known_for_updates(&format!("{}/p/testpack", server.base), items).unwrap()
+}
 
-    fn paths(&self) -> Vec<String> {
-        self.recorded().into_iter().map(|r| r.path).collect()
-    }
-
-    fn skill_file_paths(&self) -> Vec<String> {
-        self.paths()
-            .into_iter()
-            .filter(|p| p.ends_with("/SKILL.md"))
-            .collect()
-    }
-
-    fn index_requests(&self) -> Vec<RecordedRequest> {
-        self.recorded()
-            .into_iter()
-            .filter(|r| r.path.ends_with("/index.json"))
-            .collect()
+fn assert_update_check_sent(server: &TestServer) {
+    let index = index_requests(server);
+    assert!(!index.is_empty(), "{:?}", server.paths());
+    for request in &index {
+        assert_eq!(
+            request.update_check.as_deref(),
+            Some("1"),
+            "{}",
+            request.path
+        );
     }
 }
 
-impl Drop for WkServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+fn assert_skill_file_paths(server: &TestServer, expected: &[&str]) {
+    assert_eq!(
+        skill_file_paths(server),
+        expected.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    );
+}
+
+fn index_requests(server: &TestServer) -> Vec<RecordedRequest> {
+    server
+        .recorded()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/index.json"))
+        .collect()
+}
+
+fn skill_file_paths(server: &TestServer) -> Vec<String> {
+    server
+        .paths()
+        .into_iter()
+        .filter(|p| p.ends_with("/SKILL.md"))
+        .collect()
 }
 
 // --- compute_well_known_skill_digest ------------------------------------
@@ -410,9 +346,9 @@ impl Drop for EnvVarGuard {
 
 #[test]
 fn check_returns_error_when_no_index_is_served() {
-    let server = WkServer::start(|_| WkConfig::default());
+    let server = wk_server(|_| WkConfig::default());
     assert!(check_well_known_for_updates(
-        &server.base_url,
+        &format!("{}/p/testpack", server.base),
         &[item("alpha-skill", "sha256:whatever")]
     )
     .is_err());
@@ -423,13 +359,15 @@ fn check_surfaces_oversized_diagnostics_and_ignores_skills_max_index_size_env() 
     let _lock = lock_runtime_max();
     set_well_known_max_index_bytes(None);
     let _env = EnvVarGuard::set("SKILLS_MAX_INDEX_SIZE", "8MiB");
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         content_length_override: Some(2 * 1024 * 1024),
         ..Default::default()
     });
-    let error =
-        check_well_known_for_updates(&server.base_url, &[item("alpha-skill", "sha256:whatever")])
-            .unwrap_err();
+    let error = check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", "sha256:whatever")],
+    )
+    .unwrap_err();
     set_well_known_max_index_bytes(None);
     let text = format!("{} {}", error.code, error.message);
     assert!(text.contains("SKILLS_WELLKNOWN_INDEX_TOO_LARGE"), "{text}");
@@ -440,7 +378,7 @@ fn check_surfaces_oversized_diagnostics_and_ignores_skills_max_index_size_env() 
 fn check_honors_configured_runtime_max_index_size() {
     let _lock = lock_runtime_max();
     set_well_known_max_index_bytes(Some(2 * 1024 * 1024));
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         let body = serde_json::json!({
             "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
@@ -464,20 +402,23 @@ fn check_honors_configured_runtime_max_index_size() {
             ..Default::default()
         }
     });
-    let result = check_well_known_for_updates(&server.base_url, &[item("alpha-skill", DIGEST_A)]);
+    let result = check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", DIGEST_A)],
+    );
     set_well_known_max_index_bytes(None);
     assert_eq!(result.unwrap().outdated, Vec::<String>::new());
 }
 
 #[test]
 fn check_returns_current_when_v1_content_digests_match() {
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
         contents: v1_contents(),
         ..Default::default()
     });
     let result = check_well_known_for_updates(
-        &server.base_url,
+        &format!("{}/p/testpack", server.base),
         &[
             item("alpha-skill", ALPHA_DIGEST),
             item("beta-skill", BETA_DIGEST),
@@ -494,13 +435,13 @@ fn check_classifies_changed_skill_when_v1_content_changes() {
         "alpha-skill".to_string(),
         skill_md("alpha-skill", "# Alpha v2 CHANGED"),
     );
-    let server = WkServer::start(move |_| WkConfig {
+    let server = wk_server(move |_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
         contents,
         ..Default::default()
     });
     let result = check_well_known_for_updates(
-        &server.base_url,
+        &format!("{}/p/testpack", server.base),
         &[
             item("alpha-skill", ALPHA_DIGEST),
             item("beta-skill", BETA_DIGEST),
@@ -515,13 +456,13 @@ fn check_classifies_skills_removed_from_index() {
     // upstream: changedSkills [], removedSkills ['beta-skill']. The Rust result
     // has no removed field, so beta-skill is only excluded from outdated;
     // the CLI deleted case below asserts the printed warning.
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill"])),
         contents: v1_contents(),
         ..Default::default()
     });
     let result = check_well_known_for_updates(
-        &server.base_url,
+        &format!("{}/p/testpack", server.base),
         &[
             item("alpha-skill", ALPHA_DIGEST),
             item("beta-skill", BETA_DIGEST),
@@ -535,14 +476,16 @@ fn check_classifies_skills_removed_from_index() {
 fn check_reports_upstream_skills_as_new() {
     // upstream: status 'current', newSkills ['beta-skill']. No newSkills field
     // in the Rust result; an untracked upstream skill is not outdated.
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
         contents: v1_contents(),
         ..Default::default()
     });
-    let result =
-        check_well_known_for_updates(&server.base_url, &[item("alpha-skill", ALPHA_DIGEST)])
-            .unwrap();
+    let result = check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", ALPHA_DIGEST)],
+    )
+    .unwrap();
     assert_eq!(result.outdated, Vec::<String>::new());
 }
 
@@ -553,20 +496,22 @@ fn check_reports_new_skills_alongside_changes() {
         "alpha-skill".to_string(),
         skill_md("alpha-skill", "# Alpha v2 CHANGED"),
     );
-    let server = WkServer::start(move |_| WkConfig {
+    let server = wk_server(move |_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
         contents,
         ..Default::default()
     });
-    let result =
-        check_well_known_for_updates(&server.base_url, &[item("alpha-skill", ALPHA_DIGEST)])
-            .unwrap();
+    let result = check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", ALPHA_DIGEST)],
+    )
+    .unwrap();
     assert_eq!(result.outdated, ["alpha-skill"]);
 }
 
 #[test]
 fn check_compares_v2_digests_without_fetching_skill_files() {
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         WkConfig {
             skills_index: Some(v2_index(
@@ -578,7 +523,7 @@ fn check_compares_v2_digests_without_fetching_skill_files() {
         }
     });
     let result = check_well_known_for_updates(
-        &server.base_url,
+        &format!("{}/p/testpack", server.base),
         &[
             item("alpha-skill", DIGEST_A),
             item("beta-skill", DIGEST_STALE),
@@ -595,16 +540,19 @@ fn check_compares_v2_digests_without_fetching_skill_files() {
 
 #[test]
 fn check_sends_update_check_header_on_index_fetches() {
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         WkConfig {
             skills_index: Some(v2_index(&base, &[("alpha-skill", DIGEST_A)])),
             ..Default::default()
         }
     });
-    check_well_known_for_updates(&server.base_url, &[item("alpha-skill", DIGEST_A)]).unwrap();
-    let index = server
-        .index_requests()
+    check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", DIGEST_A)],
+    )
+    .unwrap();
+    let index = index_requests(&server)
         .into_iter()
         .filter(|r| r.path.ends_with("/.well-known/skills/index.json"))
         .collect::<Vec<_>>();
@@ -621,37 +569,35 @@ fn check_sends_update_check_header_on_index_fetches() {
 
 #[test]
 fn check_treats_entries_with_missing_digests_as_changed() {
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill"])),
         contents: v1_contents(),
         ..Default::default()
     });
-    let result =
-        check_well_known_for_updates(&server.base_url, &[item("alpha-skill", "")]).unwrap();
+    let result = check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", "")],
+    )
+    .unwrap();
     assert_eq!(result.outdated, ["alpha-skill"]);
 }
 
 #[test]
 fn check_marks_every_v1_index_fetch_and_downloads_only_tracked_skill_files() {
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
         contents: v1_contents(),
         ..Default::default()
     });
-    check_well_known_for_updates(&server.base_url, &[item("alpha-skill", ALPHA_DIGEST)]).unwrap();
-    let index = server.index_requests();
-    assert!(!index.is_empty(), "{:?}", server.paths());
-    for request in &index {
-        assert_eq!(
-            request.update_check.as_deref(),
-            Some("1"),
-            "{}",
-            request.path
-        );
-    }
-    assert_eq!(
-        server.skill_file_paths(),
-        ["/p/testpack/.well-known/skills/alpha-skill/SKILL.md"]
+    check_well_known_for_updates(
+        &format!("{}/p/testpack", server.base),
+        &[item("alpha-skill", ALPHA_DIGEST)],
+    )
+    .unwrap();
+    assert_update_check_sent(&server);
+    assert_skill_file_paths(
+        &server,
+        &["/p/testpack/.well-known/skills/alpha-skill/SKILL.md"],
     );
 }
 
@@ -660,7 +606,7 @@ fn check_does_not_report_a_skill_as_changed_when_its_files_cannot_be_downloaded(
     // The server serves only SKILL.md bodies, so alpha-skill's extra
     // references/README.md file 404s and alpha is incomplete: skipped
     // alongside a matching beta, an error on its own (upstream status cases).
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index_files(&[
             ("alpha-skill", vec!["SKILL.md", "references/README.md"]),
             ("beta-skill", vec!["SKILL.md"]),
@@ -672,9 +618,11 @@ fn check_does_not_report_a_skill_as_changed_when_its_files_cannot_be_downloaded(
         item("alpha-skill", DIGEST_STALE),
         item("beta-skill", BETA_DIGEST),
     ];
-    let result = check_well_known_for_updates(&server.base_url, &both).unwrap();
+    let result = check_ok(&server, &both);
     assert_eq!(result.outdated, Vec::<String>::new());
-    assert!(check_well_known_for_updates(&server.base_url, &both[..1]).is_err());
+    assert!(
+        check_well_known_for_updates(&format!("{}/p/testpack", server.base), &both[..1]).is_err()
+    );
 }
 
 // --- CLI check / update with crafted global lock -------------------------
@@ -767,7 +715,7 @@ fn wk_lock_entry_named(
 // without downloading their artifacts (v2 digests suffice).
 #[test]
 fn cli_check_reports_changed_skills_without_downloading_them() {
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         WkConfig {
             skills_index: Some(v2_index(&base, &[("alpha-skill", DIGEST_A)])),
@@ -777,23 +725,23 @@ fn cli_check_reports_changed_skills_without_downloading_them() {
     let fx = CliFixture::new();
     let artifact = format!(
         "{}/.well-known/skills/alpha-skill/SKILL.md",
-        server.base_url
+        format!("{}/p/testpack", server.base)
     );
     fx.write_global_lock(serde_json::json!({
-        "alpha-skill": wk_lock_entry(&server.base_url, &artifact, DIGEST_STALE),
+        "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_STALE),
     }));
 
     let result = fx.check(&[]);
     let text = output(&result);
     assert_eq!(result.exit_code, 1, "{text}");
     assert!(text.contains("alpha-skill has an update"), "{text}");
-    assert!(server.skill_file_paths().is_empty(), "{:?}", server.paths());
+    assert!(skill_file_paths(&server).is_empty(), "{:?}", server.paths());
 }
 
 // upstream: reports only genuinely new names when checking one locked skill URL.
 #[test]
 fn cli_check_one_locked_skill_url_reports_only_genuinely_new_names() {
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         WkConfig {
             skills_index: Some(v2_index(
@@ -810,13 +758,16 @@ fn cli_check_one_locked_skill_url_reports_only_genuinely_new_names() {
     let fx = CliFixture::new();
     let alpha_url = format!(
         "{}/.well-known/skills/alpha-skill/SKILL.md",
-        server.base_url
+        format!("{}/p/testpack", server.base)
     );
-    let beta_url = format!("{}/previous-artifacts/beta-skill/SKILL.md", server.base_url);
+    let beta_url = format!(
+        "{}/previous-artifacts/beta-skill/SKILL.md",
+        format!("{}/p/testpack", server.base)
+    );
     fx.write_global_lock(serde_json::json!({
-        "alpha-skill": wk_lock_entry(&server.base_url, &alpha_url, DIGEST_STALE),
+        "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &alpha_url, DIGEST_STALE),
         "my-beta": wk_lock_entry_named(
-            &format!("{}/", server.base_url),
+            &format!("{}/", format!("{}/p/testpack", server.base)),
             &beta_url,
             DIGEST_B,
             "beta-skill",
@@ -838,7 +789,7 @@ fn cli_check_one_locked_skill_url_reports_only_genuinely_new_names() {
 // upstream it.each([undefined, BASE_URL]): valid records next to an empty
 // (null) global lock entry are still checked.
 fn cli_check_next_to_empty_entry(with_source: bool) {
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         WkConfig {
             skills_index: Some(v2_index(&base, &[("alpha-skill", DIGEST_A)])),
@@ -848,15 +799,16 @@ fn cli_check_next_to_empty_entry(with_source: bool) {
     let fx = CliFixture::new();
     let artifact = format!(
         "{}/.well-known/skills/alpha-skill/SKILL.md",
-        server.base_url
+        format!("{}/p/testpack", server.base)
     );
     fx.write_global_lock(serde_json::json!({
-        "alpha-skill": wk_lock_entry(&server.base_url, &artifact, DIGEST_STALE),
+        "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_STALE),
         "empty": serde_json::Value::Null,
     }));
 
+    let base_url = format!("{}/p/testpack", server.base);
     let args: Vec<&str> = if with_source {
-        vec!["--source", &server.base_url]
+        vec!["--source", &base_url]
     } else {
         Vec::new()
     };
@@ -895,7 +847,7 @@ fn cli_check_does_not_recommend_same_artifact_from_another_entry_point() {
         "sha256:", "eeeeeeee", "eeeeeeee", "eeeeeeee", "eeeeeeee", "eeeeeeee", "eeeeeeee",
         "eeeeeeee", "eeeeeeee"
     );
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let root_index = v2_index_artifacts(&[
             ("alpha", DIGEST_A, format!("{origin}/alpha/SKILL.md")),
             ("beta", DIGEST_B, format!("{origin}/beta/SKILL.md")),
@@ -965,7 +917,7 @@ fn cli_check_does_not_recommend_same_artifact_from_another_entry_point() {
 // upstream: reports deleted skills from a filtered well-known group.
 #[test]
 fn cli_check_reports_deleted_skills_from_filtered_group() {
-    let server = WkServer::start(|origin| {
+    let server = wk_server(|origin| {
         let base = format!("{origin}/p/testpack");
         WkConfig {
             skills_index: Some(v2_index(&base, &[("beta-skill", DIGEST_B)])),
@@ -973,10 +925,15 @@ fn cli_check_reports_deleted_skills_from_filtered_group() {
         }
     });
     let fx = CliFixture::new();
-    let artifact = |name: &str| format!("{}/.well-known/skills/{name}/SKILL.md", server.base_url);
+    let artifact = |name: &str| {
+        format!(
+            "{}/.well-known/skills/{name}/SKILL.md",
+            format!("{}/p/testpack", server.base)
+        )
+    };
     fx.write_global_lock(serde_json::json!({
-        "alpha-skill": wk_lock_entry(&server.base_url, &artifact("alpha-skill"), DIGEST_A),
-        "beta-skill": wk_lock_entry(&server.base_url, &artifact("beta-skill"), DIGEST_B),
+        "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact("alpha-skill"), DIGEST_A),
+        "beta-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact("beta-skill"), DIGEST_B),
     }));
 
     let result = fx.check(&[]);
@@ -992,23 +949,26 @@ fn cli_check_reports_deleted_skills_from_filtered_group() {
 // upstream: prints diagnostic details when a well-known index exceeds the size limit.
 #[test]
 fn cli_check_prints_diagnostics_for_oversized_index() {
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         content_length_override: Some(2 * 1024 * 1024),
         ..Default::default()
     });
     let fx = CliFixture::new();
     let artifact = format!(
         "{}/.well-known/skills/alpha-skill/SKILL.md",
-        server.base_url
+        format!("{}/p/testpack", server.base)
     );
     fx.write_global_lock(serde_json::json!({
-        "alpha-skill": wk_lock_entry(&server.base_url, &artifact, DIGEST_A),
+        "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_A),
     }));
 
     let result = fx.check(&[]);
     let text = output(&result);
     assert!(
-        text.contains(&format!("Failed to check skills from {}", server.base_url)),
+        text.contains(&format!(
+            "Failed to check skills from {}",
+            format!("{}/p/testpack", server.base)
+        )),
         "{text}"
     );
     assert!(text.contains("SKILLS_WELLKNOWN_INDEX_TOO_LARGE"), "{text}");
@@ -1041,7 +1001,7 @@ fn find_installed_skill_md(home: &Path, name: &str) -> Option<PathBuf> {
 // downloading and installing the current v1 files.
 #[test]
 fn cli_update_installs_changed_v1_skill_and_refreshes_digest() {
-    let server = WkServer::start(|_| WkConfig {
+    let server = wk_server(|_| WkConfig {
         skills_index: Some(v1_index(&["alpha-skill", "beta-skill"])),
         contents: v1_contents(),
         ..Default::default()
@@ -1049,10 +1009,10 @@ fn cli_update_installs_changed_v1_skill_and_refreshes_digest() {
     let fx = CliFixture::new();
     let artifact = format!(
         "{}/.well-known/skills/alpha-skill/SKILL.md",
-        server.base_url
+        format!("{}/p/testpack", server.base)
     );
     fx.write_global_lock(serde_json::json!({
-        "alpha-skill": wk_lock_entry(&server.base_url, &artifact, DIGEST_STALE),
+        "alpha-skill": wk_lock_entry(&format!("{}/p/testpack", server.base), &artifact, DIGEST_STALE),
     }));
 
     let result = fx.update_global();

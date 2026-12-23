@@ -180,11 +180,7 @@ fn verifies_the_renamed_copy_against_the_lock_hash() {
     assert_eq!(listed[0]["status"], "tracked");
 
     let check = cli(&f, &["check"]);
-    assert!(
-        !check.stdout.contains("differ from skills-lock.json"),
-        "stdout={}",
-        check.stdout
-    );
+    assert_stdout_not_contains(&check, "differ from skills-lock.json");
     assert_eq!(
         check.exit_code, 0,
         "stdout={} stderr={}",
@@ -256,11 +252,7 @@ fn keeps_the_new_name_when_the_skill_is_updated() {
     commit(&f.repo);
 
     let check = cli(&f, &["check"]);
-    assert!(
-        check.stdout.contains("beta has an update"),
-        "stdout={}",
-        check.stdout
-    );
+    assert_stdout_contains(&check, "beta has an update");
 
     let result = cli(&f, &["update", "-y"]);
     assert_eq!(
@@ -268,11 +260,7 @@ fn keeps_the_new_name_when_the_skill_is_updated() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Updated beta"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Updated beta");
     let installed = read_text(&claude_skill(&f, "beta"));
     assert!(installed.contains("name: beta\n"));
     assert!(installed.contains("# alpha v2"));

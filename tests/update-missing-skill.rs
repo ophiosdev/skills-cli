@@ -52,7 +52,7 @@ fn reinstalls_project_skill_whose_folder_was_deleted() {
     )))
     .unwrap();
     let result = run_cli(&["update", "-y"], Some(&project), None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("Updated alpha"));
     assert!(project
         .join(format!(
@@ -66,6 +66,6 @@ fn leaves_unchanged_skill_alone() {
     let (_root, project, source) = fixture();
     assert_eq!(add(&project, &source).exit_code, 0);
     let result = run_cli(&["update", "-y"], Some(&project), None, None, None);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result.stdout.contains("All project skills are up to date"));
 }

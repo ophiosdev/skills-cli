@@ -1,5 +1,5 @@
 mod common;
-use common::create_test_home_environment;
+use common::{create_test_home_environment, EnvGuard};
 use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, install_well_known_skill_for_agent,
     InstallOptions,
@@ -11,7 +11,6 @@ use skills::types::{AgentType, InstallMode, Skill};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::{Mutex, MutexGuard};
 
 const NESTED: [&str; 3] = ["arxiv", "polymarket", "duckduckgo-search"];
 
@@ -39,35 +38,6 @@ fn expect_nested_kept(dir: &Path) {
 /// upstream stubs the whole test-home environment and re-imports the installer per
 /// test; Rust reads HOME at call time, so set the same vars in-process,
 /// serialised across this binary's tests.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<String>)>,
-}
-
-impl EnvGuard {
-    fn set(vars: &HashMap<String, String>) -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let mut saved = Vec::new();
-        for (key, value) in vars {
-            saved.push((key.clone(), std::env::var(key).ok()));
-            std::env::set_var(key, value);
-        }
-        Self { _lock: lock, saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in &self.saved {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
 
 struct Fixture {
     _env: EnvGuard,
@@ -80,7 +50,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let home = tempfile::tempdir().expect("temp home");
     let root = tempfile::tempdir().expect("temp root");
-    let env = EnvGuard::set(&create_test_home_environment(home.path()));
+    let env = EnvGuard::set_map(&create_test_home_environment(home.path()));
     Fixture {
         home: home.path().to_path_buf(),
         root: root.path().to_path_buf(),

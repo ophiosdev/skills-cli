@@ -11,18 +11,13 @@
 //! current stub signature (`subpath`/`skill_filter` only): the upstream
 //! `selectSkills`/`exclude` selection happens in the CLI cases, exactly
 //! where upstream also exercises it through `runAdd`.
-
 mod common;
+
 use common::*;
 use skills::sources::blob::{SkillSnapshotFile, TryBlobInstallOptions};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const SKILL_MD: &str =
     "---\nname: snapshot-test\ndescription: Snapshot consistency fixture\n---\n# Current\n";
@@ -32,196 +27,19 @@ const PREFIX: &str = "skills/snapshot-test/";
 const SOURCE: &str = "vercel-labs/snapshot-test";
 const REFERENCE: &str = "# Current reference\n";
 
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-}
+use common::{Resp, TestServer as Server};
 
-#[derive(Debug, Clone)]
-struct Resp {
-    status: u16,
-    body: String,
-}
-
-impl Resp {
-    fn json(status: u16, body: serde_json::Value) -> Self {
-        Self {
-            status,
-            body: body.to_string(),
-        }
-    }
-    fn text(status: u16, body: &str) -> Self {
-        Self {
-            status,
-            body: body.to_string(),
-        }
-    }
-}
-
-struct Server {
-    base: String,
-    requests: Arc<Mutex<Vec<Recorded>>>,
-    shutdown: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Server {
-    fn start<F: Fn(&Recorded) -> Resp + Send + 'static>(handler: F) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let requests: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let recorded = requests.clone();
-        let stop = shutdown.clone();
-        let handle = std::thread::spawn(move || loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf: Vec<u8> = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                buf.extend_from_slice(&chunk[..n]);
-                                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let raw = String::from_utf8_lossy(&buf).into_owned();
-                    let path = raw
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
-                    let req = Recorded { path };
-                    recorded
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(req.clone());
-                    let resp = handler(&req);
-                    let out = format!(
-                        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        resp.status,
-                        resp.body.len(),
-                        resp.body
-                    );
-                    let _ = stream.write_all(out.as_bytes());
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        });
-        Self {
-            base,
-            requests,
-            shutdown,
-            handle: Some(handle),
-        }
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|r| r.path.clone())
-            .collect()
-    }
-
-    fn downloads(&self) -> Vec<String> {
-        self.paths()
-            .into_iter()
-            .filter_map(|p| {
-                let bare = p.split('?').next().unwrap_or(&p).to_string();
-                bare.split("/api/download/")
-                    .nth(1)
-                    .map(|rest| rest.rsplit('/').next().unwrap_or(rest).to_string())
-            })
-            .collect()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<std::ffi::OsString>)>,
-}
-
-fn env_guard(pairs: &[(&str, Option<String>)]) -> EnvGuard {
-    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved: Vec<(String, Option<std::ffi::OsString>)> = Vec::new();
-    for (key, value) in pairs {
-        if !saved.iter().any(|(k, _)| k == key) {
-            saved.push((key.to_string(), std::env::var_os(key)));
-        }
-        match value {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
-    }
-    EnvGuard { _lock: lock, saved }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in &self.saved {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
-
-fn api_env(base: &str) -> Vec<(&str, Option<String>)> {
-    vec![
-        ("SKILLS_GITHUB_API_URL", Some(base.to_string())),
-        ("SKILLS_DOWNLOAD_URL", Some(base.to_string())),
-        ("SKILLS_RAW_URL", Some(base.to_string())),
-        ("SKILLS_GITHUB_RAW_URL", Some(base.to_string())),
-        ("GITHUB_TOKEN", None),
-        ("GH_TOKEN", None),
-        ("GH_HOST", None),
-    ]
-}
-
-fn git_blob_sha(contents: &str) -> String {
-    let mut child = Command::new("git")
-        .args(["hash-object", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("git hash-object");
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "git hash-object failed");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
+fn downloads(server: &Server) -> Vec<String> {
+    server
+        .paths()
+        .into_iter()
+        .filter_map(|p| {
+            let bare = p.split('?').next().unwrap_or(&p).to_string();
+            bare.split("/api/download/")
+                .nth(1)
+                .map(|rest| rest.rsplit('/').next().unwrap_or(rest).to_string())
+        })
+        .collect()
 }
 
 fn blob(path: &str, contents: &str) -> serde_json::Value {
@@ -482,22 +300,6 @@ fn excluded_files_the_clone_installer_omits_are_not_required() {
 
 // ---------------------------------------------------------------- CLI cases
 
-fn real_git() -> PathBuf {
-    for dir in std::env::var_os("PATH")
-        .unwrap_or_default()
-        .to_string_lossy()
-        .split(':')
-    {
-        let candidate = Path::new(dir).join("git");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from(format!(
-        "{MAIN_SEPARATOR}usr{MAIN_SEPARATOR}bin{MAIN_SEPARATOR}git"
-    ))
-}
-
 #[cfg(unix)]
 fn fake_bin(root: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
@@ -671,16 +473,6 @@ fn clone_fixture(root: &Path) -> PathBuf {
     fixture
 }
 
-fn parse_json_entries(stdout: &str) -> serde_json::Value {
-    let trimmed = stdout.trim();
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        return value;
-    }
-    let start = stdout.find('[').expect("json array in stdout");
-    let end = stdout.rfind(']').expect("json array in stdout");
-    serde_json::from_str(&stdout[start..=end]).expect("parse json entries")
-}
-
 #[cfg(unix)]
 #[test]
 fn downloads_the_selected_snapshots_for_source_skill_and_exclude() {
@@ -737,7 +529,7 @@ fn downloads_the_selected_snapshots_for_source_skill_and_exclude() {
             "source={source} skill={skill:?} exclude={exclude} stdout={} stderr={}",
             result.stdout, result.stderr
         );
-        let mut downloads = server.downloads();
+        let mut downloads = downloads(&server);
         downloads.sort();
         assert_eq!(
             downloads, installed,
@@ -815,7 +607,7 @@ fn clone_is_used_when_coreapi_metadata_could_change_a_literal_exclusion() {
             "mode={mode} stdout={} stderr={}",
             result.stdout, result.stderr
         );
-        assert_eq!(server.downloads(), Vec::<String>::new(), "mode={mode}");
+        assert_eq!(downloads(&server), Vec::<String>::new(), "mode={mode}");
         let content = std::fs::read_to_string(
             project
                 .join(".agents")
@@ -864,7 +656,7 @@ fn clones_when_the_selected_snapshot_is_unavailable() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert_eq!(server.downloads(), ["alpha"]);
+    assert_eq!(downloads(&server), ["alpha"]);
     assert_eq!(
         clone_lines(&git_log).len(),
         1,
@@ -928,7 +720,7 @@ fn reports_the_result_for_a_selector_without_downloading_snapshots() {
             serde_json::json!([{ "name": selector, "status": "skipped", "reason": reason }])
         );
         assert_eq!(
-            server.downloads(),
+            downloads(&server),
             Vec::<String>::new(),
             "selector={selector}"
         );
@@ -1077,11 +869,7 @@ fn global_add_and_update_with_a_lagging_snapshot_installs_clone_bytes() {
         "stdout={} stderr={}",
         updated.stdout, updated.stderr
     );
-    assert!(
-        updated.stdout.contains("All global skills are up to date"),
-        "stdout={}",
-        updated.stdout
-    );
+    assert_stdout_contains(&updated, "All global skills are up to date");
 
     let installed = test_home
         .join(".agents")

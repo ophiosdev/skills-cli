@@ -6,10 +6,7 @@ use skills::security::audit::{
 };
 use skills::skills::sanitize::strip_terminal_escapes;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 // upstream shape gap: `AuditResponse` here is `{skills: {slug: SkillAuditData}}` with a
 // single `Option<PartnerAudit>` per skill, while upstream is
@@ -19,30 +16,9 @@ use std::time::{Duration, Instant};
 // fields upstream also emits (e.g. `gen` beside `socket` in buildJsonSecurity) cannot
 // be represented alongside it and are reported as gaps where they occur.
 
+use common::{percent_decode, query_pairs, request_target, snapshot, SavedEnv};
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 static ENV_KEYS: &[&str] = &["SKILLS_AUDIT_URL", "DISABLE_TELEMETRY", "DO_NOT_TRACK"];
-
-struct SavedEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-impl SavedEnv {
-    fn capture() -> Self {
-        SavedEnv(ENV_KEYS.iter().map(|k| (*k, std::env::var_os(k))).collect())
-    }
-    fn set(&self, pairs: &[(&str, &str)]) {
-        for (k, v) in pairs {
-            std::env::set_var(k, v);
-        }
-    }
-}
-impl Drop for SavedEnv {
-    fn drop(&mut self) {
-        for (k, v) in self.0.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-    }
-}
 
 fn partner(risk: &str, alerts: Option<u64>) -> PartnerAudit {
     PartnerAudit {
@@ -79,108 +55,38 @@ fn render(data: &AuditResponse) -> String {
     )
 }
 
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex, 16) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn request_target(request: &str) -> String {
-    request.split_whitespace().nth(1).unwrap_or("").to_string()
-}
-
-fn query_pairs(request: &str) -> Vec<(String, String)> {
-    let target = request_target(request);
-    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-    query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (percent_decode(k), percent_decode(v))
-        })
-        .collect()
-}
-
 /// Capture server for `fetch_audit_data`: `SKILLS_AUDIT_URL` points at
 /// `/tele/audit` (compact upstream `AuditResponse` JSON); any path containing
 /// `/skills/audit/` is the detail-enrichment route keyed by trailing slug.
+use common::{capture_server, Resp};
+
 fn spawn_fetch_server(
     compact_body: String,
     detail_status: String,
     detail_body: String,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).expect("blocking stream");
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    captured
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(request.clone());
-                    let target = request_target(&request);
-                    let (status, body) = if target.starts_with("/tele/audit") {
-                        ("200 OK".to_string(), compact_body.clone())
-                    } else if target.contains("/skills/audit/") {
-                        (detail_status.clone(), detail_body.clone())
-                    } else {
-                        ("404 Not Found".to_string(), "not found".to_string())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (base, requests)
-}
-
-fn snapshot(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    capture_server(move |req| {
+        let (status, body) = if req.path.starts_with("/tele/audit") {
+            ("200 OK".to_string(), compact_body.clone())
+        } else if req.path.contains("/skills/audit/") {
+            (detail_status.clone(), detail_body.clone())
+        } else {
+            ("404 Not Found".to_string(), "not found".to_string())
+        };
+        let code: u16 = status
+            .split_whitespace()
+            .next()
+            .unwrap_or("200")
+            .parse()
+            .unwrap_or(200);
+        Resp::text(code, &body).with_header("content-type", "application/json")
+    })
 }
 
 #[test]
 fn enriches_only_flagged_skills_and_deduplicates_slugs() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let compact = json!({
         "warned": {"socket": {"risk": "medium", "alerts": 1, "analyzedAt": "2026-08-31T00:00:00Z"}},
         "safe": {"socket": {"risk": "safe", "alerts": 0, "analyzedAt": "2026-08-31T00:00:00Z"}}
@@ -199,7 +105,7 @@ fn enriches_only_flagged_skills_and_deduplicates_slugs() {
     .to_string();
     let (base, requests) = spawn_fetch_server(compact, "200 OK".to_string(), detail);
     let audit_url = format!("{base}/tele/audit");
-    saved.set(&[
+    saved.set_pairs(&[
         ("SKILLS_AUDIT_URL", &audit_url),
         ("DISABLE_TELEMETRY", ""),
         ("DO_NOT_TRACK", ""),
@@ -261,7 +167,7 @@ fn enriches_only_flagged_skills_and_deduplicates_slugs() {
 #[test]
 fn preserves_compact_findings_when_detail_enrichment_fails() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = SavedEnv::capture();
+    let saved = SavedEnv::capture(ENV_KEYS);
     let compact = json!({
         "warned": {"socket": {"risk": "low", "alerts": 1, "analyzedAt": "2026-08-31T00:00:00Z"}}
     })
@@ -272,7 +178,7 @@ fn preserves_compact_findings_when_detail_enrichment_fails() {
         String::new(),
     );
     let audit_url = format!("{base}/tele/audit");
-    saved.set(&[
+    saved.set_pairs(&[
         ("SKILLS_AUDIT_URL", &audit_url),
         ("DISABLE_TELEMETRY", ""),
         ("DO_NOT_TRACK", ""),

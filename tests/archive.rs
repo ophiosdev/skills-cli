@@ -10,10 +10,12 @@
 //! `path` + `contents` — no executable set. The executable-mode test asserts
 //! the full fixture's paths/contents and cannot assert the executables set
 //! until `ZipEntry` grows such a field (reported, not weakened silently).
+mod common;
 
 use skills::diagnostics::Diagnostic;
 use skills::sources::archive::{read_zip_archive, ArchiveLimits, ZipEntry};
 
+use common::crc32;
 struct Entry<'a> {
     path: &'a [u8],
     data: &'a [u8],
@@ -45,21 +47,6 @@ fn stored<'a>(path: &'a [u8], data: &'a [u8]) -> Entry<'a> {
 const DEFLATED_COMPRESSED_SKILL: &[u8] = &[
     83, 86, 72, 206, 207, 45, 40, 74, 45, 46, 78, 77, 81, 40, 206, 206, 204, 201, 1, 0,
 ];
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
 
 fn put16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());

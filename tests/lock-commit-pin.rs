@@ -19,24 +19,6 @@ const PROXY_ENV_VARS: &[&str] = &[
     "NODE_USE_ENV_PROXY",
 ];
 
-fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
-}
-
-fn assert_match_object(actual: &serde_json::Value, expected: &serde_json::Value) {
-    match (actual, expected) {
-        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
-            for (k, ev) in e {
-                let av = a
-                    .get(k)
-                    .unwrap_or_else(|| panic!("missing key {k} in {actual}"));
-                assert_match_object(av, ev);
-            }
-        }
-        (a, e) => assert_eq!(a, e),
-    }
-}
-
 struct Fx {
     _root: tempfile::TempDir,
     root_path: PathBuf,
@@ -210,7 +192,7 @@ fn records_the_commit_and_restores_it_after_upstream_moves_on() {
     fx.clear_install();
 
     let frozen = fx.cli(&["experimental_install", "--frozen-lockfile"]);
-    assert_eq!(frozen.exit_code, 0);
+    assert_ok(&frozen);
     assert!(fx.installed_body("alpha").contains("v1"));
     assert_eq!(fs::read_to_string(fx.lock_path()).unwrap(), before);
 
@@ -768,7 +750,7 @@ fn suggests_source_when_a_positional_argument_looks_like_a_source() {
     assert_eq!(fx.add().exit_code, 0);
 
     let result = fx.cli(&["update", "-p", "-y", "owner/skills"]);
-    assert_eq!(result.exit_code, 0);
+    assert_ok(&result);
     assert!(result
         .stdout
         .contains("skills update --source owner/skills"));

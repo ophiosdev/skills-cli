@@ -1,44 +1,11 @@
+mod common;
+use common::EnvGuard;
 use skills::agents::definitions::{detect_installed_agents, get_agent};
 use skills::agents::installer::{install_skill_for_agent, InstallOptions};
 use skills::types::{AgentType, InstallMode, Skill};
-use std::ffi::OsString;
 use std::path::Path;
 #[cfg(not(windows))]
 use std::path::MAIN_SEPARATOR;
-use std::sync::{Mutex, MutexGuard};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvGuard {
-    fn set(pairs: &[(&'static str, Option<String>)]) -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let mut saved = Vec::with_capacity(pairs.len());
-        for (key, value) in pairs {
-            saved.push((*key, std::env::var_os(key)));
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-        Self { _lock: lock, saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in &self.saved {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
 
 fn lossy(path: &Path) -> String {
     path.to_string_lossy().into_owned()

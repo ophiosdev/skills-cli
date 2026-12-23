@@ -66,10 +66,6 @@ fn installed_content(dir: &Path, name: &str) -> String {
     .unwrap()
 }
 
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-}
-
 fn run_install(dir: &Path, extra: &[&str]) -> CliResult {
     let mut args: Vec<&str> = vec!["install"];
     args.extend_from_slice(extra);
@@ -115,11 +111,7 @@ fn upgrades_a_v1_lock_in_place_keeping_installed_skills_that_match_it() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("1 skill already installed"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "1 skill already installed");
     let lock = read_lock(d);
     assert_eq!(lock["version"], 2);
     assert_eq!(
@@ -194,12 +186,8 @@ fn prints_the_plan_and_writes_nothing_with_dry_run() {
     );
     assert!(!installed(d, "alpha"));
     assert_eq!(read_lock_raw(d), before);
-    assert!(
-        result.stdout.contains("Would restore 1 skill"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(result.stdout.contains("alpha"), "stdout={}", result.stdout);
+    assert_stdout_contains(&result, "Would restore 1 skill");
+    assert_stdout_contains(&result, "alpha");
 }
 
 #[test]
@@ -277,11 +265,7 @@ fn already_installed_are_left_as_they_are_when_they_match_the_lock() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("1 skill already installed"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "1 skill already installed");
 }
 
 #[test]
@@ -332,11 +316,7 @@ fn already_installed_are_only_reported_as_modified_with_dry_run() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("would restore the locked version"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "would restore the locked version");
     assert_eq!(installed_content(d, "alpha"), "edited");
 }
 
@@ -367,11 +347,7 @@ fn already_installed_are_reinstalled_with_force() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        !result.stdout.contains("already installed"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_not_contains(&result, "already installed");
     assert!(installed_content(d, "alpha").contains("name: alpha"));
 }
 
@@ -380,12 +356,6 @@ fn already_installed_are_reinstalled_with_force() {
 fn link_path(dir: &Path, agent_dir: &str) -> PathBuf {
     dir.join(agent_dir)
         .join(format!("skills{MAIN_SEPARATOR}alpha"))
-}
-
-fn is_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -484,11 +454,7 @@ fn agent_links_reject_an_unknown_agent() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Invalid agents: not-an-agent"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Invalid agents: not-an-agent");
     assert!(!installed(&project, "alpha"));
 }
 
@@ -524,11 +490,7 @@ fn agent_links_are_added_to_skills_that_are_already_installed() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("1 skill already installed"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "1 skill already installed");
     assert!(is_symlink(&link_path(&project, ".claude")));
 }
 
@@ -543,11 +505,7 @@ fn agent_links_are_only_planned_with_dry_run() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("Would link to Claude Code"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "Would link to Claude Code");
     assert!(!project.join(".claude").exists());
 }
 
@@ -585,16 +543,8 @@ fn frozen_fails_without_installing_when_a_skill_differs_from_the_lock() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("skills-lock.json is not up to date"),
-        "stdout={}",
-        result.stdout
-    );
-    assert!(
-        result.stdout.contains("alpha has changed"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "skills-lock.json is not up to date");
+    assert_stdout_contains(&result, "alpha has changed");
     assert!(!installed(d, "alpha"));
     assert_eq!(read_lock_raw(d), before);
 }
@@ -614,11 +564,7 @@ fn frozen_fails_for_an_entry_migrated_from_a_v1_lock_without_its_skill_installed
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("alpha has no content hash"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "alpha has no content hash");
     assert!(!installed(d, "alpha"));
     assert_eq!(read_lock_raw(d), before);
 }
@@ -659,11 +605,7 @@ fn frozen_fails_when_the_lock_is_absent() {
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
-    assert!(
-        result.stdout.contains("skills-lock.json is absent"),
-        "stdout={}",
-        result.stdout
-    );
+    assert_stdout_contains(&result, "skills-lock.json is absent");
 }
 
 #[test]
