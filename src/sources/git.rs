@@ -363,18 +363,14 @@ pub fn git_remote_host(url: &str) -> Option<String> {
             let tail = &hostport[close + 1..];
             if !tail.is_empty() {
                 let port = tail.strip_prefix(':')?;
-                if parse_port(port).is_none() {
-                    return None;
-                }
+                parse_port(port)?;
             }
             normalized_host(&hostport[..=close])?
         } else {
             let host = match hostport.rsplit_once(':') {
                 Some((host, _port)) if host.contains(':') => return None,
                 Some((host, port)) => {
-                    if parse_port(port).is_none() {
-                        return None;
-                    }
+                    parse_port(port)?;
                     host
                 }
                 None => hostport,
@@ -500,33 +496,6 @@ fn parse_port(raw: &str) -> Option<u32> {
         return None;
     }
     Some(value)
-}
-
-#[cfg(test)]
-mod submodule_warning_tests {
-    use super::format_submodule_warning_url;
-
-    #[test]
-    fn warning_urls_redact_userinfo_and_bound_length() {
-        for (url, expected) in [
-            (
-                "https://user:secret@example.com/repo.git",
-                "https://example.com/repo.git",
-            ),
-            (
-                "git@user:secret@example.com:org/repo.git",
-                "example.com:org/repo.git",
-            ),
-        ] {
-            let formatted = format_submodule_warning_url(url);
-            assert_eq!(formatted, expected);
-            assert!(!formatted.contains("secret"));
-        }
-        let long = format!("https://example.com/{}", "a".repeat(1_000));
-        let formatted = format_submodule_warning_url(&long);
-        assert!(formatted.ends_with("..."));
-        assert!(formatted.chars().count() <= 515);
-    }
 }
 
 fn strip_dot_git(repo: &str) -> &str {
@@ -1787,4 +1756,31 @@ pub fn cleanup_temp_dir(dir: &std::path::Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod submodule_warning_tests {
+    use super::format_submodule_warning_url;
+
+    #[test]
+    fn warning_urls_redact_userinfo_and_bound_length() {
+        for (url, expected) in [
+            (
+                "https://user:secret@example.com/repo.git",
+                "https://example.com/repo.git",
+            ),
+            (
+                "git@user:secret@example.com:org/repo.git",
+                "example.com:org/repo.git",
+            ),
+        ] {
+            let formatted = format_submodule_warning_url(url);
+            assert_eq!(formatted, expected);
+            assert!(!formatted.contains("secret"));
+        }
+        let long = format!("https://example.com/{}", "a".repeat(1_000));
+        let formatted = format_submodule_warning_url(&long);
+        assert!(formatted.ends_with("..."));
+        assert!(formatted.chars().count() <= 515);
+    }
 }
