@@ -2611,3 +2611,325 @@ fn cli_routing_advertises_sync_in_banner() {
         result.stdout
     );
 }
+
+// ---- invalid root package.json (#3041) ----
+
+fn manifest_path(dir: &Path) -> PathBuf {
+    let base = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // Windows canonicalize adds a `\\?\` verbatim prefix the child cwd lacks.
+    let base = base
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map(PathBuf::from)
+        .unwrap_or(base);
+    base.join("package.json")
+}
+
+fn remove_manifest(dir: &Path) {
+    let manifest = dir.join("package.json");
+    if manifest.is_dir()
+        && !manifest
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    {
+        std::fs::remove_dir_all(&manifest).unwrap();
+    } else {
+        let _ = std::fs::remove_file(&manifest);
+    }
+}
+
+#[test]
+fn sync_without_root_package_json_does_nothing_on_first_sync() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_skill(
+        &create_package(dir, "orphan-pkg").join(format!("skills{MAIN_SEPARATOR}orphan-skill")),
+        "orphan-skill",
+    );
+
+    let result = sync(dir, &["--gitignore"]);
+
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("No skills found"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("Nothing to sync."),
+        "{}",
+        result.stdout
+    );
+    for name in [".agents", ".claude", "skills-lock.json", ".gitignore"] {
+        assert!(!dir.join(name).exists(), "{name} should not be created");
+    }
+}
+
+#[test]
+fn sync_rejects_non_object_or_malformed_root_package_json() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let manifest = manifest_path(dir);
+    for (contents, reason) in [
+        ("null", "expected a JSON object"),
+        ("[]", "expected a JSON object"),
+        ("MALFORMED_SECRET_PREFIX=123", "invalid JSON"),
+    ] {
+        remove_manifest(dir);
+        write_file(&dir.join("package.json"), contents);
+
+        let result = sync(dir, &[]);
+
+        assert_eq!(result.exit_code, 1, "{contents}: {}", result.stdout);
+        assert!(
+            result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"),
+            "{contents}: {}",
+            result.stdout
+        );
+        assert!(
+            result.stdout.contains(manifest.to_string_lossy().as_ref()),
+            "{contents}: {}",
+            result.stdout
+        );
+        assert!(
+            result.stdout.contains(reason),
+            "{contents}: {}",
+            result.stdout
+        );
+        assert!(
+            !result.stdout.contains("MALFORMED_SECRET_PREFIX")
+                && !result.stderr.contains("MALFORMED_SECRET_PREFIX"),
+            "{contents}: {} {}",
+            result.stdout,
+            result.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_rejects_unreadable_root_package_json() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let manifest = manifest_path(dir);
+
+    std::fs::create_dir(dir.join("package.json")).unwrap();
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"));
+    assert!(
+        result.stdout.contains("could not read file (EISDIR)"),
+        "{}",
+        result.stdout
+    );
+
+    remove_manifest(dir);
+    std::os::unix::fs::symlink(dir.join("missing"), dir.join("package.json")).unwrap();
+    let result = sync(dir, &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"));
+    assert!(
+        result.stdout.contains(manifest.to_string_lossy().as_ref()),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("could not read file (ENOENT)"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn sync_preserves_synced_files_when_root_package_becomes_invalid() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let source = create_package(dir, "my-lib");
+    let source_skill = source.join(format!("skills{MAIN_SEPARATOR}helper"));
+    write_skill(&source_skill, "helper");
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+
+    let first = sync(dir, &["--copy", "--no-remote", "--no-frozen-lockfile"]);
+    assert_eq!(first.exit_code, 0, "{}", first.stdout);
+
+    let files = [
+        canonical(dir, "helper").join("SKILL.md"),
+        dir.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}helper{MAIN_SEPARATOR}SKILL.md"
+        )),
+        source_skill.join("SKILL.md"),
+        dir.join("skills-lock.json"),
+        dir.join(".gitignore"),
+    ];
+    let snapshot = || {
+        files
+            .iter()
+            .map(|file| std::fs::read_to_string(file).ok())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+
+    write_file(
+        &dir.join("package.json"),
+        "MALFORMED_SECRET_PREFIX={\"dependencies\":",
+    );
+    let malformed = sync(
+        dir,
+        &[
+            "--copy",
+            "--no-remote",
+            "--gitignore",
+            "--no-frozen-lockfile",
+        ],
+    );
+    assert_eq!(malformed.exit_code, 1, "{}", malformed.stdout);
+    assert!(
+        malformed
+            .stdout
+            .contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"),
+        "{}",
+        malformed.stdout
+    );
+    assert!(
+        malformed
+            .stdout
+            .contains(manifest_path(dir).to_string_lossy().as_ref()),
+        "{}",
+        malformed.stdout
+    );
+    assert!(
+        malformed.stdout.contains("invalid JSON"),
+        "{}",
+        malformed.stdout
+    );
+    assert!(
+        !malformed.stdout.contains("MALFORMED_SECRET_PREFIX")
+            && !malformed.stderr.contains("MALFORMED_SECRET_PREFIX"),
+        "{} {}",
+        malformed.stdout,
+        malformed.stderr
+    );
+    assert!(
+        !malformed.stdout.contains("No skills found")
+            && !malformed.stdout.contains("no longer provided")
+            && !malformed.stdout.contains("Would remove"),
+        "{}",
+        malformed.stdout
+    );
+    assert_eq!(snapshot(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_preserves_synced_files_when_root_manifest_links_outside_project() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    declare_deps(dir, &["my-lib"], &[]);
+    let source_skill = create_package(dir, "my-lib").join(format!("skills{MAIN_SEPARATOR}helper"));
+    write_skill(&source_skill, "helper");
+    write_file(&dir.join(".gitignore"), "node_modules/\n");
+
+    let first = sync(dir, &["--copy", "--no-remote", "--no-frozen-lockfile"]);
+    assert_eq!(first.exit_code, 0, "{}", first.stdout);
+
+    let files = [
+        canonical(dir, "helper").join("SKILL.md"),
+        dir.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}helper{MAIN_SEPARATOR}SKILL.md"
+        )),
+        source_skill.join("SKILL.md"),
+        dir.join("skills-lock.json"),
+        dir.join(".gitignore"),
+    ];
+    let snapshot = || {
+        files
+            .iter()
+            .map(|file| std::fs::read_to_string(file).ok())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+
+    let external = tempfile::tempdir().unwrap();
+    let secret = external.path().join("secret.env");
+    write_file(&secret, "SECRET_SYNC_TOKEN=super-secret-value\n");
+    remove_manifest(dir);
+    std::os::unix::fs::symlink(&secret, dir.join("package.json")).unwrap();
+
+    let result = sync(
+        dir,
+        &[
+            "--copy",
+            "--no-remote",
+            "--gitignore",
+            "--no-frozen-lockfile",
+        ],
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result
+            .stdout
+            .contains("symlink target is outside the project directory"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        !result.stdout.contains("SECRET_SYNC_TOKEN")
+            && !result.stdout.contains("super-secret-value")
+            && !result.stderr.contains("SECRET_SYNC_TOKEN")
+            && !result.stderr.contains("super-secret-value"),
+        "{} {}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(
+        !result.stdout.contains("No skills found"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn sync_continues_past_malformed_dependency_and_workspace_manifests() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    write_json(
+        &dir.join("package.json"),
+        &json!({
+            "name": "root",
+            "workspaces": ["packages/*"],
+            "dependencies": {"bad-lib": "*", "good-lib": "*"},
+        }),
+    );
+    create_skill_package(
+        &dir.join(format!("node_modules{MAIN_SEPARATOR}good-lib")),
+        "good-lib",
+        "skill-a",
+    );
+    let bad_lib = create_package(dir, "bad-lib");
+    write_skill(
+        &bad_lib.join(format!("skills{MAIN_SEPARATOR}broken")),
+        "broken",
+    );
+    write_file(&bad_lib.join("package.json"), "{\"dependencies\":");
+    write_file(
+        &dir.join(format!(
+            "packages{MAIN_SEPARATOR}bad{MAIN_SEPARATOR}package.json"
+        )),
+        "[]",
+    );
+
+    let result = sync(dir, &["--recursive"]);
+
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(installed(dir, "skill-a"));
+    assert!(!installed(dir, "broken"));
+}

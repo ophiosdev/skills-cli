@@ -252,6 +252,18 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
         )),
         "augment-filter-test",
     );
+    // codex is universal: .agents/skills in both scopes.
+    let codex_base = if global {
+        fx.home.clone()
+    } else {
+        fx.project.clone()
+    };
+    write_named_skill(
+        &codex_base.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}codex-filter-test"
+        )),
+        "codex-filter-test",
+    );
 
     let filtered = list(&fx, global, vec![AgentType::ClaudeCode]);
     assert_eq!(
@@ -260,10 +272,25 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
     );
     assert_eq!(filtered[0].agents, vec![AgentType::ClaudeCode]);
 
+    // Antigravity reads .agents/skills in projects but uses its own directory globally.
+    let shared = list(&fx, global, vec![AgentType::Antigravity]);
+    assert_eq!(
+        shared.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        if global {
+            Vec::<&str>::new()
+        } else {
+            vec!["codex-filter-test"]
+        }
+    );
+
     let all = list(&fx, global, vec![]);
     assert_eq!(
         sorted_names(&all),
-        vec!["augment-filter-test", "claude-code-filter-test"]
+        vec![
+            "augment-filter-test",
+            "claude-code-filter-test",
+            "codex-filter-test"
+        ]
     );
 }
 

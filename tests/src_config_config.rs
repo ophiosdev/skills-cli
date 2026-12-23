@@ -286,6 +286,26 @@ fn honors_skills_no_config_and_skills_config_path() {
         config_json(&explicit),
         json!({"scope": "global", "mode": "symlink"})
     );
+
+    // #3040: SKILLS_NO_CONFIG skips the explicit file too, env overrides remain.
+    write_file(&custom_path, "mode: [\n");
+    let env = env_with(
+        &f,
+        &[
+            ("SKILLS_CONFIG", custom_path.to_str().unwrap()),
+            ("SKILLS_NO_CONFIG", "1"),
+            ("INSTALL_INTERNAL_SKILLS", "1"),
+        ],
+    );
+    let disabled_explicit = load_with(&f, &env).unwrap();
+    assert_eq!(
+        disabled_explicit.sources,
+        skills::config::loader::LoadedConfigSources::default()
+    );
+    assert_eq!(
+        config_json(&disabled_explicit),
+        json!({"includeInternal": true})
+    );
 }
 
 #[test]

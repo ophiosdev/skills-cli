@@ -173,7 +173,9 @@ fn agent_filter_omits_missing_lock_skills() {
         None,
     );
     assert!(!r.stdout.contains("gone-skill"));
-    assert!(r.stdout.contains("tracked-skill"));
+    // #3082: the canonical .agents/skills copy is not read by claude-code, so
+    // the shared scope is skipped entirely under an agent filter.
+    assert!(!r.stdout.contains("tracked-skill"));
 }
 #[test]
 fn untrusted_source_metadata_stays_on_one_line() {
@@ -275,7 +277,15 @@ fn invalid_agent_filter_reports_name_and_fails() {
 #[test]
 fn valid_agent_filter_lists_skill() {
     let dir = tempfile::tempdir().unwrap();
-    skill(dir.path(), "test-skill", "A test skill");
+    // #3082: a canonical-only copy is skipped under a claude-code filter; the
+    // skill must live in claude-code's own directory to be listed.
+    make_skill(
+        &dir.path().join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}test-skill"
+        )),
+        "test-skill",
+        "A test skill",
+    );
     let r = run_cli(
         &["list", "-a", "claude-code"],
         Some(dir.path()),

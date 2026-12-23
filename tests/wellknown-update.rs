@@ -1013,6 +1013,9 @@ fn cli_check_prints_diagnostics_for_oversized_index() {
     );
     assert!(text.contains("SKILLS_WELLKNOWN_INDEX_TOO_LARGE"), "{text}");
     assert!(text.contains("wellKnown.maxIndexSize"), "{text}");
+    // upstream #3047: an unfetchable well-known source counts as failed.
+    assert_eq!(result.exit_code, 1, "{text}");
+    assert!(!text.contains("All global skills are up to date"), "{text}");
 }
 
 fn find_installed_skill_md(home: &Path, name: &str) -> Option<PathBuf> {

@@ -1217,6 +1217,40 @@ fn run_update_sets_nonzero_exit_code_when_clone_fails() {
     assert_eq!(fx.project_lock(), before);
 }
 
+// upstream #3047: a global source that cannot be fetched counts as failed in
+// both modes, exits 1, and must not claim all global skills are up to date.
+#[test]
+fn global_update_and_check_exit_1_when_source_cannot_be_fetched() {
+    for (args, mode_word) in [
+        (vec!["update", "-g", "-y"], "update"),
+        (vec!["check", "-g"], "check"),
+    ] {
+        let fx = Fx::new();
+        fx.skill(&format!("skills{MAIN_SEPARATOR}alpha"), "alpha", "alpha-v1");
+        fx.commit("v1");
+        fx.add_global("alpha");
+        fs::remove_dir_all(&fx.repo).unwrap();
+
+        let r = fx.cli(&args);
+        assert_eq!(r.exit_code, 1, "{args:?}: {}", combined(&r));
+        assert!(
+            combined(&r).contains("Failed to check skills from"),
+            "{args:?}: {}",
+            combined(&r)
+        );
+        assert!(
+            combined(&r).contains(&format!("Failed to {mode_word} 1 skill(s)")),
+            "{args:?}: {}",
+            combined(&r)
+        );
+        assert!(
+            !combined(&r).contains("All global skills are up to date"),
+            "{args:?}: {}",
+            combined(&r)
+        );
+    }
+}
+
 #[test]
 fn project_update_uses_source_url_for_self_hosted_gitlab_deep_skill() {
     let fx = Fx::new();

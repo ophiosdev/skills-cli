@@ -1041,7 +1041,7 @@ fn does_not_retry_ssh_for_a_private_gitea_https_clone_that_fails_auth() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for https://gitea.example.com/acme/skills.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitea.example.com'\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
+        "Could not access https://gitea.example.com/acme/skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitea.example.com'\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
     );
     // upstream: primary clone ran exactly once; gh was never invoked.
     let git_log = log_of(&git_log);
@@ -1085,7 +1085,7 @@ fn does_not_try_gh_fallback_for_gitlab_clone_urls() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for https://gitlab.com/Giphy/giphy-codex-skills.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
+        "Could not access https://gitlab.com/Giphy/giphy-codex-skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
     );
     assert_eq!(log_of(&gh_log), "");
 }
@@ -1114,7 +1114,7 @@ fn does_not_try_gh_fallback_for_github_ssh_clone_urls() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for git@github.com:Giphy/giphy-codex-skills.git.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
+        "Could not access git@github.com:Giphy/giphy-codex-skills.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add git@github.com:Giphy/giphy-codex-skills.git\n  - Check access with: ssh -T git@github.com or `gh auth status -h github.com`"
     );
     assert_eq!(log_of(&gh_log), "");
 }
@@ -1414,7 +1414,7 @@ fn does_not_attempt_the_sha_fetch_when_the_failure_is_not_a_missing_ref() {
     assert_eq!(err.code, "SKILLS_GIT_AUTH_FAILED");
     assert_eq!(
         err.message,
-        "Authentication failed for https://gitlab.com/group/repo.git.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
+        "Could not access https://gitlab.com/group/repo.git.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@gitlab.com'\n  - For HTTPS: configure git credentials"
     );
     let git_log = log_of(&git_log);
     assert!(!git_log.contains(" fetch "), "{git_log:?}");
