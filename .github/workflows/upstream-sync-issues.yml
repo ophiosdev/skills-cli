@@ -201,6 +201,8 @@ jobs:
               return 0;
             };
 
+            const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
             const baseTag = process.env.BASE_TAG.trim();
             const upstreamRepo = process.env.UPSTREAM_REPO;
 
@@ -216,7 +218,7 @@ jobs:
               return;
             }
 
-            // Create issues oldest-to-newest by SemVer
+            // Create issues oldest-to-newest by SemVer so dependencies chain cleanly
             releases.sort((a, b) => {
               const sa = parseSemver(a.release);
               const sb = parseSemver(b.release);
@@ -281,6 +283,21 @@ jobs:
             });
             const trackedIssues = existingIssues.filter((i) => !i.pull_request);
 
+            // Track open upstream issues (matched strictly by marker) for dependency linking
+            const markerRegex = new RegExp(
+              `<!--\\s*upstream-release:${escapeRegExp(upstreamRepo)}@([^\\s>]+)\\s*-->`
+            );
+            const openReleaseIssues = [];
+            for (const issue of trackedIssues) {
+              if (issue.state !== 'open' || !issue.body) continue;
+              const match = markerRegex.exec(issue.body);
+              if (!match) continue;
+              const sv = parseSemver(match[1]);
+              if (sv) {
+                openReleaseIssues.push({ issue, tag: match[1], sv });
+              }
+            }
+
             let prevTag = baseTag;
             for (const rel of releases) {
               const tag = rel.release;
@@ -295,6 +312,17 @@ jobs:
                 core.info(`Release ${tag} already tracked by issue #${duplicate.number} (${duplicate.state}).`);
                 prevTag = tag;
                 continue;
+              }
+
+              const tagSv = parseSemver(tag);
+              let blocker = null;
+              if (tagSv) {
+                const lowerOpen = openReleaseIssues
+                  .filter((entry) => cmpSemver(entry.sv, tagSv) < 0)
+                  .sort((a, b) => cmpSemver(b.sv, a.sv));
+                if (lowerOpen.length > 0) {
+                  blocker = lowerOpen[0];
+                }
               }
 
               const releaseUrl = `https://github.com/${upstreamRepo}/releases/tag/${encodeURIComponent(tag)}`;
@@ -312,6 +340,9 @@ jobs:
               }
               if (baseTag) {
                 bodyLines.push(`- **Current Matched Tag:** \`${baseTag}\``);
+              }
+              if (blocker) {
+                bodyLines.push(`- **Blocked by:** #${blocker.issue.number} (\`${blocker.tag}\`)`);
               }
 
               bodyLines.push(
@@ -334,5 +365,25 @@ jobs:
 
               const { data: created } = await github.rest.issues.create(payload);
               core.info(`Created issue #${created.number} for ${tag}`);
+
+              if (blocker) {
+                await github.request(
+                  'POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by',
+                  {
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: created.number,
+                    issue_id: blocker.issue.id,
+                  }
+                );
+                core.info(
+                  `Linked #${created.number} (${tag}) as blocked by #${blocker.issue.number} (${blocker.tag})`
+                );
+              }
+
+              trackedIssues.push(created);
+              if (tagSv) {
+                openReleaseIssues.push({ issue: created, tag, sv: tagSv });
+              }
               prevTag = tag;
             }
