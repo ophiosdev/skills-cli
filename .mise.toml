@@ -1,7 +1,9 @@
 [tools]
-rust = "stable"
+rust = { version = "stable", lazy = true }
+prek = "latest"
 node = { version = "22.20.0", lazy = true }
 pnpm = { version = "12.28.0", lazy = true }
+arbitre = { version = "3", lazy = true }
 
 [env]
 # Pinned upstream `skills` reference snapshot used by the alignment
@@ -9,3 +11,22 @@ pnpm = { version = "12.28.0", lazy = true }
 SKILLS_TS_VERSION = "1.10.1"
 # Repo + commit checked out in the local snapshot clone (SKILLS_SNAPSHOT_DIR).
 SKILLS_TS_REPO = "vercel-labs/skills"
+
+[hooks]
+enter = ["mise run setup"]
+
+[tasks.setup]
+description = "Initialize the repository"
+depends = ["install-hooks"]
+
+[tasks.install-hooks]
+description = "Setup git hooks using prek"
+alias = "ih"
+sources = [".pre-commit-config.yaml"]
+outputs = [".git/prek-hooks-configured"]
+silent = "stdout"
+run = '''
+if test -f .pre-commit-config.yaml && test -d .git; then
+  prek install --overwrite && touch .git/prek-hooks-configured
+fi
+'''
