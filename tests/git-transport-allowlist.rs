@@ -358,7 +358,8 @@ fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodul
         ],
         &git_env,
     );
-    for (name, path) in [("nested/evil", "nested/evil")] {
+    {
+        let (name, path) = ("nested/evil", "nested/evil");
         git_in(
             &mid,
             &[
