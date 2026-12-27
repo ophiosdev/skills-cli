@@ -1468,9 +1468,7 @@ impl<'a> DiscoverCtx<'a> {
         skill_dir: &Path,
         entries: Option<&[EntryInfo]>,
     ) -> Option<Candidate> {
-        if self.real_base.is_none() {
-            return None;
-        }
+        self.real_base.as_ref()?;
         let cached;
         let dir_entries: &[EntryInfo] = match entries {
             Some(e) => e,

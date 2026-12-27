@@ -1664,6 +1664,14 @@ fn lossy(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// Join a `/`-separated relative spec path component-wise so rendered
+/// global dirs use native separators on Windows.
+fn join_rel(base: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .filter(|c| !c.is_empty())
+        .fold(base.to_path_buf(), |b, c| b.join(c))
+}
+
 // --- exported present-checks ---
 
 /// Only expand a standalone home prefix; `~other-user` stays literal.
@@ -2011,8 +2019,8 @@ pub fn detect_installed_agents(cwd: Option<&Path>) -> Result<Vec<AgentType>> {
 fn resolve_global_dir(global: &GlobalDir, home: &Path, config_home: &Path) -> Option<String> {
     match *global {
         GlobalDir::None => None,
-        GlobalDir::HomeRel(rel) => Some(lossy(&home.join(rel))),
-        GlobalDir::ConfigHome(rel) => Some(lossy(&config_home.join(rel))),
+        GlobalDir::HomeRel(rel) => Some(lossy(&join_rel(home, rel))),
+        GlobalDir::ConfigHome(rel) => Some(lossy(&join_rel(config_home, rel))),
         GlobalDir::EnvHome { env, fallback } => {
             Some(lossy(&env_home(env, fallback, home).join("skills")))
         }
@@ -2165,7 +2173,7 @@ pub fn get_agent_skills_dir_map(
     } else {
         let cwd = cwd_or_current(cwd);
         for s in SPECS {
-            dirs.insert(s.ty, lossy(&cwd.join(s.skills_dir)));
+            dirs.insert(s.ty, lossy(&join_rel(&cwd, s.skills_dir)));
         }
     }
     dirs

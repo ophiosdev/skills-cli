@@ -282,7 +282,7 @@ pub fn toggle_search_entry(entries: &mut [SearchEntry], index: usize) {
 }
 
 /// Items with one entry per value; an item shown under several groups counts once.
-fn distinct_items<'a>(items: &'a [SearchItem]) -> Vec<&'a SearchItem> {
+fn distinct_items(items: &[SearchItem]) -> Vec<&SearchItem> {
     let mut seen: HashSet<&str> = HashSet::new();
     items
         .iter()

@@ -204,7 +204,7 @@ fn read_and_migrate_local_lock_unlocked(
     if parsed.version != CURRENT_VERSION && parsed.version != 1 {
         return Err(invalid_lock_diagnostic(
             INVALID_CODE,
-            &lock_path,
+            lock_path,
             &format!(
                 "unsupported lock version {} (expected {})",
                 parsed.version, CURRENT_VERSION
@@ -214,7 +214,7 @@ fn read_and_migrate_local_lock_unlocked(
 
     for entry in parsed.skills.values_mut() {
         if entry.source_type == "local" && !Path::new(&entry.source).is_absolute() {
-            let resolved = resolve_path(&lock_dir, Path::new(&entry.source));
+            let resolved = resolve_path(lock_dir, Path::new(&entry.source));
             entry.source = resolved.to_string_lossy().into_owned();
         }
     }
@@ -222,7 +222,7 @@ fn read_and_migrate_local_lock_unlocked(
     if parsed.version == 1 {
         let names: Vec<String> = parsed.skills.keys().cloned().collect();
         for name in names {
-            let skill_dir = get_installed_skill_dir(&name, Some(&lock_dir));
+            let skill_dir = get_installed_skill_dir(&name, Some(lock_dir));
             let old_hash = parsed
                 .skills
                 .get(&name)

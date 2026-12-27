@@ -327,12 +327,14 @@ fn with_recover_lock(recover_path: &Path, wait: bool, f: impl FnOnce()) -> Recov
                 if Instant::now() >= deadline {
                     return RecoverLockOutcome::Busy;
                 }
-                if let Some(stat) = &recover_stat {
-                    if modified_age(stat).is_some_and(|age| age > Duration::from_millis(5_000)) {
-                        if std::fs::remove_file(recover_path).is_ok() && Instant::now() < deadline {
-                            continue;
-                        }
-                    }
+                let stale_recover = recover_stat.as_ref().is_some_and(|stat| {
+                    modified_age(stat).is_some_and(|age| age > Duration::from_millis(5_000))
+                });
+                if stale_recover
+                    && std::fs::remove_file(recover_path).is_ok()
+                    && Instant::now() < deadline
+                {
+                    continue;
                 }
                 if !wait || Instant::now() >= deadline {
                     return RecoverLockOutcome::Busy;

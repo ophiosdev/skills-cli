@@ -86,7 +86,7 @@ pub(crate) fn indent_outro(message: &str) -> String {
         .enumerate()
         .map(|(index, line)| {
             if index == 0 || line.is_empty() {
-                format!("{line}")
+                line.to_string()
             } else {
                 format!("   {line}")
             }

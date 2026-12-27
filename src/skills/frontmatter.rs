@@ -163,13 +163,12 @@ fn name_key_colon(line: &str, indent: usize) -> Option<usize> {
             return None;
         }
         &rest[end + 2..]
-    } else if let Some(r) = rest.strip_prefix("name") {
+    } else {
+        let r = rest.strip_prefix("name")?;
         if !r.is_empty() && !r.starts_with(|c: char| c.is_whitespace() || c == ':') {
             return None;
         }
         r
-    } else {
-        return None;
     };
     let trimmed = after_key.trim_start();
     if !trimmed.starts_with(':') {

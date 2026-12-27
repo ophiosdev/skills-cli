@@ -101,3 +101,14 @@ pub(crate) fn is_skill_within(real_root: &Path, skill_dir: &Path, skill_md_file:
     is_realpath_within(real_root, skill_dir)
         && is_realpath_within(real_root, &skill_dir.join(skill_md_file))
 }
+
+/// Path rendering with native separators (multi-component rel joins can
+/// otherwise leave `/` segments in Windows paths).
+pub(crate) fn display_path(path: &Path) -> String {
+    let s = path.display().to_string();
+    if cfg!(windows) {
+        s.replace('/', "\\")
+    } else {
+        s
+    }
+}

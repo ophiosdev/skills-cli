@@ -1191,19 +1191,25 @@ fn run_add_main(
         .unwrap_or_else(|| runner.options.yes == Some(true));
     let can_prompt = runner.options.yes != Some(true) && std::io::stdin().is_terminal();
     if !critical_skills.is_empty() && audit_repo.is_some() && !can_prompt && !explicit_yes {
-        let repo = audit_repo.as_ref().expect("checked above");
-        let url = if critical_skills.len() == 1 {
-            crate::security::audit::skill_audit_url(repo, &source_skill_name(&critical_skills[0]))
-        } else {
-            crate::security::audit::source_audit_base_url(repo)
-        };
-        let names: Vec<String> = critical_skills
-            .iter()
-            .map(|skill| crate::skills::sanitize::sanitize_metadata(&get_skill_display_name(skill)))
-            .collect();
-        return Err(FlowError::Diag(
-            crate::security::audit::audit_blocked_diagnostic(&names, &url),
-        ));
+        if let Some(repo) = audit_repo.as_ref() {
+            let url = if critical_skills.len() == 1 {
+                crate::security::audit::skill_audit_url(
+                    repo,
+                    &source_skill_name(&critical_skills[0]),
+                )
+            } else {
+                crate::security::audit::source_audit_base_url(repo)
+            };
+            let names: Vec<String> = critical_skills
+                .iter()
+                .map(|skill| {
+                    crate::skills::sanitize::sanitize_metadata(&get_skill_display_name(skill))
+                })
+                .collect();
+            return Err(FlowError::Diag(
+                crate::security::audit::audit_blocked_diagnostic(&names, &url),
+            ));
+        }
     }
 
     confirm_proceed_with(

@@ -472,7 +472,7 @@ fn clean_agent_path(
                 "SKILLS_REMOVE_UNMANAGED_DIR_KEPT",
                 format!(
                     "Kept {}: it is not an unmodified copy installed by skills",
-                    path.display()
+                    crate::utils::paths::display_path(path)
                 ),
             ));
             return Ok(());
@@ -511,7 +511,7 @@ fn uses_canonical_entry(agent_path: &Path, canonical_path: &Path) -> bool {
                 .map(|p| p.join(&target))
                 .unwrap_or_else(|| PathBuf::from(&target))
         };
-        let (dir, base) = match path.components().last() {
+        let (dir, base) = match path.components().next_back() {
             Some(Component::Normal(s)) => (
                 path.parent()
                     .map(|p| p.to_path_buf())
@@ -662,7 +662,7 @@ fn remove_installed_inner(
             if !is_still_used {
                 if targets_canonical {
                     crate::agents::migration::cleanup_legacy_skill_dirs(
-                        &[skill_name.to_string()],
+                        std::slice::from_ref(skill_name),
                         is_global,
                         Some(cwd),
                     )?;

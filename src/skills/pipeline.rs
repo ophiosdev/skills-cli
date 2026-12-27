@@ -997,10 +997,9 @@ fn discover_clone(
     } else {
         None
     };
-    let mut shared_guard = match &shared_arc {
-        Some(arc) => Some(arc.lock().unwrap_or_else(|e| e.into_inner())),
-        None => None,
-    };
+    let mut shared_guard = shared_arc
+        .as_ref()
+        .map(|arc| arc.lock().unwrap_or_else(|e| e.into_inner()));
     let state: &mut SharedCloneSubmoduleState = match shared_guard.as_mut() {
         Some(guard) => guard,
         None => &mut local_state,
@@ -2798,11 +2797,13 @@ pub(crate) fn record_project_lock(
     record_project_lock_ex(fetched, installed, None, None, None, None)
 }
 
+type ResolveVia<'a> = Option<&'a dyn Fn(&str) -> Option<String>>;
+
 /// Build the project lock entries for `installed` skills of `fetched`.
 pub(crate) fn build_project_lock_entries(
     fetched: &FetchedSource,
     installed: &[InstalledSkill],
-    resolve_via: Option<&dyn Fn(&str) -> Option<String>>,
+    resolve_via: ResolveVia<'_>,
     install_mode: Option<&str>,
     cwd: Option<&Path>,
 ) -> Vec<(String, LocalSkillLockEntry)> {
@@ -2879,7 +2880,7 @@ pub(crate) fn build_project_lock_entries(
 pub(crate) fn record_project_lock_ex(
     fetched: &FetchedSource,
     installed: &[InstalledSkill],
-    resolve_via: Option<&dyn Fn(&str) -> Option<String>>,
+    resolve_via: ResolveVia<'_>,
     cwd: Option<&Path>,
     install_mode: Option<&str>,
     on_write_failure: Option<&LockWriteFailureHandler>,

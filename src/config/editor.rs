@@ -748,7 +748,7 @@ fn atomic_write_target(target: &Path, content: &str) -> Result<()> {
         use std::io::Write;
         file.write_all(content.as_bytes())?;
         drop(file);
-        std::fs::rename(&temp_path, &target)
+        std::fs::rename(&temp_path, target)
     })();
     if let Err(error) = write {
         // Best-effort temp cleanup; the original write error is returned.

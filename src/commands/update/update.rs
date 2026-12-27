@@ -3076,9 +3076,12 @@ fn is_same_disk_file(a: &Path, b: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        // shortcut: no stable dev/ino on non-unix; never dedupe-skip there.
-        let _ = (a, b);
-        false
+        // No stable dev/ino on non-unix; canonical path equality is the
+        // portable same-file check (resolves case-insensitive aliases).
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
+        }
     }
 }
 

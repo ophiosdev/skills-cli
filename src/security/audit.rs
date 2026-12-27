@@ -1072,7 +1072,7 @@ pub fn confirm_flagged_skill(
         &flagged_audit
             .skill
             .as_ref()
-            .map(|skill| audit_skill_display_name(skill))
+            .map(audit_skill_display_name)
             .unwrap_or_else(|| flagged_audit.slug.clone()),
     );
 

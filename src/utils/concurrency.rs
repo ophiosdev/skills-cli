@@ -21,37 +21,6 @@ pub(crate) fn parse_strict_positive(raw: &str) -> Option<u64> {
     Some(value)
 }
 
-#[cfg(test)]
-mod strict_positive_tests {
-    use super::parse_strict_positive;
-
-    #[test]
-    fn strict_positive_rejects_units_and_unsafe_integers() {
-        for bad in [
-            "",
-            "   ",
-            "0",
-            "-5",
-            "NaN",
-            "Infinity",
-            "50MB",
-            "10m",
-            "12.5",
-            "10abc",
-            "1e3",
-            "0x10",
-            "+10",
-            " 10 ",
-            "9007199254740992",
-        ] {
-            assert_eq!(parse_strict_positive(bad), None, "{bad:?}");
-        }
-        for (raw, expected) in [("600000", 600_000_u64), ("001500", 1500), ("1", 1)] {
-            assert_eq!(parse_strict_positive(raw), Some(expected), "{raw:?}");
-        }
-    }
-}
-
 /// How many sources may clone or download at once; override with SKILLS_CLONE_CONCURRENCY.
 pub fn fetch_concurrency() -> usize {
     parse_concurrency_env().unwrap_or(DEFAULT_FETCH_CONCURRENCY)
@@ -120,4 +89,35 @@ pub(crate) fn group_values_preserving<T>(
         }
     }
     groups.into_iter().map(|(_, members)| members).collect()
+}
+
+#[cfg(test)]
+mod strict_positive_tests {
+    use super::parse_strict_positive;
+
+    #[test]
+    fn strict_positive_rejects_units_and_unsafe_integers() {
+        for bad in [
+            "",
+            "   ",
+            "0",
+            "-5",
+            "NaN",
+            "Infinity",
+            "50MB",
+            "10m",
+            "12.5",
+            "10abc",
+            "1e3",
+            "0x10",
+            "+10",
+            " 10 ",
+            "9007199254740992",
+        ] {
+            assert_eq!(parse_strict_positive(bad), None, "{bad:?}");
+        }
+        for (raw, expected) in [("600000", 600_000_u64), ("001500", 1500), ("1", 1)] {
+            assert_eq!(parse_strict_positive(raw), Some(expected), "{raw:?}");
+        }
+    }
 }
