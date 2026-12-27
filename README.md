@@ -5,7 +5,7 @@ The CLI for the open agent skills ecosystem — implemented in Rust.
 Agent skills are reusable instructions that teach coding agents how to perform tasks,
 from reviewing code to working with a library. Discover skills at [skills.sh](https://skills.sh).
 
-Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [75 more](docs/agents.md) — 79 agents total.
+Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [74 more](docs/agents.md) — 78 agents total.
 
 > **Rust edition.** This is a native Rust port of the TypeScript `skills` CLI
 > feature-par with the original:
