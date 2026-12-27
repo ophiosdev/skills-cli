@@ -27,9 +27,9 @@ repos:
 
   - repo: local
     hooks:
-      - id: arbiter
-        name: arbiter (GitHub Actions lint)
-        entry: arbiter
+      - id: arbitre
+        name: arbitre (GitHub Actions lint)
+        entry: arbitre
         language: mise
         additional_dependencies:
           - arbitre@3

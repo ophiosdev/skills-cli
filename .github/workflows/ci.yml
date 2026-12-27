@@ -28,6 +28,7 @@ jobs:
       pull-requests: read
     outputs:
       src_tests: ${{ steps.filter.outputs.src_tests }}
+    timeout-minutes: 10
     steps:
       - uses: dorny/paths-filter@v4
         id: filter
@@ -35,9 +36,11 @@ jobs:
           filters: |
             src_tests:
               - 'src/**'
-              - 'tests/**'
+              - 'tests/*.rs'
+              - 'tests/**/*.rs'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - '.cargo/**'
               - '.github/workflows/ci.yml'
 
   lint:
@@ -121,6 +124,7 @@ jobs:
     if: always()
     needs: [changes, lint, audit, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Fail if any required job failed
         run: |
