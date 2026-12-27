@@ -6,6 +6,7 @@ pub mod find;
 pub mod init;
 pub mod install;
 pub mod list;
+pub mod migrate;
 pub mod notion_test;
 pub mod remove;
 pub mod sync;

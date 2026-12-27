@@ -22,6 +22,7 @@ const NETWORK_GIT_PROTOCOLS: &str = "https:http:ssh:git";
 const TOP_LEVEL_GIT_PROTOCOLS: &str = "https:http:ssh:git:file";
 const MAX_SPARSE_SUBPATH_LENGTH: usize = 4096;
 const MAX_SUBMODULE_DEPTH: usize = 8;
+const SUBMODULE_PATH_BATCH: usize = 100;
 const MAX_SUBMODULE_WARNING_URL_LENGTH: usize = 512;
 pub const DEFAULT_SUBMODULES_POLICY: &str = "same-host";
 static ALLOW_CROSS_HOST_SUBMODULES: AtomicBool = AtomicBool::new(false);
@@ -1157,6 +1158,7 @@ fn update_same_host_submodules(
     repo_host: Option<&str>,
     depth: usize,
     extra_env: &EnvPairs,
+    requested_paths: Option<&[String]>,
 ) -> std::result::Result<(), Failure> {
     if depth > MAX_SUBMODULE_DEPTH || !path_exists(&repo_dir.join(".gitmodules")) {
         return Ok(());
@@ -1165,11 +1167,26 @@ fn update_same_host_submodules(
     if !has_explicit_file_protocol_opt_in(&git_env_for_other_repo()) {
         env_set(&mut init_env, "GIT_ALLOW_PROTOCOL", NETWORK_GIT_PROTOCOLS);
     }
-    client_run(
-        &["submodule".to_string(), "init".to_string()],
-        &init_env,
-        Some(repo_dir),
-    )?;
+    match requested_paths {
+        Some(paths) => {
+            for chunk in paths.chunks(SUBMODULE_PATH_BATCH) {
+                let mut args = vec![
+                    "submodule".to_string(),
+                    "init".to_string(),
+                    "--".to_string(),
+                ];
+                args.extend(chunk.iter().cloned());
+                client_run(&args, &init_env, Some(repo_dir))?;
+            }
+        }
+        None => {
+            client_run(
+                &["submodule".to_string(), "init".to_string()],
+                &init_env,
+                Some(repo_dir),
+            )?;
+        }
+    }
     let urls = read_submodule_config(repo_dir, &init_env, &["--local".to_string()], "url");
     if urls.is_empty() {
         return Ok(());
@@ -1187,6 +1204,9 @@ fn update_same_host_submodules(
         "url",
     );
 
+    let requested_set: Option<std::collections::HashSet<&str>> =
+        requested_paths.map(|paths| paths.iter().map(|s| s.as_str()).collect());
+
     let mut allowed_paths = Vec::new();
     let mut names: Vec<String> = urls.keys().cloned().collect();
     names.sort();
@@ -1196,6 +1216,11 @@ fn update_same_host_submodules(
         let Some(path) = paths.get(&name).map(String::as_str) else {
             continue;
         };
+        if let Some(requested) = &requested_set {
+            if !requested.contains(path) {
+                continue;
+            }
+        }
         if is_same_host_submodule_url(url, repo_host) {
             allowed_paths.push(path.to_string());
         } else {
@@ -1221,15 +1246,17 @@ fn update_same_host_submodules(
         return Ok(());
     }
 
-    let mut args = vec![
-        "submodule".to_string(),
-        "update".to_string(),
-        "--depth".to_string(),
-        "1".to_string(),
-        "--".to_string(),
-    ];
-    args.extend(allowed_paths.iter().cloned());
-    client_run(&args, extra_env, Some(repo_dir))?;
+    for chunk in allowed_paths.chunks(SUBMODULE_PATH_BATCH) {
+        let mut args = vec![
+            "submodule".to_string(),
+            "update".to_string(),
+            "--depth".to_string(),
+            "1".to_string(),
+            "--".to_string(),
+        ];
+        args.extend(chunk.iter().cloned());
+        client_run(&args, extra_env, Some(repo_dir))?;
+    }
 
     let repo_root = crate::utils::paths::resolve_lexical(repo_dir);
     for path in allowed_paths {
@@ -1245,28 +1272,96 @@ fn update_same_host_submodules(
         if submodule_dir == repo_root || !submodule_dir.starts_with(&repo_root) {
             continue;
         }
-        update_same_host_submodules(&submodule_dir, repo_host, depth + 1, extra_env)?;
+        update_same_host_submodules(&submodule_dir, repo_host, depth + 1, extra_env, None)?;
     }
     Ok(())
 }
 
-fn initialize_submodules(
-    repo_dir: &Path,
+#[derive(Clone)]
+struct CloneContext {
+    repo_url: String,
+    policy: &'static str,
+    extra_env: Option<EnvPairs>,
+}
+
+static CLONE_CONTEXTS: std::sync::Mutex<Option<HashMap<PathBuf, CloneContext>>> =
+    std::sync::Mutex::new(None);
+
+fn record_clone_context(
+    dir: &Path,
     repo_url: &str,
+    policy: &'static str,
     extra_env: Option<&EnvPairs>,
-    policy: &str,
 ) {
+    let mut guard = CLONE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(HashMap::new).insert(
+        crate::utils::paths::resolve_lexical(dir),
+        CloneContext {
+            repo_url: repo_url.to_string(),
+            policy,
+            extra_env: extra_env.cloned(),
+        },
+    );
+}
+
+fn clone_context(dir: &Path) -> Option<CloneContext> {
+    let guard = CLONE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .and_then(|map| map.get(&crate::utils::paths::resolve_lexical(dir)))
+        .cloned()
+}
+
+fn remove_clone_context(dir: &Path) {
+    let mut guard = CLONE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_mut() {
+        map.remove(&crate::utils::paths::resolve_lexical(dir));
+    }
+}
+
+/// Fetch submodules of a cloned repository, optionally restricted to `paths`.
+/// Returns false (with a warning unless `warn_on_failure` is false) on failure.
+pub fn fetch_submodules(repo_dir: &Path, paths: Option<&[String]>, warn_on_failure: bool) -> bool {
+    if matches!(paths, Some(p) if p.is_empty()) {
+        return true;
+    }
     // Real clones always create `.git`; skip spawning `git submodule update`
     // when the cloned repository declares no `.gitmodules`.
     if path_exists(&repo_dir.join(".git")) && !path_exists(&repo_dir.join(".gitmodules")) {
-        return;
+        return true;
     }
-    let mut sub_extra = git_env_for_other_repo();
-    if let Some(extra_env) = extra_env {
-        for (key, value) in extra_env {
-            env_set(&mut sub_extra, key, value);
+    match fetch_submodules_inner(repo_dir, paths) {
+        Ok(()) => true,
+        Err(_) => {
+            if warn_on_failure {
+                eprintln!(
+                    "Warning: failed to initialize Git submodules; installed skills may be incomplete."
+                );
+            }
+            false
         }
     }
+}
+
+fn fetch_submodules_inner(
+    repo_dir: &Path,
+    paths: Option<&[String]>,
+) -> std::result::Result<(), Failure> {
+    let ctx = clone_context(repo_dir);
+    let policy = ctx
+        .as_ref()
+        .map(|c| c.policy)
+        .unwrap_or_else(get_submodules_policy);
+    let mut sub_extra = git_env_for_other_repo();
+    if let Some(ctx) = &ctx {
+        if let Some(extra_env) = &ctx.extra_env {
+            for (key, value) in extra_env {
+                env_set(&mut sub_extra, key, value);
+            }
+        }
+    }
+    // An untrusted repository's .gitmodules must not clone local repositories,
+    // so `file` is allowed only with an explicit caller opt-in.
     let allow_file = has_explicit_file_protocol_opt_in(&sub_extra);
     env_set(
         &mut sub_extra,
@@ -1279,7 +1374,7 @@ fn initialize_submodules(
     );
     env_set(&mut sub_extra, "GIT_LITERAL_PATHSPECS", "1");
     if policy == "all" {
-        let args: Vec<String> = [
+        let base: Vec<String> = [
             "submodule",
             "update",
             "--init",
@@ -1290,25 +1385,102 @@ fn initialize_submodules(
         .iter()
         .map(|s| s.to_string())
         .collect();
-        if client_run(&args, &sub_extra, Some(repo_dir)).is_err() {
-            eprintln!(
-                "Warning: failed to initialize Git submodules; installed skills may be incomplete."
-            );
+        match paths {
+            Some(paths) => {
+                for chunk in paths.chunks(SUBMODULE_PATH_BATCH) {
+                    let mut args = base.clone();
+                    args.push("--".to_string());
+                    args.extend(chunk.iter().cloned());
+                    client_run(&args, &sub_extra, Some(repo_dir))?;
+                }
+            }
+            None => {
+                client_run(&base, &sub_extra, Some(repo_dir))?;
+            }
         }
-        return;
+        return Ok(());
     }
-    if update_same_host_submodules(
-        repo_dir,
-        git_remote_host(repo_url).as_deref(),
-        0,
-        &sub_extra,
+    let effective_url = match &ctx {
+        Some(ctx) => ctx.repo_url.clone(),
+        None => client_run(
+            &[
+                "config".to_string(),
+                "--local".to_string(),
+                "--get".to_string(),
+                "remote.origin.url".to_string(),
+            ],
+            &sub_extra,
+            Some(repo_dir),
+        )
+        .unwrap_or_default()
+        .trim()
+        .to_string(),
+    };
+    let repo_host = if effective_url.is_empty() {
+        None
+    } else {
+        git_remote_host(&effective_url)
+    };
+    update_same_host_submodules(repo_dir, repo_host.as_deref(), 0, &sub_extra, paths)
+}
+
+/// `(submodule paths, symlink paths)` from HEAD's tree, or None on failure.
+pub fn list_clone_links(repo_dir: &Path) -> Option<(Vec<String>, Vec<String>)> {
+    let env = git_env_for_other_repo();
+    let output = client_run(
+        &[
+            "ls-tree".to_string(),
+            "-r".to_string(),
+            "-z".to_string(),
+            "--full-tree".to_string(),
+            "HEAD".to_string(),
+        ],
+        &env,
+        Some(repo_dir),
     )
-    .is_err()
-    {
-        eprintln!(
-            "Warning: failed to initialize Git submodules; installed skills may be incomplete."
-        );
+    .ok()?;
+    let mut submodules = Vec::new();
+    let mut symlinks = Vec::new();
+    for entry in output.split('\0') {
+        if let Some(path) = entry
+            .strip_prefix("160000 ")
+            .and_then(|rest| rest.split_once('\t'))
+            .map(|(_, path)| path)
+        {
+            submodules.push(path.to_string());
+        } else if let Some(path) = entry
+            .strip_prefix("120000 ")
+            .and_then(|rest| rest.split_once('\t'))
+            .map(|(_, path)| path)
+        {
+            symlinks.push(path.to_string());
+        }
     }
+    Some((submodules, symlinks))
+}
+
+/// Submodule paths declared in `.gitmodules` (`submodule.<name>.path` values).
+pub fn list_mapped_submodule_paths(repo_dir: &Path) -> Vec<String> {
+    let env = git_env_for_other_repo();
+    let Ok(output) = client_run(
+        &[
+            "config".to_string(),
+            "--file".to_string(),
+            ".gitmodules".to_string(),
+            "--null".to_string(),
+            "--get-regexp".to_string(),
+            r"^submodule\..*\.path$".to_string(),
+        ],
+        &env,
+        Some(repo_dir),
+    ) else {
+        return Vec::new();
+    };
+    output
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .map(|(_, value)| value.to_string())
+        .collect()
 }
 
 fn try_gh_clone(
@@ -1618,7 +1790,7 @@ fn clone_into_temp_dir(
             reference,
             token_env.as_ref(),
         ) {
-            initialize_submodules(&temp_dir, url, token_env.as_ref(), submodules_policy);
+            record_clone_context(&temp_dir, url, submodules_policy, token_env.as_ref());
             return Ok(temp_dir);
         }
     }
@@ -1654,7 +1826,7 @@ fn clone_into_temp_dir(
     };
     match client_clone(url, &temp_dir, &primary_args_options, &primary_extra) {
         Ok(()) => {
-            initialize_submodules(&temp_dir, url, token_env.as_ref(), submodules_policy);
+            record_clone_context(&temp_dir, url, submodules_policy, token_env.as_ref());
             Ok(temp_dir)
         }
         Err(error) => {
@@ -1669,12 +1841,7 @@ fn clone_into_temp_dir(
                 reset_temp_dir(&temp_dir);
                 match clone_at_sha(url, reference, &temp_dir, token_env.as_ref()) {
                     Ok(()) => {
-                        initialize_submodules(
-                            &temp_dir,
-                            url,
-                            token_env.as_ref(),
-                            submodules_policy,
-                        );
+                        record_clone_context(&temp_dir, url, submodules_policy, token_env.as_ref());
                         return Ok(temp_dir);
                     }
                     Err(sha_error) => {
@@ -1712,7 +1879,7 @@ fn clone_into_temp_dir(
                     Err(retry_error)
                 });
                 if retry.is_ok() {
-                    initialize_submodules(&temp_dir, url, None, submodules_policy);
+                    record_clone_context(&temp_dir, url, submodules_policy, None);
                     return Ok(temp_dir);
                 }
             }
@@ -1722,7 +1889,7 @@ fn clone_into_temp_dir(
                     reset_temp_dir(&temp_dir);
                     let gh_result = try_gh_clone(&repo_info, &temp_dir, reference);
                     if matches!(gh_result, Ok(true)) {
-                        initialize_submodules(&temp_dir, url, None, submodules_policy);
+                        record_clone_context(&temp_dir, url, submodules_policy, None);
                         return Ok(temp_dir);
                     }
 
@@ -1758,11 +1925,11 @@ fn clone_into_temp_dir(
                         }
                     };
                     if ssh_result.is_ok() {
-                        initialize_submodules(
+                        record_clone_context(
                             &temp_dir,
                             &repo_info.ssh_url,
-                            Some(&ssh_env),
                             submodules_policy,
+                            Some(&ssh_env),
                         );
                         return Ok(temp_dir);
                     }
@@ -1784,21 +1951,107 @@ fn clone_into_temp_dir(
 // Tree / head resolution
 // ---------------------------------------------------------------------
 
+struct TreePathEntry {
+    mode: String,
+    sha: String,
+    path: String,
+}
+
+fn list_tree_paths(
+    repo_dir: &Path,
+    revision: &str,
+    paths: &[String],
+    flags: &[&str],
+) -> Option<Vec<TreePathEntry>> {
+    let mut args: Vec<String> = vec![
+        "--literal-pathspecs".to_string(),
+        "ls-tree".to_string(),
+        "-z".to_string(),
+        "--full-tree".to_string(),
+    ];
+    args.extend(flags.iter().map(|s| s.to_string()));
+    args.push(revision.to_string());
+    args.push("--".to_string());
+    args.extend(paths.iter().cloned());
+    let stdout = exec_git_in_repo(repo_dir, &args, &[]).ok()?;
+    Some(
+        stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let tab = entry.find('\t')?;
+                let mut meta = entry[..tab].split(' ');
+                let mode = meta.next()?;
+                let _ty = meta.next()?;
+                let sha = meta.next()?;
+                if mode.is_empty() || sha.is_empty() {
+                    return None;
+                }
+                Some(TreePathEntry {
+                    mode: mode.to_string(),
+                    sha: sha.to_string(),
+                    path: entry[tab + 1..].to_string(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Git tree SHA for a skill folder, following initialized submodules at
+/// their pinned commits.
 pub fn get_git_tree_hash(repo_dir: &std::path::Path, skill_path: &str) -> Result<Option<String>> {
     let normalized = skill_path.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').collect();
-    let folder_parts = if parts.is_empty() {
-        &[][..]
-    } else {
-        &parts[..parts.len() - 1]
-    };
-    let folder_path = folder_parts.join("/");
-    let revision = if folder_path.is_empty() {
-        "HEAD^{tree}".to_string()
-    } else {
-        format!("HEAD:{folder_path}")
-    };
-    Ok(rev_parse(repo_dir, &revision))
+    let mut parts: Vec<&str> = normalized.split('/').collect();
+    if !parts.is_empty() {
+        parts.pop();
+    }
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Ok(None);
+    }
+
+    let mut repo_dir = repo_dir.to_path_buf();
+    let mut revision = "HEAD".to_string();
+    for _depth in 0..=(MAX_SUBMODULE_DEPTH + 1) {
+        if parts.is_empty() {
+            return Ok(rev_parse(&repo_dir, &format!("{revision}^{{tree}}")));
+        }
+        let folder = parts.join("/");
+        // Include ancestors so a gitlink is visible even if the skill is
+        // deeper inside it.
+        let prefixes: Vec<String> = (0..parts.len()).map(|i| parts[..=i].join("/")).collect();
+        let Some(entries) = list_tree_paths(&repo_dir, &revision, &prefixes, &["-d"]) else {
+            return Ok(None);
+        };
+        if let Some(tree) = entries
+            .iter()
+            .find(|entry| entry.path == folder && entry.mode == "040000")
+        {
+            return Ok(Some(tree.sha.clone()));
+        }
+        let gitlink = entries.iter().find(|entry| {
+            entry.mode == "160000"
+                && (folder == entry.path || folder.starts_with(&format!("{}/", entry.path)))
+        });
+        // Without a gitlink, keep the plain rev-parse result (for example a
+        // symlinked skill folder).
+        let Some(gitlink) = gitlink else {
+            return Ok(rev_parse(&repo_dir, &format!("{revision}:{folder}")));
+        };
+        repo_dir = repo_dir.join(&gitlink.path);
+        // An uninitialized submodule must not resolve Git commands against
+        // the parent checkout.
+        if !path_exists(&repo_dir.join(".git"))
+            || get_head_commit(&repo_dir).ok().flatten().as_deref() != Some(gitlink.sha.as_str())
+        {
+            return Ok(None);
+        }
+        revision = gitlink.sha.clone();
+        let consumed = gitlink.path.split('/').count();
+        parts.drain(..consumed.min(parts.len()));
+    }
+    Ok(None)
 }
 
 pub fn get_head_commit(repo_dir: &std::path::Path) -> Result<Option<String>> {
@@ -1932,28 +2185,15 @@ pub fn is_git_path_missing(repo_dir: &std::path::Path, path: &str) -> bool {
         .enumerate()
         .map(|(i, _)| parts[..=i].join("/"))
         .collect();
-    let mut args: Vec<String> = [
-        "--literal-pathspecs",
-        "ls-tree",
-        "-z",
-        "--full-tree",
-        "HEAD",
-        "--",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    args.extend(prefixes);
-    let stdout = match exec_git_in_repo(repo_dir, &args, &[]) {
-        Ok(stdout) => stdout,
-        Err(_) => return false,
+    let Some(entries) = list_tree_paths(repo_dir, "HEAD", &prefixes, &[]) else {
+        return false;
     };
-    !stdout.split('\0').any(|entry| {
-        let tab = entry.find('\t').map(|i| i + 1).unwrap_or(0);
-        let entry_path = &entry[tab..];
-        entry_path == path
-            || ((entry.starts_with("160000 ") || entry.starts_with("120000 "))
-                && path.starts_with(&format!("{entry_path}/")))
+    // Treat submodule (160000) or symlink (120000) ancestors as potentially
+    // containing `path`.
+    entries.iter().all(|entry| {
+        entry.path != path
+            && !((entry.mode == "160000" || entry.mode == "120000")
+                && path.starts_with(&format!("{}/", entry.path)))
     })
 }
 
@@ -1968,6 +2208,7 @@ pub fn cleanup_temp_dir(dir: &std::path::Path) -> Result<()> {
             "Attempted to clean up directory outside of temp directory",
         ));
     }
+    remove_clone_context(dir);
     crate::sources::clone_marker::unmark_clone(dir)?;
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {

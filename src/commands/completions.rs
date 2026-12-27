@@ -7,6 +7,7 @@ use crate::commands::config::config_specs;
 use crate::commands::find::find_specs;
 use crate::commands::install::install_specs;
 use crate::commands::list::list_specs;
+use crate::commands::migrate::migrate_specs;
 use crate::commands::remove::remove_specs;
 use crate::commands::sync::sync_specs;
 use crate::commands::update::update::update_specs;
@@ -164,6 +165,13 @@ pub(crate) fn completions_command() -> Command {
             Some(positional("skills", true)),
         ))
         .subcommand(subcommand(
+            "migrate",
+            "Migrate legacy agent skills",
+            migrate_specs(),
+            &[],
+            None,
+        ))
+        .subcommand(subcommand(
             "install",
             "Restore skills from skills-lock.json",
             install_specs(),
@@ -245,6 +253,7 @@ mod tests {
             ("list", list_specs()),
             ("find", find_specs()),
             ("update", update_specs()),
+            ("migrate", migrate_specs()),
             ("install", install_specs()),
             ("sync", sync_specs()),
             ("config", config_specs()),

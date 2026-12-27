@@ -52,16 +52,16 @@ pub struct AgentChoice {
 // human-facing is redirected to stderr (mirrors the upstream stdout swap).
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    static JSON_MODE: Cell<bool> = const { Cell::new(false) };
-}
+// Process-global (not thread-local): JSON runs span worker threads, and
+// the upstream stdout→stderr swap is process-wide too.
+static JSON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_json_mode(on: bool) {
-    JSON_MODE.with(|m| m.set(on));
+    JSON_MODE.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
 pub fn is_json_mode() -> bool {
-    JSON_MODE.with(|m| m.get())
+    JSON_MODE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn is_quiet() -> bool {

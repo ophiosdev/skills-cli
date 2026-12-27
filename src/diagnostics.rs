@@ -16,6 +16,7 @@ use std::rc::Rc;
 pub struct Diagnostic {
     pub code: String,
     pub message: String,
+    pub fix: Option<String>,
 }
 
 impl Diagnostic {
@@ -23,7 +24,13 @@ impl Diagnostic {
         Self {
             code: code.into(),
             message: message.into(),
+            fix: None,
         }
+    }
+
+    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix = Some(fix.into());
+        self
     }
 }
 impl fmt::Display for Diagnostic {
@@ -50,6 +57,9 @@ pub fn format_error(error: &Diagnostic) -> String {
 /// Constant fixes from the catalog, plus the one fix derivable from the
 /// rendered message (`SKILLS_REMOVE_GLOBALLY_TRACKED`).
 fn fix_for(error: &Diagnostic) -> Option<String> {
+    if let Some(fix) = &error.fix {
+        return Some(fix.clone());
+    }
     let constant = match error.code.as_str() {
         "SKILLS_UNKNOWN_COMMAND" => "Run skills --help for usage.",
         "SKILLS_REMOVE_UNTRACKED_SKIPPED" => "Remove them by name, e.g. skills remove <name>",
@@ -189,6 +199,8 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_UNSAFE_SKILL_NAME",
     "SKILLS_CATEGORY_DIR_CONFLICT",
     "SKILLS_AUDIT_FLAGGED",
+    "SKILLS_AUDIT_BLOCKED",
+    "SKILLS_CONFIG_LOCK_BUSY",
     "SKILLS_AUDIT_SKIPPED",
     "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR",
     "SKILLS_BROKEN_SYMLINK",

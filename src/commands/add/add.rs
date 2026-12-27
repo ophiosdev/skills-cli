@@ -45,6 +45,8 @@ pub struct AddOptions {
     pub subagent: Option<Vec<String>>,
     pub json: Option<bool>,
     pub rename: Option<String>,
+    /// Internal override for callers passing implicit `yes: true` (find prompt).
+    pub explicit_yes: Option<bool>,
     pub quiet: Option<bool>,
     pub bypass_audit: Option<bool>,
     pub audit: Option<bool>,
@@ -1158,9 +1160,20 @@ fn run_add_main(
         true,
     );
 
+    let mut critical_skills: Vec<Skill> = Vec::new();
     if let Some(data) = &audit_data {
         if let Some(repo) = &audit_repo {
             has_flagged_risk = crate::security::audit::has_flagged_audits(Some(data), &audit_slugs);
+            critical_skills = selected_skills
+                .iter()
+                .filter(|skill| {
+                    crate::security::audit::has_critical_audits(
+                        Some(data),
+                        &[source_skill_name(skill)],
+                    )
+                })
+                .cloned()
+                .collect();
             let pairs: Vec<(String, String)> = selected_skills
                 .iter()
                 .map(|s| (source_skill_name(s), get_skill_display_name(s)))
@@ -1170,6 +1183,28 @@ fn run_add_main(
                 print_security_note(&lines.join("\n"), "Security Risk Assessments");
             }
         }
+    }
+
+    // Critical findings block non-interactive runs without explicit -y.
+    let explicit_yes = runner
+        .options
+        .explicit_yes
+        .unwrap_or_else(|| runner.options.yes == Some(true));
+    let can_prompt = runner.options.yes != Some(true) && std::io::stdin().is_terminal();
+    if !critical_skills.is_empty() && audit_repo.is_some() && !can_prompt && !explicit_yes {
+        let repo = audit_repo.as_ref().expect("checked above");
+        let url = if critical_skills.len() == 1 {
+            crate::security::audit::skill_audit_url(repo, &source_skill_name(&critical_skills[0]))
+        } else {
+            crate::security::audit::source_audit_base_url(repo)
+        };
+        let names: Vec<String> = critical_skills
+            .iter()
+            .map(|skill| crate::skills::sanitize::sanitize_metadata(&get_skill_display_name(skill)))
+            .collect();
+        return Err(FlowError::Diag(
+            crate::security::audit::audit_blocked_diagnostic(&names, &url),
+        ));
     }
 
     confirm_proceed_with(
@@ -1468,6 +1503,8 @@ pub fn prompt_for_find_skills(options: Option<&AddOptions>, target_agents: Optio
             skill: Some(vec!["find-skills".to_string()]),
             global: Some(true),
             yes: Some(true),
+            explicit_yes: Some(false),
+            bypass_audit: options.and_then(|o| o.bypass_audit),
             agent: Some(agents_for.iter().map(|a| a.as_str().to_string()).collect()),
             ..Default::default()
         };
@@ -1579,6 +1616,7 @@ pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
         subagent: value_list(values, "subagent"),
         json: value_opt_bool(values, "json"),
         rename: None,
+        explicit_yes: None,
         quiet: value_opt_bool(values, "quiet"),
         bypass_audit: value_opt_bool(values, "bypass-audit"),
         audit: tri("audit", "bypass-audit"),

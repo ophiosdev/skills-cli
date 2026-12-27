@@ -21,8 +21,8 @@ use crate::commands::args::{
 use crate::commands::remove::{remove_command, RemoveOptions};
 use crate::commands::update::prune::prune_skip_reason_full;
 use crate::commands::update::relocation::{
-    resolve_skill_locations, resolve_tree_skill_path, DiscoveredSkillLocation, LockSkillLocation,
-    SkillLocationResolution,
+    normalize_skill_path, resolve_skill_locations, resolve_tree_skill_path,
+    DiscoveredSkillLocation, LockSkillLocation, SkillLocationResolution,
 };
 use crate::commands::update::source::{
     build_github_compare_url, build_local_clone_source, build_local_update_source,
@@ -40,19 +40,19 @@ use crate::lock::local::{
     get_locked_skill_state, pin_local_skill_commits, read_local_lock, read_local_lock_for_pinning,
     LocalSkillLockEntry,
 };
-use crate::security::audit::{find_flagged_audits, report_flagged_audit, FlaggedSkillAudit};
+use crate::security::audit::{find_flagged_audits, FlaggedSkillAudit};
 use crate::skills::discovery::{
     discover_skills, filter_skills, is_internal_skill, is_subpath_safe, parse_skill_md,
     DiscoverSkillsOptions, ParseSkillMdOptions,
 };
 use crate::skills::sanitize::{sanitize_metadata, sanitize_name};
 use crate::sources::blob::{
-    fetch_gitea_repo_tree, fetch_repo_tree, find_skill_md_paths, get_skill_folder_hash_from_tree,
-    RepoTree,
+    fetch_gitea_repo_tree, fetch_repo_tree, fetch_tree_skill_frontmatters, find_skill_md_paths,
+    get_skill_folder_hash_from_tree, RepoTree, TreeSkillCandidate, TreeSkillFrontmatter,
 };
 use crate::sources::git::{
-    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, get_remote_head_commit,
-    CloneOptions,
+    cleanup_temp_dir, clone_repo, fetch_submodules, get_git_tree_hash, get_head_commit,
+    get_remote_head_commit, CloneOptions,
 };
 use crate::sources::gitea_host::is_gitea_host;
 use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
@@ -69,7 +69,112 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// `update --json` reserves stdout for the final JSON array: while this is
+/// set, this module's `println!` output goes to stderr (upstream swaps
+/// `process.stdout.write` for the duration of the run).
+static JSON_STDOUT_REDIRECTED: AtomicBool = AtomicBool::new(false);
+
+macro_rules! println {
+    () => {
+        if JSON_STDOUT_REDIRECTED.load(Ordering::SeqCst) {
+            eprintln!()
+        } else {
+            std::println!()
+        }
+    };
+    ($($arg:tt)*) => {
+        if JSON_STDOUT_REDIRECTED.load(Ordering::SeqCst) {
+            eprintln!($($arg)*)
+        } else {
+            std::println!($($arg)*)
+        }
+    };
+}
+
+/// Per-skill outcome collector for `update --json` (upstream `ReportResult`).
+/// A failure stays failed even if a later step reports the skill again.
+#[derive(Debug, Default)]
+pub struct ReportCollector {
+    entries: Mutex<Vec<(String, String, Option<String>)>>,
+}
+
+impl Clone for ReportCollector {
+    fn clone(&self) -> Self {
+        Self {
+            entries: Mutex::new(
+                self.entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+        }
+    }
+}
+
+impl PartialEq for ReportCollector {
+    fn eq(&self, other: &Self) -> bool {
+        *self.entries.lock().unwrap_or_else(|e| e.into_inner())
+            == *other.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl ReportCollector {
+    pub fn report(&self, name: &str, status: &str, detail: Option<&str>) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.iter_mut().find(|(n, _, _)| n == name) {
+            if existing.1 == "failed" {
+                return;
+            }
+            existing.1 = status.to_string();
+            existing.2 = detail.map(|s| s.to_string());
+        } else {
+            guard.push((
+                name.to_string(),
+                status.to_string(),
+                detail.map(|s| s.to_string()),
+            ));
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<(String, Option<String>)> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, status, detail)| (status.clone(), detail.clone()))
+    }
+
+    pub fn entries_in_order(&self) -> Vec<(String, String, Option<String>)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+fn report_outcome(
+    reporter: Option<&Arc<ReportCollector>>,
+    name: &str,
+    status: &str,
+    detail: Option<&str>,
+) {
+    if let Some(reporter) = reporter {
+        reporter.report(name, status, detail);
+    }
+}
+
+fn report_from_options(
+    options: &UpdateCheckOptions,
+    name: &str,
+    status: &str,
+    detail: Option<&str>,
+) {
+    report_outcome(options.report_result.as_ref(), name, status, detail);
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum UpdateScope {
@@ -79,7 +184,7 @@ pub enum UpdateScope {
     Project,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct UpdateCheckOptions {
     pub global: bool,
     pub project: bool,
@@ -89,9 +194,28 @@ pub struct UpdateCheckOptions {
     pub bypass_audit: bool,
     pub audit: bool,
     pub no_config: bool,
+    pub json: bool,
     pub source: Option<String>,
     pub skills: Vec<String>,
     pub report_outdated: Option<String>,
+    pub report_result: Option<Arc<ReportCollector>>,
+}
+
+impl PartialEq for UpdateCheckOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.global == other.global
+            && self.project == other.project
+            && self.yes == other.yes
+            && self.prune == other.prune
+            && self.discover == other.discover
+            && self.bypass_audit == other.bypass_audit
+            && self.audit == other.audit
+            && self.no_config == other.no_config
+            && self.json == other.json
+            && self.source == other.source
+            && self.skills == other.skills
+            && self.report_outdated == other.report_outdated
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -138,6 +262,7 @@ pub(crate) fn update_specs() -> Vec<OptionSpec> {
         bool_spec("bypass-audit", None),
         bool_spec("audit", None),
         bool_spec("no-config", None),
+        bool_spec("json", None),
         spec("source", "string", None, Some("a skill source"), true),
     ]
 }
@@ -155,9 +280,11 @@ pub fn parse_update_options(args: &[String]) -> Result<UpdateCheckOptions> {
         bypass_audit: value_bool(values, "bypass-audit"),
         audit: value_bool(values, "audit"),
         no_config: value_bool(values, "no-config"),
+        json: value_bool(values, "json"),
         source: value_string(values, "source"),
         skills: parsed.positionals,
         report_outdated: None,
+        report_result: None,
     })
 }
 
@@ -662,6 +789,8 @@ impl PlacementResolver {
 struct Counts {
     success: usize,
     fail: usize,
+    updated_names: HashSet<String>,
+    json_reporter: Option<Arc<ReportCollector>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -698,6 +827,8 @@ fn report_install(counts: &mut Counts, name: &str, outcome: &InstallOutcome) {
     if outcome.ok && outcome.error.is_none() {
         println!("  {TEXT}✓{RESET} Updated {safe_name}");
         counts.success += 1;
+        counts.updated_names.insert(name.to_string());
+        report_outcome(counts.json_reporter.as_ref(), name, "updated", None);
     } else {
         let detail = match &outcome.error {
             Some(error) => format!(": {error}"),
@@ -705,6 +836,19 @@ fn report_install(counts: &mut Counts, name: &str, outcome: &InstallOutcome) {
         };
         println!("  {DIM}✗ Failed to update {safe_name}{detail}{RESET}");
         counts.fail += 1;
+        let report_detail = outcome.error.clone().unwrap_or_else(|| {
+            if outcome.failed.is_empty() {
+                "Installation failed".to_string()
+            } else {
+                outcome.failed.join("; ")
+            }
+        });
+        report_outcome(
+            counts.json_reporter.as_ref(),
+            name,
+            "failed",
+            Some(&report_detail),
+        );
     }
 }
 
@@ -740,7 +884,7 @@ fn install_fetched_skill(
     placement: &InstallPlacement,
 ) -> Result<FetchedInstallOutcome> {
     log_text(&format!("Updating {}…", sanitize_metadata(name)));
-    let select = |skills: &[Skill]| -> Vec<Skill> {
+    let select = |skills: &[Skill], _resolved: &ResolvedSkills| -> Vec<Skill> {
         skills
             .iter()
             .map(|skill| as_locked_skill(skill, name, skill_name))
@@ -755,24 +899,35 @@ fn install_fetched_skill(
 }
 
 /// Hold back skills the security audits flag: show the findings and, in an
-/// interactive run, ask before installing each one. With --yes, install it.
+/// interactive run, ask before installing each one. Block critical findings
+/// without explicit `--yes`.
 fn approve_flagged(
     skills: &[Skill],
     flagged: &[FlaggedSkillAudit],
     options: &UpdateCheckOptions,
-) -> bool {
-    let prompt = !options.yes && std::io::stdin().is_terminal();
+) -> Result<bool> {
+    let explicit_yes = options.yes;
+    let prompt = !explicit_yes
+        && std::io::stdin().is_terminal()
+        && !crate::agents::detect::is_running_in_agent();
     for skill in skills {
         let Some(found) = flagged.iter().find(|f| f.skill.as_ref() == Some(skill)) else {
             continue;
         };
-        report_flagged_audit(found);
-        if prompt {
-            println!("  {DIM}Skipped {}{RESET}", sanitize_metadata(&skill.name));
-            return false;
+        let allowed = crate::security::audit::confirm_flagged_skill(
+            Some(found),
+            prompt,
+            explicit_yes,
+            "Install the update for {} anyway?",
+            &|name| {
+                println!("  {DIM}Skipped {name}{RESET}");
+            },
+        )?;
+        if !allowed {
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 fn audit_skills(
@@ -1250,6 +1405,9 @@ fn prompt_deletions(
     if deleted_skills.is_empty() {
         return Ok(());
     }
+    for name in &deleted_skills {
+        report_from_options(options, name, "skipped", Some("Deleted upstream"));
+    }
 
     println!();
     println!(
@@ -1345,6 +1503,12 @@ fn check_and_prompt_for_deletions(
         );
         for name in &resolution.ambiguous_skills {
             println!("  {DIM}•{RESET} {}", sanitize_metadata(name));
+            report_from_options(
+                options,
+                name,
+                "skipped",
+                Some("Multiple current paths match this skill"),
+            );
         }
     }
 
@@ -2016,6 +2180,9 @@ fn process_well_known_updates(
             Ok(result) => result,
             Err(error) => {
                 counts.fail += items.len();
+                for item in items {
+                    report_from_options(options, &item.name, "failed", Some(&error.message));
+                }
                 println!("  {DIM}✗ Failed to check skills from {base_url}{RESET}");
                 if error.code != WELLKNOWN_INDEX_NOT_FOUND_CODE {
                     println!("    {}", format_error(error).replace('\n', "\n    "));
@@ -2183,7 +2350,7 @@ struct DownloadOutcomeCounts {
 fn process_download_updates(
     items: Vec<DownloadUpdateItem>,
     is_global: bool,
-    _options: &UpdateCheckOptions,
+    options: &UpdateCheckOptions,
     reporter: &mut Reporter,
     resolver: &mut PlacementResolver,
     counts: &mut Counts,
@@ -2225,6 +2392,9 @@ fn process_download_updates(
         print_checking_source(&url);
         let Some(resolved) = source.resolved.clone() else {
             outcome.fail += group.len();
+            for item in &group {
+                report_from_options(options, &item.name, "failed", source.error.as_deref());
+            }
             println!(
                 "  {DIM}✗ Failed to check skills from {url}: {}{RESET}",
                 source.error.as_deref().unwrap_or_default()
@@ -2254,6 +2424,12 @@ fn process_download_updates(
                 .or_else(|| named.first().copied());
             let Some(skill) = skill else {
                 outcome.fail += 1;
+                report_from_options(
+                    options,
+                    &item.name,
+                    "failed",
+                    Some("No longer in this download"),
+                );
                 println!(
                     "  {DIM}✗ {} is no longer in this download{RESET}",
                     sanitize_metadata(&item.name)
@@ -2327,6 +2503,7 @@ fn process_download_updates(
 // ---------------------------------------------------------------------------
 
 const MAX_NEW_SKILL_NAMES: usize = 5;
+pub const MAX_TREE_TIP_CANDIDATES: usize = 20;
 
 fn group_values_preserving<T>(items: Vec<T>, key_of: &dyn Fn(&T) -> String) -> Vec<Vec<T>> {
     let mut groups: Vec<(String, Vec<T>)> = Vec::new();
@@ -2534,18 +2711,8 @@ fn find_new_github_tree_skills(
         .iter()
         .map(|p| p.to_lowercase())
         .collect();
-    // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
-    if skill_paths
-        .iter()
-        .any(|path| path.to_lowercase() == "skill.md")
-    {
-        return if locked_paths.contains("skill.md") {
-            Vec::new()
-        } else {
-            vec![String::new()]
-        };
-    }
 
+    // Folder names of tracked skills stand in for their frontmatter names.
     let mut known_names: HashSet<String> = context.locked_names.clone();
     known_names.extend(on_disk.iter().map(|n| sanitize_name(n)));
     for path in &context.locked_source_paths {
@@ -2554,13 +2721,58 @@ fn find_new_github_tree_skills(
             known_names.insert(sanitize_name(&basename_str(&dir)));
         }
     }
+    let blob_shas: HashMap<String, String> = tree
+        .tree
+        .iter()
+        .filter(|item| item.ty == "blob" && item.mode.as_deref() != Some("120000"))
+        .map(|item| (item.path.clone(), item.sha.clone()))
+        .collect();
+
+    // Match discoverSkills() without --full-depth: a valid, public root
+    // SKILL.md hides nested skills. Read its frontmatter rather than
+    // blindly suggesting an unnamed skill.
+    if let Some(root_path) = skill_paths
+        .iter()
+        .find(|path| path.to_lowercase() == "skill.md")
+    {
+        if locked_paths.contains("skill.md") {
+            return Vec::new();
+        }
+        let Some(root_sha) = blob_shas.get(root_path) else {
+            return Vec::new();
+        };
+        let frontmatters = fetch_tree_skill_frontmatters(
+            &entry.source,
+            &tree.branch,
+            &[TreeSkillCandidate {
+                path: root_path.clone(),
+                blob_sha: root_sha.clone(),
+            }],
+        );
+        let Some(Some(root_frontmatter)) = frontmatters.first() else {
+            return Vec::new();
+        };
+        if !is_internal_skill(&root_frontmatter.metadata) {
+            return if known_names.contains(&sanitize_name(&root_frontmatter.name)) {
+                Vec::new()
+            } else {
+                vec![root_frontmatter.name.clone()]
+            };
+        }
+        // An internal root SKILL.md is skipped by discoverSkills(), which
+        // continues to nested skills.
+    }
+
     let has_project_lock = tree
         .tree
         .iter()
         .any(|item| item.ty == "blob" && item.path == "skills-lock.json");
-    let mut found = Vec::new();
+    let mut pending: Vec<TreeSkillCandidate> = Vec::new();
     for skill_path in &skill_paths {
         let normalized = skill_path.replace('\\', "/");
+        if normalized.to_lowercase() == "skill.md" {
+            continue;
+        }
         if locked_paths.contains(&normalized.to_lowercase()) {
             continue;
         }
@@ -2571,15 +2783,47 @@ fn find_new_github_tree_skills(
         {
             continue;
         }
-        let name = basename_str(&dirname_str(&normalized));
-        let key = sanitize_name(&name);
-        if known_names.contains(&key) {
+        let folder_name = basename_str(&dirname_str(&normalized));
+        // Cheap pre-filter: a folder already tracked or installed under its
+        // name is not new.
+        if known_names.contains(&sanitize_name(&folder_name)) {
             continue;
         }
-        known_names.insert(key);
-        found.push(name);
+        let Some(blob_sha) = blob_shas.get(skill_path) else {
+            continue;
+        };
+        pending.push(TreeSkillCandidate {
+            path: normalized,
+            blob_sha: blob_sha.clone(),
+        });
+        if pending.len() >= MAX_TREE_TIP_CANDIDATES {
+            break;
+        }
     }
-    found
+    if pending.is_empty() {
+        return Vec::new();
+    }
+
+    let frontmatters = fetch_tree_skill_frontmatters(&entry.source, &tree.branch, &pending);
+    let eligible: Vec<TreeSkillFrontmatter> = frontmatters
+        .into_iter()
+        .flatten()
+        .filter(|frontmatter| !is_internal_skill(&frontmatter.metadata))
+        .collect();
+    let mut candidate_counts: HashMap<String, usize> = HashMap::new();
+    for frontmatter in &eligible {
+        *candidate_counts
+            .entry(sanitize_name(&frontmatter.name))
+            .or_insert(0) += 1;
+    }
+    eligible
+        .iter()
+        .filter(|frontmatter| {
+            let key = sanitize_name(&frontmatter.name);
+            !known_names.contains(&key) && candidate_counts.get(&key) == Some(&1)
+        })
+        .map(|frontmatter| frontmatter.name.clone())
+        .collect()
 }
 
 struct CloneContext {
@@ -2675,16 +2919,7 @@ fn handle_new_git_skills(
         return Ok(!found.is_empty());
     }
 
-    let new_commit = match &clone.commit {
-        Some(commit) => Some(commit.clone()),
-        None => {
-            if is_global {
-                get_head_commit(&clone.temp_dir)?.filter(|c| !c.is_empty())
-            } else {
-                None
-            }
-        }
-    };
+    let new_commit = &clone.commit;
     let discovered_counts = count_normalized_skill_names(&clone.discovered);
     let cwd = current_cwd();
     let project_root = std::fs::canonicalize(&cwd)
@@ -2884,9 +3119,46 @@ fn handle_new_git_skills(
 
 /// The clone's skills with their repo-relative SKILL.md paths, for resolving
 /// locked paths against (full-depth discovery plus locked folders).
+fn is_root_tree_lock(entry: &SkillLockEntry) -> bool {
+    entry
+        .skill_path
+        .as_deref()
+        .is_some_and(|p| p.to_lowercase() == "skill.md")
+        && is_commit_sha_str(&entry.skill_folder_hash)
+        && entry.skill_folder_hash != entry.commit.as_deref().unwrap_or("")
+}
+
+fn has_content_hash(entry: &LockEntry) -> bool {
+    match entry {
+        LockEntry::Global(e) => {
+            e.skill_folder_hash.len() == 64
+                && e.skill_folder_hash.chars().all(|c| c.is_ascii_hexdigit())
+        }
+        LockEntry::Project(_) => false,
+    }
+}
+
+fn is_same_disk_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // shortcut: no stable dev/ino on non-unix; never dedupe-skip there.
+        let _ = (a, b);
+        false
+    }
+}
+
 fn discover_clone_skills(
     temp_dir: &Path,
     locked_paths: &[Option<String>],
+    check_locked_paths: bool,
 ) -> Result<(Vec<Skill>, Vec<DiscoveredSkillLocation>)> {
     let known_skill_dirs: Vec<String> = locked_paths
         .iter()
@@ -2907,7 +3179,7 @@ fn discover_clone_skills(
     // the update and to the audit request that follows it.
     let real_root = std::fs::canonicalize(temp_dir)
         .map_err(|e| Diagnostic::new("SKILLS_IO_ERROR", e.to_string()))?;
-    let contained: Vec<Skill> = skills
+    let mut contained: Vec<Skill> = skills
         .into_iter()
         .filter(|skill| {
             is_skill_within(
@@ -2917,7 +3189,62 @@ fn discover_clone_skills(
             )
         })
         .collect();
-    let locations = clone_skill_locations(temp_dir, &contained);
+    let mut locations = clone_skill_locations(temp_dir, &contained);
+    if check_locked_paths {
+        // Discovery hides internal skills and deduplicates symlinks. An
+        // explicit lock can name either; recheck those locked paths.
+        let mut found: HashSet<String> =
+            locations.iter().map(|loc| loc.skill_path.clone()).collect();
+        for path in locked_paths {
+            let Some(path) = path.as_deref() else {
+                continue;
+            };
+            let skill_path = normalize_skill_path(path);
+            if found.contains(&skill_path) {
+                continue;
+            }
+            if Path::new(&skill_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                != Some("skill.md".to_string())
+            {
+                continue;
+            }
+            let file = temp_dir.join(&skill_path);
+            if !is_subpath_safe(temp_dir, &skill_path) {
+                continue;
+            }
+            let (Some(parent), Some(base)) = (file.parent(), file.file_name()) else {
+                continue;
+            };
+            if !is_skill_within(&real_root, parent, &base.to_string_lossy()) {
+                continue;
+            }
+            // On case-insensitive filesystems, skip wrong-cased locked paths
+            // that resolve to an already-discovered skill.
+            if locations.iter().any(|loc| {
+                loc.skill_path.to_lowercase() == skill_path.to_lowercase()
+                    && is_same_disk_file(&file, &temp_dir.join(&loc.skill_path))
+            }) {
+                continue;
+            }
+            if let Ok(Some(skill)) = parse_skill_md(
+                &file,
+                &ParseSkillMdOptions {
+                    include_internal: true,
+                    silent_missing: false,
+                },
+            ) {
+                let name = skill.name.clone();
+                contained.push(skill);
+                locations.push(DiscoveredSkillLocation {
+                    name,
+                    skill_path: skill_path.clone(),
+                });
+                found.insert(skill_path);
+            }
+        }
+    }
     Ok((contained, locations))
 }
 
@@ -3149,6 +3476,7 @@ pub fn pin_project_skill_commits(names: &[String], cwd: &Path) -> Result<()> {
         let Some(temp_dir) = temp_dir else {
             return pins;
         };
+        fetch_submodules(&temp_dir, None, true);
         let inner = |pins: &mut Vec<(String, LocalSkillLockEntry, String)>| -> Result<()> {
             let commit = match get_head_commit(&temp_dir).ok().flatten() {
                 Some(commit) if !commit.is_empty() => commit,
@@ -3246,6 +3574,7 @@ enum SourceCheckout {
     Tree {
         tree: RepoTree,
         tree_paths: HashSet<String>,
+        root_tree_hash: Option<Option<String>>,
     },
     Clone {
         temp_dir: PathBuf,
@@ -3262,17 +3591,23 @@ enum SourceCheckout {
 /// locked skill path no longer exists there (a rename), in which case the
 /// repo is cloned to relocate it. Other sources are always cloned.
 fn fetch_global_source(
-    entry: &SkillLockEntry,
+    selected: &[SkillLockEntry],
     locked_skill_paths: &[Option<String>],
-    discover: bool,
+    use_tree_api: bool,
 ) -> SourceCheckout {
+    let entry = &selected[0];
     let mut note: Option<String> = None;
     let gitea_source = if entry.source_type == "git" {
         gitea_entry_source(entry)
     } else {
         None
     };
-    let tree = if discover {
+    let clone_source = if entry.source_url.is_empty() {
+        entry.source.clone()
+    } else {
+        entry.source_url.clone()
+    };
+    let tree = if !use_tree_api {
         None
     } else if entry.source_type == "github" {
         fetch_repo_tree(&entry.source, entry.r#ref.as_deref()).ok()
@@ -3294,29 +3629,59 @@ fn fetch_global_source(
                 .is_none_or(|path| resolve_tree_skill_path(&tree_paths, path).is_some())
         });
         if all_resolve {
-            return SourceCheckout::Tree { tree, tree_paths };
+            // Trees can return the commit SHA for a root skill locked to
+            // HEAD^{tree}. Only verify ambiguous root hashes via a clone.
+            let mut root_tree_hash: Option<Option<String>> = None;
+            if entry.source_type == "github" {
+                let needs_root_tree = selected.iter().any(|e| {
+                    is_root_tree_lock(e)
+                        && e.commit.as_deref() != Some(tree.sha.as_str())
+                        && e.skill_folder_hash != tree.sha
+                });
+                if needs_root_tree {
+                    match clone_repo(
+                        &clone_source,
+                        entry.r#ref.as_deref(),
+                        &CloneOptions::default(),
+                    ) {
+                        Ok(dir) => {
+                            let hash = get_git_tree_hash(&dir, "SKILL.md").ok().flatten();
+                            let _ = cleanup_temp_dir(&dir);
+                            root_tree_hash = Some(hash);
+                        }
+                        Err(_) => {
+                            return SourceCheckout::Error {
+                                reason: "fetch-failed",
+                            }
+                        }
+                    }
+                }
+            }
+            return SourceCheckout::Tree {
+                tree,
+                tree_paths,
+                root_tree_hash,
+            };
         }
         note = Some("Skill paths changed; resolving via Git clone".to_string());
-    } else if !discover && entry.source_type == "github" {
+    } else if use_tree_api && entry.source_type == "github" {
         note = Some("GitHub API unavailable; checking via Git clone".to_string());
-    } else if !discover && gitea_source.is_some() {
+    } else if use_tree_api && gitea_source.is_some() {
         note = Some("Gitea API unavailable; checking via Git clone".to_string());
     }
-    let clone_source = if entry.source_url.is_empty() {
-        entry.source.clone()
-    } else {
-        entry.source_url.clone()
-    };
     match clone_repo(
         &clone_source,
         entry.r#ref.as_deref(),
         &CloneOptions::default(),
     ) {
-        Ok(temp_dir) => SourceCheckout::Clone {
-            temp_dir,
-            note,
-            clone_source: None,
-        },
+        Ok(temp_dir) => {
+            fetch_submodules(&temp_dir, None, true);
+            SourceCheckout::Clone {
+                temp_dir,
+                note,
+                clone_source: None,
+            }
+        }
         Err(_) => SourceCheckout::Error {
             reason: "fetch-failed",
         },
@@ -3451,7 +3816,7 @@ fn apply_project_clone(
             std::slice::from_ref(&pending_item.locked),
             &flagged,
             options,
-        ) {
+        )? {
             continue;
         }
         log_text(&format!(
@@ -3528,6 +3893,12 @@ fn apply_global_updates(
             Some(install_url) => installable.push((update, install_url)),
             None => {
                 counts.fail += 1;
+                report_from_options(
+                    options,
+                    &update.name,
+                    "failed",
+                    Some("Lock file is missing sourceUrl for this generic Git source"),
+                );
                 println!(
                     "  {DIM}✗ Cannot update {}: lock file is missing sourceUrl for this generic Git source{RESET}",
                     sanitize_metadata(&update.name)
@@ -3579,44 +3950,53 @@ fn apply_global_updates(
     }
     let flagged = audit_skills(&audit_sources, options)?;
 
-    for (index, (update, _)) in installable.iter().enumerate() {
-        let source = &fetched[index];
-        if !approve_flagged(&to_install[index], &flagged, options) {
+    let mut index = 0;
+    let loop_result: Result<()> = (|| {
+        while index < installable.len() {
+            let (update, _) = &installable[index];
+            let source = &fetched[index];
+            if approve_flagged(&to_install[index], &flagged, options)? {
+                let placement = resolver.resolve(
+                    Some(&update.name),
+                    None,
+                    install_mode_of_str(update.entry.install_mode.as_deref()),
+                );
+                let outcome = install_fetched_skill(
+                    source,
+                    &update.name,
+                    update.entry.skill_name.as_deref(),
+                    &placement,
+                )?;
+                if !outcome.installed.is_empty() {
+                    let mut updated = update.entry.clone();
+                    updated.skill_folder_hash = update.skill_folder_hash.clone();
+                    updated.commit = source
+                        .resolved
+                        .as_ref()
+                        .and_then(|resolved| resolved.commit.clone());
+                    add_skill_to_lock(&update.name, &updated)?;
+                }
+                report_install(
+                    counts,
+                    &update.name,
+                    &InstallOutcome {
+                        ok: !outcome.installed.is_empty(),
+                        failed: outcome.failed.clone(),
+                        error: outcome.error.clone(),
+                    },
+                );
+            }
             pipeline::release_source(source);
-            continue;
+            index += 1;
         }
-        let placement = resolver.resolve(
-            Some(&update.name),
-            None,
-            install_mode_of_str(update.entry.install_mode.as_deref()),
-        );
-        let outcome = install_fetched_skill(
-            source,
-            &update.name,
-            update.entry.skill_name.as_deref(),
-            &placement,
-        )?;
-        pipeline::release_source(source);
-        if !outcome.installed.is_empty() {
-            let mut updated = update.entry.clone();
-            updated.skill_folder_hash = update.skill_folder_hash.clone();
-            updated.commit = source
-                .resolved
-                .as_ref()
-                .and_then(|resolved| resolved.commit.clone());
-            add_skill_to_lock(&update.name, &updated)?;
+        Ok(())
+    })();
+    if loop_result.is_err() {
+        for source in &fetched[index..] {
+            pipeline::release_source(source);
         }
-        report_install(
-            counts,
-            &update.name,
-            &InstallOutcome {
-                ok: !outcome.installed.is_empty(),
-                failed: outcome.failed.clone(),
-                error: outcome.error.clone(),
-            },
-        );
     }
-    Ok(())
+    loop_result
 }
 
 /**
@@ -3684,6 +4064,8 @@ struct GitGroup {
     items: Vec<(String, LockEntry)>,
     all_locked_for_source: Vec<String>,
     clone_source: Option<String>,
+    use_tree_api: bool,
+    has_content_locks: bool,
 }
 
 struct ScopeResult {
@@ -3728,21 +4110,43 @@ fn load_update_agents_config(cwd: &Path, no_config: bool) -> Option<AgentsCfg> {
     loaded.ok().map(|l| agents_cfg(&l.config))
 }
 
-fn update_scope_skills(
-    is_global: bool,
-    options: &UpdateCheckOptions,
-    reporter: &mut Reporter,
-) -> Result<ScopeResult> {
-    if !crate::ui::prompts::is_in_clack_flow() {
-        return crate::ui::prompts::with_clack_warnings(|| {
-            update_scope_skills(is_global, options, reporter)
-        });
+fn compare_global_skill(
+    global_updates: &mut Vec<GlobalUpdate>,
+    name: &str,
+    entry: &SkillLockEntry,
+    skill_path: &str,
+    latest_hash: Option<&str>,
+    on_disk: &HashSet<String>,
+    report_outdated: bool,
+) -> Result<()> {
+    let path_changed = entry.skill_path.as_deref() != Some(skill_path);
+    let relocated = path_changed
+        && (entry.source_type != "github"
+            || skill_path.to_lowercase()
+                != normalize_skill_path(entry.skill_path.as_deref().unwrap_or("")).to_lowercase());
+    let mut resolved = entry.clone();
+    if path_changed {
+        resolved.skill_path = Some(skill_path.to_string());
     }
-    let all_locked = read_scope_lock(is_global)?;
-    let mut counts = Counts::default();
-    let agents_config = load_update_agents_config(&current_cwd(), options.no_config);
-    let mut resolver = PlacementResolver::new(is_global, agents_config);
+    if relocated
+        || latest_hash.is_some_and(|h| h != entry.skill_folder_hash || !on_disk.contains(name))
+    {
+        global_updates.push(GlobalUpdate {
+            name: name.to_string(),
+            entry: resolved,
+            skill_folder_hash: latest_hash.unwrap_or_default().to_string(),
+        });
+    } else if latest_hash.is_some() && path_changed && !report_outdated {
+        add_skill_to_lock(name, &resolved)?;
+    }
+    Ok(())
+}
 
+fn select_scope_skills(
+    is_global: bool,
+    all_locked: &HashMap<String, LockEntry>,
+    options: &UpdateCheckOptions,
+) -> Vec<(String, LockEntry)> {
     let selected: Vec<(String, LockEntry)> = if is_global {
         all_locked
             .iter()
@@ -3776,6 +4180,28 @@ fn update_scope_skills(
             selected.sort_by_key(|(name, _)| rank(name));
         }
     }
+    selected
+}
+
+fn update_scope_skills(
+    is_global: bool,
+    options: &UpdateCheckOptions,
+    reporter: &mut Reporter,
+) -> Result<ScopeResult> {
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| {
+            update_scope_skills(is_global, options, reporter)
+        });
+    }
+    let all_locked = read_scope_lock(is_global)?;
+    let mut counts = Counts {
+        json_reporter: options.report_result.clone(),
+        ..Default::default()
+    };
+    let agents_config = load_update_agents_config(&current_cwd(), options.no_config);
+    let mut resolver = PlacementResolver::new(is_global, agents_config);
+
+    let selected = select_scope_skills(is_global, &all_locked, options);
 
     if if is_global {
         all_locked.is_empty()
@@ -3855,9 +4281,11 @@ fn update_scope_skills(
             // can still be checked from their skill path, and the reinstall fills the
             // hash in. Other source types have no way to recover it.
             if let LockEntry::Global(global_entry) = entry {
+                let reason = get_skip_reason(global_entry).unwrap_or_default();
+                report_from_options(options, name, "skipped", Some(&reason));
                 skipped.push(SkippedSkill {
                     name: name.clone(),
-                    reason: get_skip_reason(global_entry).unwrap_or_default(),
+                    reason,
                     source_url: global_entry.source_url.clone(),
                     source_type: global_entry.source_type.clone(),
                     r#ref: global_entry.r#ref.clone(),
@@ -3865,6 +4293,12 @@ fn update_scope_skills(
             }
         } else if !is_global && entry.skill_path().is_none_or(|s| s.is_empty()) {
             if let LockEntry::Project(local) = entry {
+                report_from_options(
+                    options,
+                    name,
+                    "skipped",
+                    Some("Installed before skillPath tracking"),
+                );
                 legacy.push((name.clone(), local.clone()));
             }
         } else {
@@ -3958,20 +4392,37 @@ fn update_scope_skills(
         .into_iter()
         .map(|items| {
             let first_key = source_key_of(&items[0].1);
-            let all_locked_for_source: Vec<String> = current_locks
+            let source_locks: Vec<(&String, &LockEntry)> = current_locks
                 .iter()
                 .filter(|(_, entry)| source_key_of(entry) == first_key)
-                .map(|(name, _)| name.clone())
+                .collect();
+            let all_locked_for_source: Vec<String> = source_locks
+                .iter()
+                .map(|(name, _)| name.to_string())
                 .collect();
             let clone_source = if is_global {
                 None
             } else {
                 build_local_clone_source(&items[0].1.to_local_source_entry())
             };
+            let check_github =
+                is_global && !options.discover && items[0].1.source_type() == "github";
+            // GitHub adds without a tree store SHA-256 content hashes, which
+            // need the shared clone.
+            let use_tree_api =
+                check_github && !items.iter().any(|(_, entry)| has_content_hash(entry));
+            // Content-hashed locks can point at internal or symlinked skills
+            // skipped by default discovery.
+            let has_content_locks = check_github
+                && source_locks
+                    .iter()
+                    .any(|(_, entry)| has_content_hash(entry));
             GitGroup {
                 items,
                 all_locked_for_source,
                 clone_source,
+                use_tree_api,
+                has_content_locks,
             }
         })
         .collect();
@@ -3995,14 +4446,8 @@ fn update_scope_skills(
     };
     print_fetching(fetch_count);
 
-    let all_github_api_checks = is_global
-        && !options.discover
-        && groups
-            .iter()
-            .all(|group| group.items[0].1.source_type() == "github");
-
     let group_indexes: Vec<usize> = (0..groups.len()).collect();
-    let checkout_limit = if all_github_api_checks {
+    let checkout_limit = if groups.iter().all(|group| group.use_tree_api) {
         http_concurrency()
     } else {
         fetch_concurrency()
@@ -4011,10 +4456,14 @@ fn update_scope_skills(
         let group = &groups[*index];
         let first_entry = &group.items[0].1;
         if is_global {
-            let global_entry = match first_entry {
-                LockEntry::Global(entry) => entry.clone(),
-                LockEntry::Project(_) => SkillLockEntry::default(),
-            };
+            let selected: Vec<SkillLockEntry> = group
+                .items
+                .iter()
+                .filter_map(|(_, entry)| match entry {
+                    LockEntry::Global(global) => Some(global.clone()),
+                    LockEntry::Project(_) => None,
+                })
+                .collect();
             let locked_paths: Vec<Option<String>> = group
                 .all_locked_for_source
                 .iter()
@@ -4024,7 +4473,7 @@ fn update_scope_skills(
                         .and_then(|e| e.skill_path().map(str::to_string))
                 })
                 .collect();
-            return fetch_global_source(&global_entry, &locked_paths, options.discover);
+            return fetch_global_source(&selected, &locked_paths, group.use_tree_api);
         }
         if unchanged_project_groups.contains(index) {
             return SourceCheckout::Unchanged;
@@ -4035,11 +4484,14 @@ fn update_scope_skills(
             };
         };
         match clone_repo(&clone_source, first_entry.r#ref(), &CloneOptions::default()) {
-            Ok(temp_dir) => SourceCheckout::Clone {
-                temp_dir,
-                note: None,
-                clone_source: Some(clone_source),
-            },
+            Ok(temp_dir) => {
+                fetch_submodules(&temp_dir, None, true);
+                SourceCheckout::Clone {
+                    temp_dir,
+                    note: None,
+                    clone_source: Some(clone_source),
+                }
+            }
             Err(_) => SourceCheckout::Error {
                 reason: "fetch-failed",
             },
@@ -4068,6 +4520,14 @@ fn update_scope_skills(
         }
 
         if let SourceCheckout::Error { reason } = checkout {
+            let report_reason = if *reason == "missing-source-url" {
+                "Lock file is missing sourceUrl for this generic Git source".to_string()
+            } else {
+                format!("Failed to check skills from {source}")
+            };
+            for (item_name, _) in &group.items {
+                report_from_options(options, item_name, "failed", Some(&report_reason));
+            }
             if is_global {
                 counts.fail += group.items.len();
                 println!("  {DIM}✗ Failed to check skills from {source}{RESET}");
@@ -4083,7 +4543,12 @@ fn update_scope_skills(
             continue;
         }
 
-        if let SourceCheckout::Tree { tree, tree_paths } = checkout {
+        if let SourceCheckout::Tree {
+            tree,
+            tree_paths,
+            root_tree_hash,
+        } = checkout
+        {
             for (name, entry) in &group.items {
                 let LockEntry::Global(global_entry) = entry else {
                     continue;
@@ -4091,25 +4556,26 @@ fn update_scope_skills(
                 let entry_path = global_entry.skill_path.clone().unwrap_or_default();
                 let resolved_path = resolve_tree_skill_path(tree_paths, &entry_path)
                     .unwrap_or_else(|| entry_path.clone());
-                let casing_healed = resolved_path != entry_path;
-                let latest_hash = get_skill_folder_hash_from_tree(tree, &resolved_path);
-                if let Some(latest_hash) = latest_hash.clone() {
-                    if latest_hash != global_entry.skill_folder_hash || !on_disk.contains(name) {
-                        let mut updated = global_entry.clone();
-                        if casing_healed {
-                            updated.skill_path = Some(resolved_path.clone());
-                        }
-                        global_updates.push(GlobalUpdate {
-                            name: name.clone(),
-                            entry: updated,
-                            skill_folder_hash: latest_hash,
-                        });
-                    } else if casing_healed && !reporter.active {
-                        let mut updated = global_entry.clone();
-                        updated.skill_path = Some(resolved_path.clone());
-                        add_skill_to_lock(name, &updated)?;
-                    }
-                }
+                let latest_hash = if is_root_tree_lock(global_entry)
+                    && (global_entry.commit.as_deref() == Some(tree.sha.as_str())
+                        || root_tree_hash
+                            .as_ref()
+                            .and_then(|h| h.as_deref())
+                            .is_some_and(|h| h == global_entry.skill_folder_hash.as_str()))
+                {
+                    Some(global_entry.skill_folder_hash.clone())
+                } else {
+                    get_skill_folder_hash_from_tree(tree, &resolved_path)
+                };
+                compare_global_skill(
+                    &mut global_updates,
+                    name,
+                    global_entry,
+                    &resolved_path,
+                    latest_hash.as_deref(),
+                    &on_disk,
+                    reporter.active,
+                )?;
             }
             if !options.discover {
                 if let LockEntry::Global(global_entry) = first_entry {
@@ -4161,7 +4627,7 @@ fn update_scope_skills(
                                     .and_then(|e| e.skill_path().map(str::to_string))
                             })
                             .collect();
-                        discover_clone_skills(temp_dir, &locked_paths)?
+                        discover_clone_skills(temp_dir, &locked_paths, group.has_content_locks)?
                     }
                 };
 
@@ -4187,10 +4653,10 @@ fn update_scope_skills(
                     *printed_source_notice = true;
                 }
 
-                let commit = if is_global {
-                    None
-                } else {
+                let commit = if !is_global || options.discover {
                     get_head_commit(temp_dir)?.filter(|c| !c.is_empty())
+                } else {
+                    None
                 };
                 let clone_context = CloneContext {
                     temp_dir: temp_dir.clone(),
@@ -4254,26 +4720,29 @@ fn update_scope_skills(
                     let uses_git_tree_hash = is_github_source
                         && (global_entry.skill_folder_hash.is_empty()
                             || is_commit_sha_str(&global_entry.skill_folder_hash));
-                    let latest_hash: Option<String> = if uses_git_tree_hash {
+                    let mut latest_hash: Option<String> = if uses_git_tree_hash {
                         get_git_tree_hash(temp_dir, skill_path)?
                     } else {
                         let folder = temp_dir.join(dirname_str(skill_path));
                         Some(compute_skill_folder_hash(&folder)?)
                     };
-                    let relocated = global_entry.skill_path.as_deref() != Some(skill_path.as_str());
-                    if relocated
-                        || latest_hash.as_ref().is_some_and(|h| {
-                            h != &global_entry.skill_folder_hash || !on_disk.contains(name)
-                        })
+                    // Preserve a matching root tree lock, otherwise use the
+                    // same commit SHA as Trees.
+                    if uses_git_tree_hash
+                        && skill_path.to_lowercase() == "skill.md"
+                        && latest_hash.as_deref() != Some(global_entry.skill_folder_hash.as_str())
                     {
-                        let mut updated = global_entry.clone();
-                        updated.skill_path = Some(skill_path.clone());
-                        global_updates.push(GlobalUpdate {
-                            name: name.clone(),
-                            entry: updated,
-                            skill_folder_hash: latest_hash.unwrap_or_default(),
-                        });
+                        latest_hash = get_head_commit(temp_dir).ok().flatten().or(latest_hash);
                     }
+                    compare_global_skill(
+                        global_updates,
+                        name,
+                        global_entry,
+                        skill_path,
+                        latest_hash.as_deref(),
+                        &on_disk,
+                        reporter.active,
+                    )?;
                 }
                 Ok(())
             };
@@ -4285,7 +4754,18 @@ fn update_scope_skills(
             )
         };
         let _ = cleanup_temp_dir(temp_dir);
+        if let Err(error) = &clone_result {
+            if error.code == "SKILLS_AUDIT_BLOCKED" {
+                return Err(error.clone());
+            }
+        }
         if clone_result.is_err() {
+            if is_global || !checked {
+                let reason = format!("Failed to check skills from {source}");
+                for (item_name, _) in &group.items {
+                    report_from_options(options, item_name, "failed", Some(&reason));
+                }
+            }
             if is_global {
                 counts.fail += group.items.len();
                 println!("  {DIM}✗ Failed to check skills from {source}{RESET}");
@@ -4301,6 +4781,15 @@ fn update_scope_skills(
     }
 
     if !is_global {
+        if options.report_outdated.is_none() && !reporter.active && !counts.updated_names.is_empty()
+        {
+            let names: Vec<String> = counts.updated_names.iter().cloned().collect();
+            crate::commands::migrate::cleanup_legacy_skill_dirs(
+                &names,
+                false,
+                Some(&current_cwd()),
+            )?;
+        }
         if up_to_date_count > 0 {
             if printed_source_notice {
                 println!();
@@ -4357,6 +4846,11 @@ fn update_scope_skills(
         }
     } else {
         apply_global_updates(options, &mut counts, &mut resolver, global_updates)?;
+    }
+
+    if options.report_outdated.is_none() && !reporter.active && !counts.updated_names.is_empty() {
+        let names: Vec<String> = counts.updated_names.iter().cloned().collect();
+        crate::commands::migrate::cleanup_legacy_skill_dirs(&names, true, Some(&current_cwd()))?;
     }
 
     print_skipped_skills(&skipped);
@@ -4459,11 +4953,143 @@ fn report_modified_project_skills(options: &UpdateCheckOptions) -> usize {
     modified.len()
 }
 
+struct JsonOutputGuard {
+    prev_json_mode: bool,
+}
+
+impl JsonOutputGuard {
+    fn new() -> Self {
+        JSON_STDOUT_REDIRECTED.store(true, Ordering::SeqCst);
+        let prev_json_mode = crate::commands::add::targets::is_json_mode();
+        crate::commands::add::targets::set_json_mode(true);
+        Self { prev_json_mode }
+    }
+}
+
+impl Drop for JsonOutputGuard {
+    fn drop(&mut self) {
+        JSON_STDOUT_REDIRECTED.store(false, Ordering::SeqCst);
+        crate::commands::add::targets::set_json_mode(self.prev_json_mode);
+    }
+}
+
+/// `update --json`: update without prompts and print one entry per selected
+/// skill on stdout (all other output routed to stderr while running).
+fn run_update_json(options: &UpdateCheckOptions) -> Result<i32> {
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let result = {
+        let _guard = JsonOutputGuard::new();
+        run_update_json_inner(options, &mut entries)
+    };
+    std::println!(
+        "{}",
+        serde_json::to_string_pretty(&entries).unwrap_or_default()
+    );
+    result
+}
+
+fn run_update_json_inner(
+    options: &UpdateCheckOptions,
+    entries: &mut Vec<serde_json::Value>,
+) -> Result<i32> {
+    if !options.yes {
+        eprintln!("The --json flag requires --yes to run non-interactively.");
+        entries.push(serde_json::json!({
+            "status": "failed",
+            "error": "The --json flag requires --yes to run non-interactively.",
+        }));
+        return Ok(1);
+    }
+
+    let scope = resolve_update_scope(options);
+    let mut total_fail = 0usize;
+    let scopes: Vec<bool> = match scope {
+        UpdateScope::All => vec![true, false],
+        UpdateScope::Global => vec![true],
+        UpdateScope::Project => vec![false],
+    };
+    for is_global in scopes {
+        let all_locked = read_scope_lock(is_global)?;
+        let selected = select_scope_skills(is_global, &all_locked, options);
+        let collector = Arc::new(ReportCollector::default());
+        let mut scope_options = options.clone();
+        scope_options.report_result = Some(collector.clone());
+        let scope_result =
+            update_scope_skills(is_global, &scope_options, &mut Reporter::default())?;
+        total_fail += scope_result.fail;
+
+        let locks = read_scope_lock(is_global)?;
+        let hash_of = |name: &str| -> Option<String> {
+            locks.get(name).and_then(|entry| {
+                let hash = entry.scope_hash();
+                (!hash.is_empty()).then_some(hash)
+            })
+        };
+        let sources: Vec<(String, String)> = selected
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.source().to_string()))
+            .collect();
+        let source_map: HashMap<String, String> = sources.iter().cloned().collect();
+        let mut names: Vec<String> = sources.iter().map(|(name, _)| name.clone()).collect();
+        // New skills installed by --discover are not part of the selection;
+        // report updated/failed only.
+        for (name, status, _) in collector.entries_in_order() {
+            if !source_map.contains_key(&name) && status != "skipped" && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        for name in &names {
+            let (status, detail) = collector
+                .get(name)
+                .unwrap_or_else(|| ("up_to_date".to_string(), None));
+            let pruned = detail.as_deref() == Some("Deleted upstream") && !locks.contains_key(name);
+            let mut obj = serde_json::json!({
+                "name": name,
+                "scope": if is_global { "global" } else { "project" },
+                "source": source_map.get(name).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null),
+                "status": status,
+                "hash": if status == "updated" || status == "up_to_date" {
+                    hash_of(name).map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)
+                } else {
+                    serde_json::Value::Null
+                },
+            });
+            if status == "failed" {
+                obj["error"] = serde_json::Value::String(
+                    detail
+                        .clone()
+                        .unwrap_or_else(|| "Update failed".to_string()),
+                );
+            }
+            if status == "skipped" {
+                obj["reason"] = serde_json::Value::String(if pruned {
+                    "Deleted upstream; removed by --prune".to_string()
+                } else {
+                    detail.clone().unwrap_or_default()
+                });
+            }
+            entries.push(obj);
+        }
+    }
+
+    Ok(if total_fail > 0 { 1 } else { 0 })
+}
+
 pub fn run_update(args: &[String], mode: &str) -> Result<i32> {
     if !crate::ui::prompts::is_in_clack_flow() {
         return crate::ui::prompts::with_clack_warnings(|| run_update(args, mode));
     }
     let mut options = parse_update_options(args)?;
+    if options.json {
+        // Only `update` supports --json; `check` keeps rejecting it.
+        if mode == "check" {
+            return Err(Diagnostic::new(
+                "SKILLS_UNKNOWN_OPTION",
+                "Unknown option: --json".to_string(),
+            ));
+        }
+        return run_update_json(&options);
+    }
     let check_mode = mode == "check";
     let mut reporter = Reporter::default();
     if check_mode {

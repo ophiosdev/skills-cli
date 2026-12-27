@@ -6,17 +6,21 @@ use crate::agents::installer::{
     get_canonical_path, get_install_path, install_skill_for_agent, InstallOptions,
 };
 use crate::commands::add::pipeline::{
-    clear_placement_side_channels, fetch_sources, install_fetched_select, project_placement,
-    record_project_lock_ex, release_source, rename_skill, set_create_missing_roots,
-    source_skill_hash, FetchedSource, SourceRequest,
+    build_project_lock_entries, clear_placement_side_channels, fetch_sources,
+    get_skill_source_path, install_fetched_select, project_placement, release_source, rename_skill,
+    set_create_missing_roots, source_skill_hash, FetchedSource, ResolvedSkills, SourceRequest,
 };
 use crate::commands::args::{
     bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
 };
+use crate::commands::update::relocation::{
+    normalize_skill_path, resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
+};
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::local::{
-    frozen_lockfile_error, get_locked_skill_state, read_local_lock, LocalSkillLockEntry,
+    add_skills_to_local_lock, frozen_lockfile_error, get_locked_skill_state, read_local_lock,
+    LocalSkillLockEntry,
 };
 use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::parser::{parse_source, ParseSourceOptions};
@@ -229,9 +233,127 @@ struct SourceGroup {
     locked_ref: Option<Option<String>>,
     copy: bool,
     download: bool,
+    well_known: bool,
     subagents: Option<Vec<String>>,
     skills: Vec<String>,
-    install_names: HashMap<String, Vec<String>>,
+    entries: Vec<(String, LocalSkillLockEntry)>,
+}
+
+#[derive(Debug, Default)]
+struct SkillResolution {
+    missing: Vec<String>,
+    ambiguous: Vec<String>,
+    relocated: Vec<(String, String, String)>,
+}
+
+/// Locked SKILL.md paths to read directly instead of walking the repository.
+/// Only usable when every entry in the group records its `skillPath`.
+fn locked_skill_paths(group: &SourceGroup) -> Option<Vec<String>> {
+    if group.well_known {
+        return None;
+    }
+    let mut paths: Vec<String> = Vec::new();
+    for (_, entry) in &group.entries {
+        let path = entry.skill_path.as_ref()?;
+        if path.is_empty() {
+            return None;
+        }
+        if !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths)
+    }
+}
+
+/// Select the locked skills a source should install. Exact locked paths win;
+/// moved skills relocate by unique source name; missing or ambiguous entries
+/// are reported without aborting sibling skills in the same group.
+fn select_locked_skills(
+    found: &[Skill],
+    resolved: &crate::commands::add::pipeline::ResolvedSkills,
+    entries: &[(String, LocalSkillLockEntry)],
+) -> (Vec<Skill>, SkillResolution) {
+    let mut path_to_skill: HashMap<String, Skill> = HashMap::new();
+    let mut discovered: Vec<DiscoveredSkillLocation> = Vec::new();
+    for skill in found {
+        let Some(skill_path) = get_skill_source_path(resolved, skill) else {
+            continue;
+        };
+        let normalized = normalize_skill_path(&skill_path);
+        path_to_skill.insert(normalized.clone(), skill.clone());
+        discovered.push(DiscoveredSkillLocation {
+            name: skill.name.clone(),
+            skill_path: normalized,
+        });
+    }
+
+    let entry_keys: Vec<String> = entries.iter().map(|(name, _)| name.clone()).collect();
+    let lock_locations: HashMap<String, LockSkillLocation> = entries
+        .iter()
+        .map(|(name, entry)| {
+            (
+                name.clone(),
+                LockSkillLocation {
+                    skill_path: entry.skill_path.clone(),
+                    skill_name: entry.skill_name.clone(),
+                },
+            )
+        })
+        .collect();
+    let locations = resolve_skill_locations(&entry_keys, &lock_locations, &discovered);
+
+    let mut selected: Vec<Skill> = Vec::new();
+    let mut missing = locations.deleted_skills.clone();
+    let mut ambiguous = locations.ambiguous_skills.clone();
+    let mut relocated: Vec<(String, String, String)> = Vec::new();
+
+    // Bind every selected skill to its lock key so upstream frontmatter cannot
+    // retarget another installed skill (and case-only renames stay preserved).
+    for (lock_key, skill_path) in &locations.resolved_paths {
+        let Some((_, entry)) = entries.iter().find(|(name, _)| name == lock_key) else {
+            continue;
+        };
+        let Some(skill) = path_to_skill.get(&normalize_skill_path(skill_path)) else {
+            missing.push(lock_key.clone());
+            continue;
+        };
+        selected.push(rename_skill(skill, lock_key));
+        if let Some(entry_path) = &entry.skill_path {
+            if normalize_skill_path(entry_path) != normalize_skill_path(skill_path) {
+                relocated.push((lock_key.clone(), entry_path.clone(), skill_path.clone()));
+            }
+        }
+    }
+
+    // Entries without a recorded skillPath (local, well-known, older locks)
+    // match by name.
+    for (lock_key, entry) in entries {
+        if entry.skill_path.is_some() {
+            continue;
+        }
+        let source_name = entry.skill_name.clone().unwrap_or_else(|| lock_key.clone());
+        let matches = crate::skills::discovery::filter_skills(found, &[source_name]);
+        if matches.is_empty() {
+            missing.push(lock_key.clone());
+        } else if matches.len() > 1 {
+            ambiguous.push(lock_key.clone());
+        } else {
+            selected.push(rename_skill(&matches[0], lock_key));
+        }
+    }
+
+    (
+        selected,
+        SkillResolution {
+            missing,
+            ambiguous,
+            relocated,
+        },
+    )
 }
 
 fn link_installed_skills(
@@ -394,12 +516,14 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         }
 
         let download = entry.source_type == "download";
+        let well_known = entry.source_type == "well-known";
         let copy = entry.install_mode.as_deref() == Some("copy");
         let pinned = !download && entry.commit.is_some();
+        // Group Git sources by repository at their locked commit/ref.
         let install_source: Option<String> = if download {
             entry.source_url.clone().filter(|s| !s.is_empty())
         } else {
-            crate::commands::update::source::build_local_update_source(
+            crate::commands::update::source::build_local_clone_source(
                 &crate::commands::update::source::LocalUpdateSourceEntry {
                     source: entry.source.clone(),
                     source_url: entry.source_url.clone(),
@@ -408,11 +532,17 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                     } else {
                         Some(entry.source_type.clone())
                     },
-                    r#ref: entry.commit.clone().or_else(|| entry.r#ref.clone()),
+                    r#ref: entry.r#ref.clone(),
                     skill_path: entry.skill_path.clone(),
                     skill_name: entry.skill_name.clone(),
                 },
             )
+            .map(|clone_source| {
+                crate::commands::update::source::format_source_input(
+                    &clone_source,
+                    entry.commit.as_deref().or(entry.r#ref.as_deref()),
+                )
+            })
         };
 
         let Some(install_source) = install_source.filter(|s| !s.is_empty()) else {
@@ -429,16 +559,14 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         };
 
         let group_key = format!(
-            "{}:{}:{}\n{}\n{:?}",
-            if copy { "copy" } else { "symlink" },
-            if download { "download" } else { "source" },
-            install_source,
-            if pinned {
-                entry.r#ref.clone().unwrap_or_default()
-            } else {
-                String::new()
-            },
-            entry.subagents
+            "{:?}",
+            (
+                copy,
+                entry.source_type.clone(),
+                install_source.clone(),
+                if pinned { entry.r#ref.clone() } else { None },
+                entry.subagents.clone(),
+            )
         );
         let group_index = match groups.iter().position(|g| g.key == group_key) {
             Some(i) => i,
@@ -453,24 +581,18 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                     },
                     copy,
                     download,
+                    well_known,
                     subagents: entry.subagents.clone(),
                     skills: Vec::new(),
-                    install_names: HashMap::new(),
+                    entries: Vec::new(),
                 });
                 groups.len() - 1
             }
         };
         groups[group_index].skills.push(skill_name.clone());
-        let source_name = entry
-            .skill_name
-            .clone()
-            .unwrap_or_else(|| skill_name.clone())
-            .to_lowercase();
         groups[group_index]
-            .install_names
-            .entry(source_name)
-            .or_default()
-            .push(skill_name.clone());
+            .entries
+            .push((skill_name.clone(), entry.clone()));
     }
 
     let mut exit_code = 0;
@@ -561,27 +683,25 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             )?
         };
         let skills: Vec<String> = group
-            .skills
+            .entries
             .iter()
-            .map(|name| {
-                lock.skills
-                    .get(name.as_str())
-                    .and_then(|e| e.skill_name.clone())
-                    .unwrap_or_else(|| name.clone())
-            })
+            .map(|(name, entry)| entry.skill_name.clone().unwrap_or_else(|| name.clone()))
             .collect();
+        let skill_paths = locked_skill_paths(group);
         requests.push(SourceRequest {
             parsed,
             skills,
-            full_depth: group.download,
-            include_internal: false,
+            full_depth: group.download && skill_paths.is_none(),
+            include_internal: true,
             include_duplicate_names: false,
             max_index_bytes: None,
+            skill_paths,
         });
     }
 
     let fetched = fetch_sources(&requests);
     let mut restored_count = 0usize;
+    let mut pending_lock_updates: Vec<(String, LocalSkillLockEntry)> = Vec::new();
 
     for (index, group) in groups.iter().enumerate() {
         let Some(fetched_source) = fetched.get(index) else {
@@ -597,7 +717,6 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         if let Some(locked_ref) = &group.locked_ref {
             install_target.parsed.r#ref = locked_ref.clone();
         }
-        let source_names = &requests[index].skills;
         let mode = if group.copy {
             InstallMode::Copy
         } else {
@@ -607,15 +726,8 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         let roots: std::collections::HashSet<AgentType> =
             placement.targets.iter().map(|t| t.agent).collect();
         set_create_missing_roots(roots);
-        // Selection: renamed skills install under their lock names; under
+        // Selection binds locked paths to their lock keys; under
         // --frozen-lockfile, refuse changed content before writing it.
-        let has_renamed = group.skills.iter().any(|name| {
-            lock.skills
-                .get(name.as_str())
-                .map(|e| e.skill_name.is_some())
-                .unwrap_or(false)
-        });
-        let install_names_map = &group.install_names;
         let wellknown_names: std::collections::HashSet<String> = install_target
             .resolved
             .as_ref()
@@ -623,18 +735,15 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             .unwrap_or_default();
         let frozen_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
         let frozen_error_ref = &frozen_error;
+        let resolution_cell: std::cell::RefCell<SkillResolution> =
+            std::cell::RefCell::new(SkillResolution::default());
+        let resolution_ref = &resolution_cell;
         let lock_ref = &lock;
-        let select = move |found_skills: &[Skill]| -> Vec<Skill> {
-            let mut selected: Vec<Skill> = Vec::new();
-            for skill in found_skills {
-                let names = install_names_map
-                    .get(&skill.name.to_lowercase())
-                    .cloned()
-                    .unwrap_or_else(|| vec![skill.name.clone()]);
-                for name in &names {
-                    selected.push(rename_skill(skill, name));
-                }
-            }
+        let group_entries = group.entries.clone();
+        let select = move |found_skills: &[Skill], resolved: &ResolvedSkills| -> Vec<Skill> {
+            let (selected, resolution) =
+                select_locked_skills(found_skills, resolved, &group_entries);
+            *resolution_ref.borrow_mut() = resolution;
             if frozen {
                 let changes = crate::lock::local::frozen_lockfile_changes(
                     &selected,
@@ -650,13 +759,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             }
             selected
         };
-        let select_ref: &dyn Fn(&[Skill]) -> Vec<Skill> = if has_renamed || frozen {
-            &select
-        } else {
-            &|found: &[Skill]| found.to_vec()
-        };
-        let outcome =
-            install_fetched_select(&install_target, source_names, &placement, Some(&select_ref));
+        let outcome = install_fetched_select(&install_target, &[], &placement, Some(&select));
         clear_placement_side_channels();
         if let Some(message) = frozen_error.borrow_mut().take() {
             report_restore_failure(group, &install_target, &mut failed_skills, &message);
@@ -683,19 +786,20 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         }
         if !frozen && !outcome.installed.is_empty() {
             let install_mode = if group.copy { Some("copy") } else { None };
-            if let Err(e) = record_project_lock_ex(
+            pending_lock_updates.extend(build_project_lock_entries(
                 &install_target,
                 &outcome.installed,
                 Some(&|name: &str| lock.skills.get(name).and_then(|e| e.via.clone())),
-                Some(&cwd),
                 install_mode,
-                None,
-            ) {
-                report_restore_failure(group, &install_target, &mut failed_skills, &e.message);
-                continue;
-            }
+                Some(&cwd),
+            ));
         }
         release_source(&install_target);
+
+        let resolution = resolution_cell.take();
+        for (name, _from, to) in &resolution.relocated {
+            clack_log_info(&format!("{} moved to {}", PC.cyan(name), PC.dim(to)));
+        }
 
         let installed_names: Vec<String> = outcome
             .installed
@@ -703,30 +807,43 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             .map(|i| i.skill.name.clone())
             .collect();
         restored_count += installed_names.len();
-        clack_log_success(&format!(
-            "Restored {}",
-            format_skill_names(&installed_names)
-        ));
-        let installed_lower: std::collections::HashSet<String> =
-            installed_names.iter().map(|n| n.to_lowercase()).collect();
-        let not_found: Vec<String> = group
-            .skills
-            .iter()
-            .filter(|name| !installed_lower.contains(&name.to_lowercase()))
-            .cloned()
-            .collect();
-        if !not_found.is_empty() {
+        if !installed_names.is_empty() {
+            clack_log_success(&format!(
+                "Restored {}",
+                format_skill_names(&installed_names)
+            ));
+        }
+        if !resolution.missing.is_empty() {
             clack_log_error(&format!(
                 "{} not found in {}",
-                format_skill_names(&not_found),
+                format_skill_names(&resolution.missing),
                 PC.cyan(&sanitize_metadata(&group.source))
             ));
-            failed_skills.extend(not_found);
+            failed_skills.extend(resolution.missing.iter().cloned());
+        }
+        for name in &resolution.ambiguous {
+            clack_log_error(&format!(
+                "Cannot restore {} from {}: more than one skill in the source has that name",
+                PC.cyan(name),
+                PC.cyan(&sanitize_metadata(&group.source))
+            ));
+            failed_skills.push(name.clone());
         }
         for failure in &outcome.failed {
             clack_log_error(failure);
         }
         if !outcome.failed.is_empty() {
+            exit_code = 1;
+        }
+    }
+
+    // One lock write for the whole restore; a frozen lock is never touched.
+    if !frozen && !dry_run && !pending_lock_updates.is_empty() {
+        if let Err(error) = add_skills_to_local_lock(&pending_lock_updates, Some(&cwd)) {
+            clack_log_error(&format!(
+                "Failed to update skills-lock.json: {}",
+                format_error(&error)
+            ));
             exit_code = 1;
         }
     }

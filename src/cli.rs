@@ -8,6 +8,7 @@ use crate::commands::find::{parse_find_options, run_find};
 use crate::commands::init::{parse_init_options, run_init};
 use crate::commands::install::{parse_install_options, run_install_from_lock};
 use crate::commands::list::{parse_list_options, run_list};
+use crate::commands::migrate::run_migrate;
 use crate::commands::remove::{parse_remove_options, remove_command};
 use crate::commands::sync::{parse_sync_options, run_sync};
 use crate::commands::update::update::{parse_update_options, run_update};
@@ -104,6 +105,12 @@ fn show_banner() {
         text("skills update"),
         dim("Update installed skills")
     );
+    println!(
+        "  {} {}              {}",
+        dim("$"),
+        text("skills migrate"),
+        dim("Migrate legacy agent skills to .agents/skills")
+    );
     println!();
     println!(
         "  {} {}              {}",
@@ -181,6 +188,11 @@ fn show_help() {
         ("skills update", None),
         ("skills update my-skill", Some("update a single skill")),
         ("skills update -g", Some("update global skills only")),
+        (
+            "skills migrate --dry-run",
+            Some("preview legacy skill migration"),
+        ),
+        ("skills migrate -g -y", Some("migrate global legacy skills")),
         ("skills install", Some("restore from skills-lock.json")),
         ("skills init my-skill", None),
         ("skills sync", Some("sync from node_modules")),
@@ -234,6 +246,14 @@ fn show_help() {
 
 {updates}
   update [skills...]   Update skills to latest versions (alias: upgrade)
+  migrate              Copy legacy agent skills into .agents/skills
+
+{migrate_options}
+  -g, --global           Migrate global skills into ~/.agents/skills
+  --dry-run              Show planned copies and symlink cleanups without changing files
+  -y, --yes              Skip confirmation prompts
+  --all                  Include untracked legacy skills alongside locked skills
+  --json                 Output results as JSON (machine-readable, no ANSI codes)
 
 {update_options}
   -g, --global           Update global skills only
@@ -243,6 +263,7 @@ fn show_help() {
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
+  --json                 Output update results as JSON (requires -y; not for check)
 
 {project}
   install              Restore skills from skills-lock.json (alias: i)
@@ -331,6 +352,7 @@ Discover more skills at {discover}
         manage = bold("Manage Skills:"),
         find_options = bold("Find Options:"),
         updates = bold("Updates:"),
+        migrate_options = bold("Migrate Options:"),
         update_options = bold("Update Options:"),
         project = bold("Project:"),
         install_options = bold("Install Options:"),
@@ -657,6 +679,17 @@ fn run_command(command: &str, rest: &[String], in_agent: bool) -> i32 {
                 "update"
             };
             finish(run_update(rest, mode))
+        }
+        "migrate" => {
+            let no_config = rest.iter().any(|a| a == "--no-config");
+            let config = match load(rest, no_config, None) {
+                Ok(config) => config,
+                Err(error) => return report(&error),
+            };
+            match run_migrate(rest, Some(&config)) {
+                Ok(code) => code,
+                Err(error) => report(&error),
+            }
         }
         _ => {
             println!(

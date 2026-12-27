@@ -6,7 +6,8 @@ use crate::lock::local::{compute_skill_folder_hash, read_local_lock, LocalSkillL
 use crate::skills::hash::is_excluded;
 use crate::skills::sanitize::sanitize_name;
 use crate::sources::git::{
-    cleanup_temp_dir, clone_repo, get_head_commit, is_commit_sha, is_git_path_missing, CloneOptions,
+    cleanup_temp_dir, clone_repo, fetch_submodules, get_head_commit, is_commit_sha,
+    is_git_path_missing, CloneOptions,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -274,6 +275,7 @@ pub(crate) fn prune_skip_reason_full(
         Err(_) => return Some("the original installed commit cannot be retrieved".to_string()),
     };
 
+    fetch_submodules(&original_checkout, None, true);
     let result = prune_verify(name, entry, &original_checkout, skill_path, commit);
     let _ = cleanup_temp_dir(&original_checkout);
     result

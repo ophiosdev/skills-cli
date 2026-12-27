@@ -179,7 +179,27 @@ fn has_skill_md_entry(dir: &Path) -> bool {
 pub fn read_local_lock(cwd: Option<&Path>, persist_migration: bool) -> Result<LocalSkillLockFile> {
     let lock_dir = base_dir(cwd);
     let lock_path = get_local_lock_path(Some(&lock_dir));
-    let mut parsed = read_raw_local_lock(&lock_path)?;
+    if persist_migration {
+        let raw = read_raw_local_lock(&lock_path)?;
+        if raw.version == 1 {
+            return with_local_lock(cwd, |dir, path| {
+                let (lock, migrated) = read_and_migrate_local_lock_unlocked(dir, path)?;
+                if migrated {
+                    write_local_lock_unlocked(&lock, dir, path)?;
+                }
+                Ok(lock)
+            });
+        }
+    }
+    let (lock, _migrated) = read_and_migrate_local_lock_unlocked(&lock_dir, &lock_path)?;
+    Ok(lock)
+}
+
+fn read_and_migrate_local_lock_unlocked(
+    lock_dir: &Path,
+    lock_path: &Path,
+) -> Result<(LocalSkillLockFile, bool)> {
+    let mut parsed = read_raw_local_lock(lock_path)?;
 
     if parsed.version != CURRENT_VERSION && parsed.version != 1 {
         return Err(invalid_lock_diagnostic(
@@ -223,12 +243,10 @@ pub fn read_local_lock(cwd: Option<&Path>, persist_migration: bool) -> Result<Lo
             }
         }
         parsed.version = CURRENT_VERSION;
-        if persist_migration {
-            write_local_lock(&parsed, Some(&lock_dir))?;
-        }
+        return Ok((parsed, true));
     }
 
-    Ok(parsed)
+    Ok((parsed, false))
 }
 
 pub fn compute_legacy_skill_folder_hash(skill_dir: &Path) -> Result<String> {
@@ -325,6 +343,16 @@ fn get_portable_local_source(source: &str, lock_dir: &Path) -> String {
     format!("./{}", portable)
 }
 
+fn normalize_lock_entry(entry: &LocalSkillLockEntry, lock_dir: &Path) -> LocalSkillLockEntry {
+    if entry.source_type == "local" {
+        let mut normalized = entry.clone();
+        normalized.source = get_portable_local_source(&entry.source, lock_dir);
+        normalized
+    } else {
+        entry.clone()
+    }
+}
+
 fn write_local_lock_unlocked(
     lock: &LocalSkillLockFile,
     lock_dir: &Path,
@@ -332,11 +360,7 @@ fn write_local_lock_unlocked(
 ) -> Result<()> {
     let mut portable = HashMap::with_capacity(lock.skills.len());
     for (key, entry) in &lock.skills {
-        let mut entry = entry.clone();
-        if entry.source_type == "local" {
-            entry.source = get_portable_local_source(&entry.source, lock_dir);
-        }
-        portable.insert(key.clone(), entry);
+        portable.insert(key.clone(), normalize_lock_entry(entry, lock_dir));
     }
     let out = LocalSkillLockFile {
         version: lock.version,
@@ -356,22 +380,49 @@ pub fn add_skill_to_local_lock(
     entry: &LocalSkillLockEntry,
     cwd: Option<&Path>,
 ) -> Result<()> {
-    add_skills_to_local_lock(&[(skill_name.to_string(), entry.clone())], cwd)
+    add_skills_to_local_lock(&[(skill_name.to_string(), entry.clone())], cwd).map(|_| ())
 }
 
+/// Add or update several lock entries in one write; skips writing if all
+/// entries already match. Returns whether the lock file was written.
 pub fn add_skills_to_local_lock(
     entries: &[(String, LocalSkillLockEntry)],
     cwd: Option<&Path>,
-) -> Result<()> {
+) -> Result<bool> {
     if entries.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    // Dedupe by name, last wins (preserving first-insertion order).
+    let mut merged: Vec<(String, LocalSkillLockEntry)> = Vec::new();
+    for (name, entry) in entries {
+        if let Some(slot) = merged.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = entry.clone();
+        } else {
+            merged.push((name.clone(), entry.clone()));
+        }
+    }
+
     with_local_lock(cwd, |lock_dir, lock_path| {
         let mut lock = read_local_lock(Some(lock_dir), false)?;
-        for (name, entry) in entries {
+        let changed: Vec<(String, LocalSkillLockEntry)> = merged
+            .iter()
+            .filter(|(name, entry)| match lock.skills.get(name) {
+                None => true,
+                Some(existing) => {
+                    normalize_lock_entry(existing, lock_dir)
+                        != normalize_lock_entry(entry, lock_dir)
+                }
+            })
+            .cloned()
+            .collect();
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        for (name, entry) in &changed {
             lock.skills.insert(name.clone(), entry.clone());
         }
-        write_local_lock_unlocked(&lock, lock_dir, lock_path)
+        write_local_lock_unlocked(&lock, lock_dir, lock_path)?;
+        Ok(true)
     })
 }
 

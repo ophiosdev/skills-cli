@@ -14,14 +14,14 @@
 use crate::types::Spinner;
 use std::cell::Cell;
 
-thread_local! {
-    static QUIET: Cell<bool> = const { Cell::new(false) };
-}
+// Process-global (not thread-local): quiet runs span worker threads, and
+// the upstream stdout→stderr swap is process-wide too.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Informational output is suppressed in quiet mode; prompts and
 /// diagnostics remain visible.
 pub fn is_quiet() -> bool {
-    QUIET.with(|q| q.get())
+    QUIET.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 thread_local! {
@@ -98,18 +98,14 @@ pub(crate) fn indent_outro(message: &str) -> String {
 struct QuietGuard(bool);
 impl Drop for QuietGuard {
     fn drop(&mut self) {
-        QUIET.with(|q| q.set(self.0));
+        QUIET.store(self.0, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 /// Run one CLI command with informational output disabled, without
 /// changing API calls.
 pub fn with_quiet_output<T>(f: impl FnOnce() -> T) -> T {
-    let previous = QUIET.with(|q| {
-        let prev = q.get();
-        q.set(true);
-        prev
-    });
+    let previous = QUIET.swap(true, std::sync::atomic::Ordering::SeqCst);
     let _guard = QuietGuard(previous);
     f()
 }

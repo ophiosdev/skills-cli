@@ -10,7 +10,6 @@ use crate::skills::discovery::{
     discover_skills, filter_skills, find_skill_md_file, get_skill_display_name,
     DiscoverSkillsOptions,
 };
-use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::blob::{try_blob_install, TryBlobInstallOptions};
 use crate::sources::parser::{get_owner_repo, parse_add_source_with_options, ParseSourceOptions};
 use crate::types::{AgentType, ParsedSource, Skill, SourceKind};
@@ -389,23 +388,6 @@ fn stage_files(files: &[(String, String)], executables: &HashSet<String>) -> Res
     Ok(staging)
 }
 
-fn prompt_confirm_use(message: &str) -> Option<bool> {
-    let _raw_guard = crate::ui::prompts::RawModeGuard::new();
-    crate::ui::prompts::discard_pending_terminal_events();
-    print!("{} ", message);
-    let _ = std::io::stdout().flush();
-    loop {
-        let byte = crate::ui::prompts::prompt_read_byte()?;
-        match byte {
-            0x03 => return None,
-            b'y' | b'Y' => return Some(true),
-            b'n' | b'N' => return Some(false),
-            b'\r' | b'\n' => return Some(false),
-            _ => continue,
-        }
-    }
-}
-
 fn check_audit(
     parsed: &ParsedSource,
     selected: &Skill,
@@ -425,31 +407,20 @@ fn check_audit(
     }) else {
         return Ok(true);
     };
-    crate::security::audit::report_flagged_audit(flagged);
-    let should_prompt = use_agent.is_some() && std::io::stdin().is_terminal();
-    if !should_prompt {
-        return Ok(true);
-    }
-    let Some(agent) = use_agent else {
-        return Ok(true);
+    let should_prompt = use_agent.is_some()
+        && std::io::stdin().is_terminal()
+        && !crate::agents::detect::is_running_in_agent();
+    let message = match use_agent {
+        Some(agent) => format!("Use {{}} with {} anyway?", agent_display_name(agent)),
+        None => "Use {} anyway?".to_string(),
     };
-    let skill_name = flagged
-        .skill
-        .as_ref()
-        .map(|s| sanitize_metadata(&get_skill_display_name(s)))
-        .unwrap_or_else(|| flagged.slug.clone());
-    let message = format!(
-        "Use {} with {} anyway?",
-        skill_name,
-        agent_display_name(agent)
-    );
-    match prompt_confirm_use(&message) {
-        Some(true) => Ok(true),
-        _ => {
-            eprintln!("Skipped {}", skill_name);
-            Ok(false)
-        }
-    }
+    crate::security::audit::confirm_flagged_skill(
+        Some(flagged),
+        should_prompt,
+        false,
+        &message,
+        &|name| eprintln!("Skipped {name}"),
+    )
 }
 
 struct ResolvedUse {
@@ -763,6 +734,7 @@ fn resolve_use_skill(
                 &crate::sources::git::CloneOptions::default(),
             )?;
             cleanup_dirs.push(cloned.clone());
+            crate::sources::git::fetch_submodules(&cloned, None, true);
             let skills = discover_skills(&cloned, parsed.subpath.as_deref(), &discover_opts)?;
             selected_skill = Some(pick_disk_skill(skills, &selector, source)?);
         }

@@ -342,6 +342,9 @@ pub fn run_find(args: &[String]) -> Result<i32> {
     if config.is_some() {
         add_options.config = config;
     }
+    // The find install is implicit-yes for prompts but must not bypass the
+    // critical-audit block (upstream promptForFindSkills explicitYes: false).
+    add_options.explicit_yes = Some(false);
     let code = crate::commands::add::add::run_add(&source, &add_options)?;
 
     let base = get_search_api_base();

@@ -10,7 +10,7 @@ use crate::agents::installer::{
 use crate::commands::add::pipeline::{
     clear_placement_side_channels, fetch_sources, get_project_lock_source, install_fetched_select,
     project_placement, record_project_lock_ex, release_source, rename_skill,
-    set_create_missing_roots, source_skill_hash, SourceRequest,
+    set_create_missing_roots, source_skill_hash, ResolvedSkills, SourceRequest,
 };
 use crate::commands::args::{
     bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
@@ -2547,6 +2547,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 include_internal: false,
                 include_duplicate_names: false,
                 max_index_bytes: None,
+                skill_paths: None,
             })
             .collect();
         let fetched_sources = fetch_sources(&source_requests);
@@ -2595,7 +2596,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
             let claimed_ref = &claimed;
             let wellknown_ref = &wellknown_names;
             let frozen_error_ref = &frozen_error;
-            let select = move |found_skills: &[Skill]| -> Vec<Skill> {
+            let select = move |found_skills: &[Skill], _resolved: &ResolvedSkills| -> Vec<Skill> {
                 let mut selected: Vec<Skill> = Vec::new();
                 for found in found_skills {
                     let base_name = sanitize_name(&found.name);

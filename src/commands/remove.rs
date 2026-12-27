@@ -222,6 +222,18 @@ pub fn resolve_skills_to_remove(
     lock_keys: &[String],
     source_by_key: &HashMap<String, Option<String>>,
 ) -> Vec<String> {
+    let lock_key_set: HashSet<&str> = lock_keys.iter().map(|s| s.as_str()).collect();
+    let folder_name_set: HashSet<&str> = folder_names.iter().map(|s| s.as_str()).collect();
+    let mut keys_by_source: HashMap<String, Vec<String>> = HashMap::new();
+    for key in lock_keys {
+        if let Some(Some(source)) = source_by_key.get(key) {
+            keys_by_source
+                .entry(source.clone())
+                .or_default()
+                .push(key.clone());
+        }
+    }
+
     let mut identity: HashMap<String, String> = HashMap::new();
     for folder in folder_names {
         identity.insert(sanitize_name(folder), folder.clone());
@@ -230,19 +242,29 @@ pub fn resolve_skills_to_remove(
         identity.insert(sanitize_name(key), key.clone());
     }
     let mut matched: Vec<String> = Vec::new();
+    let push = |matched: &mut Vec<String>, hit: &str| {
+        if !matched.iter().any(|m| m == hit) {
+            matched.push(hit.to_string());
+        }
+    };
     for name in requested {
-        if let Some(hit) = identity.get(&sanitize_name(name)) {
-            if !matched.contains(hit) {
-                matched.push(hit.clone());
-            }
+        if lock_key_set.contains(name.as_str()) {
+            push(&mut matched, name);
             continue;
         }
-        for key in lock_keys {
-            if source_by_key.get(key).and_then(|v| v.as_deref()) == Some(name.as_str())
-                && !matched.contains(key)
-            {
-                matched.push(key.clone());
+        // Prefer exact lock-source matching before sanitized fallback so
+        // sources like "acme/tools" do not collide with unrelated skills
+        // named "acme-tools".
+        if !folder_name_set.contains(name.as_str()) {
+            if let Some(source_matches) = keys_by_source.get(name) {
+                for key in source_matches {
+                    push(&mut matched, key);
+                }
+                continue;
             }
+        }
+        if let Some(hit) = identity.get(&sanitize_name(name)).cloned() {
+            push(&mut matched, &hit);
         }
     }
     matched
@@ -536,7 +558,6 @@ fn remove_installed_inner(
     target_agents: &[AgentType],
     update_lock: bool,
     fail_on_agent_error: bool,
-    clean_legacy: bool,
 ) -> Result<Vec<RemoveSkillResult>> {
     let supports_scope = |agent: AgentType| -> bool {
         !is_global || get_agent(agent).and_then(|c| c.global_skills_dir).is_some()
@@ -614,30 +635,6 @@ fn remove_installed_inner(
                 }
             }
 
-            // Clean legacy agent skill dirs (agents that moved to the
-            // universal `.agents/skills` dir, e.g. `.cline/skills`) so no
-            // ghost links to the canonical copy survive the removal.
-            if !is_global && clean_legacy {
-                for legacy_dir in crate::agents::definitions::AGENT_PROJECT_SKILL_DIRS {
-                    let path = cwd.join(legacy_dir).join(&sanitized);
-                    if path == canonical_path {
-                        continue;
-                    }
-                    let lock_entry = project_lock.get(skill_name.as_str());
-                    if let Err(e) = clean_agent_path(&path, &canonical_path, cwd, lock_entry, true)
-                    {
-                        if fail_on_agent_error {
-                            return Err(e);
-                        }
-                        out_warn_line(&format!(
-                            "Could not remove skill path {}: {}",
-                            path.display(),
-                            e.message
-                        ));
-                    }
-                }
-            }
-
             let installed_agents = detect_installed_agents(Some(cwd)).unwrap_or_default();
             let remaining: Vec<AgentType> = get_agent_ids()
                 .into_iter()
@@ -665,6 +662,13 @@ fn remove_installed_inner(
             }
             let is_still_used = !kept.is_empty();
             if !is_still_used {
+                if targets_canonical {
+                    crate::commands::migrate::cleanup_legacy_skill_dirs(
+                        &[skill_name.to_string()],
+                        is_global,
+                        Some(cwd),
+                    )?;
+                }
                 remove_path(&canonical_path)
                     .map_err(|e| Diagnostic::new("SKILLS_REMOVE_FAILED", e.to_string()))?;
             }
@@ -752,10 +756,6 @@ pub fn remove_installed_skills(
     };
     // The parsed `lockfile` bool is false both by default and with
     // --no-lockfile (see parse_remove_options): default means update.
-    let clean_legacy = match &options.agent {
-        Some(list) if !list.is_empty() => list.iter().any(|a| a == "*"),
-        _ => true,
-    };
     remove_installed_inner(
         skills,
         options.global,
@@ -763,7 +763,6 @@ pub fn remove_installed_skills(
         &target_agents,
         true,
         options.fail_on_agent_error,
-        clean_legacy,
     )
 }
 
@@ -1168,10 +1167,6 @@ fn remove_command_inner(
         }
     }
 
-    let clean_legacy = match &options.agent {
-        Some(list) if !list.is_empty() => list.iter().any(|a| a == "*"),
-        _ => true,
-    };
     // Record where each skill is installed before removal, matching `list --json` paths and agents.
     let installed_before: HashMap<String, crate::agents::installer::InstalledSkill> =
         if json.is_some() {
@@ -1203,7 +1198,6 @@ fn remove_command_inner(
         &target_agents,
         update_lock,
         opts.fail_on_agent_error,
-        clean_legacy,
     )?;
     spinner.stop("Removal process complete");
 

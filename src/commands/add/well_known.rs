@@ -273,7 +273,7 @@ fn install_pack_pointer_skills(
         let repo = &order[index];
         let group = &by_repo[repo];
         // Register blob skills for hash computation parity.
-        let select = |candidates: &[Skill]| -> Vec<Skill> {
+        let select = |candidates: &[Skill], _resolved: &ResolvedSkills| -> Vec<Skill> {
             let mut matching = Vec::new();
             for candidate in candidates {
                 let hash = source
