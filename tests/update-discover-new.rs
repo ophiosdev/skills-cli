@@ -288,7 +288,7 @@ fn keeps_an_untracked_skill_in_another_agent_directory() {
     let fx = Fx::new();
     fx.add_alpha_ok();
     let existing = fx.project.join(format!(
-        ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
     ));
     write_file(&existing.join("SKILL.md"), "my own skill");
     fx.skill("beta", "");

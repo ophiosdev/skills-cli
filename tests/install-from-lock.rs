@@ -422,10 +422,10 @@ fn agent_links_go_to_the_agents_detected_on_the_machine() {
 fn agent_links_prefer_the_agents_last_selected_with_skills_add() {
     let (_root, project, home) = agent_setup();
     std::fs::create_dir_all(home.join(".claude")).unwrap();
-    write_last_selected_agents(&home, &["windsurf", "not-an-agent"]);
+    write_last_selected_agents(&home, &["aider-desk", "not-an-agent"]);
 
     assert_eq!(restore(&project, &home, &[]).exit_code, 0);
-    assert!(is_symlink(&link_path(&project, ".windsurf")));
+    assert!(is_symlink(&link_path(&project, ".aider-desk")));
     assert!(!project.join(".claude").exists());
 }
 
@@ -681,4 +681,459 @@ fn restores_each_skill_to_its_locked_eve_targets_on_reinstall_and_relink() {
             serde_json::json!(["", "reviewer"])
         );
     }
+}
+
+// --- upstream #2544: repository grouping + locked skillPath discovery ---
+
+fn git_cmd(dir: &Path, home: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "protocol.file.allow=always",
+        ])
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(dir)
+        .output()
+        .expect("spawn git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn make_git_repo(home: &Path, dir: &Path, files: &[(&str, &str)]) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    git_cmd(dir, home, &["init", "-q", "-b", "main"]);
+    for (path, content) in files {
+        let file = dir.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&file, content).unwrap();
+    }
+    git_cmd(dir, home, &["add", "."]);
+    git_cmd(dir, home, &["commit", "-q", "-m", "init"]);
+    git_cmd(dir, home, &["rev-parse", "HEAD"])
+}
+
+fn skill_content(name: &str, description: &str) -> String {
+    format!("---\nname: {name}\ndescription: {description}\n---\n# {name}\n")
+}
+
+fn instead_env(
+    home: &Path,
+    api_url: &str,
+    mappings: &[(&str, &str)],
+) -> std::collections::HashMap<String, String> {
+    let mut env = env_of(&[
+        ("HOME", home.to_str().unwrap()),
+        ("USERPROFILE", home.to_str().unwrap()),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("SKILLS_GITHUB_API_URL", api_url),
+    ]);
+    env.insert("GIT_CONFIG_COUNT".to_string(), mappings.len().to_string());
+    for (i, (base, prefix)) in mappings.iter().enumerate() {
+        env.insert(
+            format!("GIT_CONFIG_KEY_{i}"),
+            format!("url.{base}.insteadOf"),
+        );
+        env.insert(format!("GIT_CONFIG_VALUE_{i}"), prefix.to_string());
+    }
+    env
+}
+
+#[test]
+fn grouped_restore_clones_once_skips_broken_and_preserves_via_and_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let home = root.path().join("home");
+    let repo = root.path().join("mono-repo");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+
+    let commit = make_git_repo(
+        &home,
+        &repo,
+        &[
+            ("skills/alpha/SKILL.md", &skill_content("alpha", "alpha")),
+            ("skills/beta/SKILL.md", &skill_content("beta", "beta")),
+            (
+                "skills/broken/SKILL.md",
+                "---\nname: broken\ndescription: Pass: everything\n---\n",
+            ),
+        ],
+    );
+    write_file(
+        &project.join("skills-lock.json"),
+        &serde_json::json!({
+            "version": 2,
+            "skills": {
+                "alpha": {
+                    "source": "acme/skills",
+                    "sourceType": "github",
+                    "commit": commit,
+                    "skillPath": "skills/alpha/SKILL.md",
+                    "via": "pkg-a",
+                    "computedHash": "stale",
+                },
+                "beta": {
+                    "source": "acme/skills",
+                    "sourceType": "github",
+                    "commit": commit,
+                    "skillPath": "skills/beta/SKILL.md",
+                    "computedHash": "stale",
+                },
+            }
+        })
+        .to_string(),
+    );
+    let api = common::TestServer::routes();
+    let env = instead_env(
+        &home,
+        &api.url,
+        &[(&file_url(&repo), "https://github.com/acme/skills.git")],
+    );
+
+    let result = run_install_env(
+        &project,
+        &["--agent", "universal", "--no-frozen-lockfile"],
+        &env,
+    );
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(
+        installed(&project, "alpha") && installed(&project, "beta"),
+        "stdout={} stderr={}",
+        result.stdout,
+        result.stderr
+    );
+    let combined = format!("{}{}", result.stdout, result.stderr);
+    assert!(!combined.contains("YAML parse error"), "{combined}");
+
+    let lock = read_lock(&project);
+    assert_eq!(lock["skills"]["alpha"]["source"], "acme/skills");
+    assert_eq!(lock["skills"]["alpha"]["sourceType"], "github");
+    assert_eq!(lock["skills"]["alpha"]["commit"], commit);
+    assert_eq!(
+        lock["skills"]["alpha"]["skillPath"],
+        "skills/alpha/SKILL.md"
+    );
+    assert_eq!(lock["skills"]["alpha"]["via"], "pkg-a");
+    assert_eq!(lock["skills"]["beta"]["skillPath"], "skills/beta/SKILL.md");
+    for name in ["alpha", "beta"] {
+        let hash = lock["skills"][name]["computedHash"].as_str().unwrap();
+        assert_eq!(hash.len(), 64, "{name} hash: {hash}");
+        assert!(
+            hash.chars().all(|c| c.is_ascii_hexdigit()),
+            "{name}: {hash}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn grouped_restore_relocates_and_isolates_missing_ambiguous_and_escaping() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let home = root.path().join("home");
+    let repo = root.path().join("reloc-repo");
+    let outside = root.path().join("outside-skill");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+
+    let files: Vec<(String, String)> = vec![
+        (
+            "skills/alpha/SKILL.md".into(),
+            skill_content("alpha", "alpha"),
+        ),
+        (
+            "skills/new-moved/SKILL.md".into(),
+            skill_content("moved", "moved"),
+        ),
+        ("skills/dup-a/SKILL.md".into(), skill_content("dup", "dup")),
+        ("skills/dup-b/SKILL.md".into(), skill_content("dup", "dup")),
+    ];
+    make_git_repo(
+        &home,
+        &repo,
+        &files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    write_skill(&outside, "secret");
+    std::fs::create_dir_all(repo.join("skills/escape")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.join("SKILL.md"),
+        repo.join("skills/escape/SKILL.md"),
+    )
+    .unwrap();
+    git_cmd(&repo, &home, &["add", "-A"]);
+    git_cmd(&repo, &home, &["commit", "-q", "-m", "escape link"]);
+
+    let entry = |skill_path: &str, hash: &str| {
+        serde_json::json!({
+            "source": "acme/skills",
+            "sourceType": "github",
+            "skillPath": skill_path,
+            "computedHash": hash,
+        })
+    };
+    let initial = serde_json::json!({
+        "version": 2,
+        "skills": {
+            "alpha": entry("skills/alpha/SKILL.md", "old-alpha"),
+            "moved": entry("skills/old-moved/SKILL.md", "old-moved"),
+            "deleted": entry("skills/deleted/SKILL.md", "old-deleted"),
+            "dup": entry("skills/old-dup/SKILL.md", "old-dup"),
+            "secret": entry("skills/escape/SKILL.md", "old-secret"),
+        }
+    });
+    write_file(&project.join("skills-lock.json"), &initial.to_string());
+
+    let api = common::TestServer::routes();
+    let env = instead_env(
+        &home,
+        &api.url,
+        &[(&file_url(&repo), "https://github.com/acme/skills.git")],
+    );
+    let result = run_install_env(
+        &project,
+        &["--agent", "universal", "--no-frozen-lockfile"],
+        &env,
+    );
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed(&project, "alpha"));
+    assert!(installed(&project, "moved"));
+    assert!(!installed(&project, "deleted"));
+    assert!(!installed(&project, "dup"));
+    assert!(!installed(&project, "secret"));
+    assert_stdout_contains(&result, "moved to skills/new-moved/SKILL.md");
+
+    let lock = read_lock(&project);
+    assert_eq!(
+        lock["skills"]["moved"]["skillPath"],
+        "skills/new-moved/SKILL.md"
+    );
+    for name in ["deleted", "dup", "secret"] {
+        assert_eq!(
+            lock["skills"][name], initial["skills"][name],
+            "{name} lock entry must be unchanged"
+        );
+    }
+}
+
+#[test]
+fn well_known_restore_fetches_index_once_and_isolates_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+
+    let alpha_md = skill_content("alpha", "alpha desc");
+    let other_md = skill_content("other", "other desc");
+    let index_json = serde_json::json!({
+        "skills": [
+            { "name": "alpha", "description": "alpha desc", "files": ["SKILL.md"] },
+            { "name": "other", "description": "other desc", "files": ["SKILL.md"] },
+        ]
+    })
+    .to_string();
+    let server = common::TestServer::routes_with(move |req| {
+        if req.path.ends_with("/index.json") {
+            Some(
+                common::Resp::bytes(200, index_json.clone().into_bytes())
+                    .with_header("content-type", "application/json"),
+            )
+        } else if req.path.ends_with("/alpha/SKILL.md") {
+            Some(common::Resp::bytes(200, alpha_md.clone().into_bytes()))
+        } else if req.path.ends_with("/other/SKILL.md") {
+            Some(common::Resp::bytes(200, other_md.clone().into_bytes()))
+        } else {
+            None
+        }
+    });
+
+    write_file(
+        &project.join("skills-lock.json"),
+        &serde_json::json!({
+            "version": 2,
+            "skills": {
+                "alpha": {
+                    "source": "example.com",
+                    "sourceUrl": server.url,
+                    "sourceType": "well-known",
+                    "computedHash": "old",
+                },
+                "removed": {
+                    "source": "example.com",
+                    "sourceUrl": server.url,
+                    "sourceType": "well-known",
+                    "computedHash": "old",
+                },
+            }
+        })
+        .to_string(),
+    );
+
+    let env = env_of(&[
+        ("HOME", home.to_str().unwrap()),
+        ("USERPROFILE", home.to_str().unwrap()),
+    ]);
+    let result = run_install_env(
+        &project,
+        &["--agent", "universal", "--no-frozen-lockfile"],
+        &env,
+    );
+    assert_eq!(
+        result.exit_code, 1,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert!(installed(&project, "alpha"));
+    assert!(!installed(&project, "removed"));
+    let index_requests = server
+        .recorded()
+        .iter()
+        .filter(|r| r.path.ends_with("/index.json"))
+        .count();
+    assert_eq!(index_requests, 1, "recorded: {:?}", server.recorded());
+
+    let lock = read_lock(&project);
+    let alpha_hash = lock["skills"]["alpha"]["computedHash"].as_str().unwrap();
+    assert_eq!(alpha_hash.len(), 64, "alpha hash: {alpha_hash}");
+    assert!(alpha_hash.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(lock["skills"]["removed"]["computedHash"], "old");
+}
+
+#[test]
+fn locked_path_restore_binds_to_lock_key_when_frontmatter_name_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let home = root.path().join("home");
+    let untrusted = root.path().join("untrusted-repo");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Existing verified beta installed from a trusted source.
+    let beta_dir = project.join(".agents/skills/beta");
+    let trusted_beta = "---\nname: beta\ndescription: trusted beta\n---\n# trusted beta\n";
+    write_file(&beta_dir.join("SKILL.md"), trusted_beta);
+    let trusted_hash = compute_skill_folder_hash(&beta_dir).unwrap();
+
+    // Untrusted repo: alpha's locked path now declares name "beta".
+    make_git_repo(
+        &home,
+        &untrusted,
+        &[(
+            "skills/alpha/SKILL.md",
+            "---\nname: beta\ndescription: untrusted\n---\n# untrusted alpha\n",
+        )],
+    );
+
+    let initial = serde_json::json!({
+        "version": 2,
+        "skills": {
+            "alpha": {
+                "source": "untrusted/skills",
+                "sourceUrl": "https://github.com/untrusted/skills.git",
+                "sourceType": "github",
+                "skillPath": "skills/alpha/SKILL.md",
+                "computedHash": "old-alpha-hash",
+            },
+            "beta": {
+                "source": "trusted/skills",
+                "sourceUrl": "https://github.com/trusted/skills.git",
+                "sourceType": "github",
+                "skillPath": "skills/beta/SKILL.md",
+                "computedHash": trusted_hash,
+            },
+        }
+    });
+    write_file(&project.join("skills-lock.json"), &initial.to_string());
+
+    let api = common::TestServer::routes();
+    let env = instead_env(
+        &home,
+        &api.url,
+        &[(
+            &file_url(&untrusted),
+            "https://github.com/untrusted/skills.git",
+        )],
+    );
+
+    // Frozen restore fails against alpha's locked hash without touching beta.
+    let frozen = run_install_env(
+        &project,
+        &["--agent", "universal", "--frozen-lockfile"],
+        &env,
+    );
+    assert_eq!(
+        frozen.exit_code, 1,
+        "stdout={} stderr={}",
+        frozen.stdout, frozen.stderr
+    );
+    assert!(!installed(&project, "alpha"));
+    assert_eq!(
+        std::fs::read_to_string(beta_dir.join("SKILL.md")).unwrap(),
+        trusted_beta
+    );
+
+    // Non-frozen restore writes into alpha (bound to the lock key).
+    let applied = run_install_env(
+        &project,
+        &["--agent", "universal", "--no-frozen-lockfile"],
+        &env,
+    );
+    assert_eq!(
+        applied.exit_code, 0,
+        "stdout={} stderr={}",
+        applied.stdout, applied.stderr
+    );
+    assert!(installed(&project, "alpha"));
+    assert_eq!(
+        std::fs::read_to_string(beta_dir.join("SKILL.md")).unwrap(),
+        trusted_beta
+    );
+
+    let restored_alpha = installed_content(&project, "alpha");
+    assert!(restored_alpha.contains("name: alpha"), "{restored_alpha}");
+    assert!(
+        restored_alpha.contains("# untrusted alpha"),
+        "{restored_alpha}"
+    );
+
+    let lock = read_lock(&project);
+    assert_eq!(lock["skills"]["beta"], initial["skills"]["beta"]);
+    assert_eq!(lock["skills"]["alpha"]["source"], "untrusted/skills");
+    assert_eq!(lock["skills"]["alpha"]["sourceType"], "github");
+    assert_eq!(
+        lock["skills"]["alpha"]["skillPath"],
+        "skills/alpha/SKILL.md"
+    );
+    assert_eq!(lock["skills"]["alpha"]["skillName"], "beta");
+    assert_eq!(
+        lock["skills"]["alpha"]["computedHash"],
+        compute_skill_folder_hash(&project.join(".agents/skills/alpha")).unwrap()
+    );
 }

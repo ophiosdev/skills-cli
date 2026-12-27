@@ -12,7 +12,7 @@ fn imports_registry_without_eager_filesystem_observable_contract() {
     assert!(ids.contains(&AgentType::Openclaw));
     let openclaw = get_agent(AgentType::Openclaw).unwrap();
     assert_eq!(openclaw.display_name, "OpenClaw");
-    assert_eq!(openclaw.skills_dir, "skills");
+    assert_eq!(openclaw.skills_dir, ".agents/skills");
     let home = tempfile::tempdir().unwrap();
     assert_eq!(
         get_openclaw_global_skills_dir(Some(home.path())),
@@ -318,18 +318,18 @@ fn resolves_environment_dependent_global_directories() {
     let xdg = std::env::temp_dir().join("dynamic-xdg");
     std::env::set_var("XDG_CONFIG_HOME", &xdg);
     assert_eq!(
-        get_agent(AgentType::Opencode)
+        get_agent(AgentType::Universal)
             .unwrap()
             .global_skills_dir
             .as_deref()
             .map(Path::new),
-        Some(xdg.join(format!("opencode{MAIN_SEPARATOR}skills"))).as_deref()
+        Some(xdg.join(format!("agents{MAIN_SEPARATOR}skills"))).as_deref()
     );
     assert_eq!(
         get_agent_skills_dir_map(true, None)
-            .get(&AgentType::Opencode)
+            .get(&AgentType::Universal)
             .map(Path::new),
-        Some(xdg.join(format!("opencode{MAIN_SEPARATOR}skills"))).as_deref()
+        Some(xdg.join(format!("agents{MAIN_SEPARATOR}skills"))).as_deref()
     );
     for (key, value) in [
         ("CLAUDE_CONFIG_DIR", old_claude),
@@ -398,4 +398,157 @@ fn exposes_agent_capability_helpers() {
             ))
         )]
     );
+}
+
+// upstream #3126/#3129: universal `.agents/skills` preference + legacy dirs.
+#[test]
+fn prefers_universal_skills_paths_and_keeps_legacy_dirs_discoverable() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let saved: Vec<(&str, Option<std::ffi::OsString>)> = ["HOME", "USERPROFILE", "GROK_HOME"]
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect();
+    std::env::set_var("HOME", &home);
+    std::env::set_var("USERPROFILE", &home);
+    std::env::remove_var("GROK_HOME");
+
+    let global_of = |ty: AgentType| -> PathBuf {
+        PathBuf::from(get_agent(ty).unwrap().global_skills_dir.unwrap())
+    };
+    let agents_dir = home.join(".agents/skills");
+
+    let goose = get_agent(AgentType::Goose).unwrap();
+    assert_eq!(goose.skills_dir, ".agents/skills");
+    assert_eq!(PathBuf::from(goose.global_skills_dir.unwrap()), agents_dir);
+    assert!(is_universal_agent(AgentType::Goose));
+    assert!(reads_canonical_globally(AgentType::Goose));
+    assert!(AGENT_PROJECT_SKILL_DIRS.contains(&".goose/skills"));
+
+    assert_eq!(global_of(AgentType::Cursor), agents_dir);
+    assert_eq!(global_of(AgentType::AntigravityCli), agents_dir);
+    assert!(reads_canonical_globally(AgentType::AntigravityCli));
+    assert_eq!(
+        global_of(AgentType::Antigravity),
+        home.join(".gemini/config/skills")
+    );
+    assert!(!reads_canonical_globally(AgentType::Antigravity));
+
+    // XDG-backed universal fallback uses ~/.config across platforms.
+    let universal_dir = global_of(AgentType::Universal);
+    assert_eq!(universal_dir, home.join(".config/agents/skills"));
+    let universal_str = universal_dir.to_string_lossy();
+    assert!(!universal_str.contains("Library"));
+    assert!(!universal_str.contains("Preferences"));
+    assert!(!universal_str.contains("AppData"));
+
+    // Global-only universal agents read ~/.agents/skills globally, native project paths locally.
+    let cwd = temp.path().join("proj");
+    for (ty, project_dir) in [
+        (AgentType::Forgecode, ".forge/skills"),
+        (AgentType::Jazz, ".jazz/skills"),
+    ] {
+        assert!(!is_universal_agent(ty));
+        assert!(reads_canonical_globally(ty));
+        assert_eq!(
+            skills::agents::installer::get_agent_base_dir(ty, true, Some(&cwd), None),
+            agents_dir
+        );
+        assert_eq!(
+            skills::agents::installer::get_agent_base_dir(ty, false, Some(&cwd), None),
+            cwd.join(project_dir)
+        );
+    }
+
+    // Local-only universal agents: universal project dir, native global dir.
+    for ty in [
+        AgentType::Cortex,
+        AgentType::HermesAgent,
+        AgentType::Ona,
+        AgentType::Openclaw,
+    ] {
+        assert!(is_universal_agent(ty), "{}", ty.as_str());
+        assert!(!reads_canonical_globally(ty), "{}", ty.as_str());
+    }
+
+    // Replit has no filesystem global skills directory.
+    assert!(!supports_global_install(AgentType::Replit));
+    assert!(!reads_canonical_globally(AgentType::Replit));
+
+    for legacy_dir in [
+        ".augment/skills",
+        ".autohand/skills",
+        ".codestudio/skills",
+        ".commandcode/skills",
+        ".cortex/skills",
+        ".crush/skills",
+        ".devin/skills",
+        ".grok/skills",
+        ".hermes/skills",
+        ".junie/skills",
+        ".kimchi/skills",
+        ".kiro/skills",
+        ".mcpjam/skills",
+        ".minimax/skills",
+        ".mux/skills",
+        ".ona/skills",
+        ".openhands/skills",
+        ".pochi/skills",
+        ".posit/assistant/skills",
+        ".qoder/skills",
+        ".qwen/skills",
+        ".reasonix/skills",
+        ".roo/skills",
+        ".rovodev/skills",
+        ".tabnine/agent/skills",
+        ".vibe/skills",
+        ".windsurf/skills",
+        ".zcode/skills",
+    ] {
+        assert!(
+            AGENT_PROJECT_SKILL_DIRS.contains(&legacy_dir),
+            "{legacy_dir}"
+        );
+    }
+
+    for ty in [
+        AgentType::Zcode,
+        AgentType::Kimchi,
+        AgentType::MinimaxCode,
+        AgentType::PositAssistant,
+    ] {
+        let agent = get_agent(ty).unwrap();
+        assert_eq!(agent.skills_dir, ".agents/skills", "{}", ty.as_str());
+        assert_eq!(
+            PathBuf::from(agent.global_skills_dir.unwrap()),
+            agents_dir,
+            "{}",
+            ty.as_str()
+        );
+    }
+
+    let grok = get_agent(AgentType::Grok).unwrap();
+    assert_eq!(grok.skills_dir, ".agents/skills");
+    assert_eq!(PathBuf::from(grok.global_skills_dir.unwrap()), agents_dir);
+
+    // upstream #3129: Qoder CN moves to the universal directory.
+    let qoder_cn = get_agent(AgentType::QoderCn).unwrap();
+    assert_eq!(qoder_cn.skills_dir, ".agents/skills");
+    assert_eq!(
+        PathBuf::from(qoder_cn.global_skills_dir.unwrap()),
+        agents_dir
+    );
+    assert!(is_universal_agent(AgentType::QoderCn));
+    assert!(reads_canonical_globally(AgentType::QoderCn));
+    assert!(!get_visible_universal_agents().contains(&AgentType::QoderCn));
+    assert!(AGENT_PROJECT_SKILL_DIRS.contains(&".qoder/skills"));
+
+    for (key, value) in saved {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
 }

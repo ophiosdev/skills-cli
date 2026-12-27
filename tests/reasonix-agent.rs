@@ -20,6 +20,7 @@ fn uses_reasonix_home_path_on_linux_and_darwin_with_appdata_set() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let roaming = root.path().join("roaming");
+    std::fs::create_dir_all(home.join(".reasonix")).unwrap();
     let _env = EnvGuard::set(&[
         ("HOME", Some(lossy(&home))),
         ("USERPROFILE", Some(lossy(&home))),
@@ -29,12 +30,15 @@ fn uses_reasonix_home_path_on_linux_and_darwin_with_appdata_set() {
     let agent = get_agent(AgentType::Reasonix).unwrap();
     assert_eq!(
         Path::new(&agent.skills_dir),
-        Path::new(&format!(".reasonix{MAIN_SEPARATOR}skills"))
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
     );
     assert_eq!(
         agent.global_skills_dir,
-        Some(lossy(&home.join(".reasonix").join("skills")))
+        Some(lossy(&home.join(".agents").join("skills")))
     );
+    assert!(detect_installed_agents(None)
+        .unwrap()
+        .contains(&AgentType::Reasonix));
 }
 
 #[cfg(windows)]
@@ -53,7 +57,7 @@ fn uses_windows_roaming_directory_and_detects_installation() {
     let agent = get_agent(AgentType::Reasonix).unwrap();
     assert_eq!(
         agent.global_skills_dir,
-        Some(lossy(&roaming.join("reasonix").join("skills")))
+        Some(lossy(&home.join(".agents").join("skills")))
     );
     assert!(detect_installed_agents(None)
         .unwrap()
@@ -71,17 +75,15 @@ fn falls_back_to_appdata_roaming_when_appdata_blank_on_windows() {
         ("REASONIX_HOME", Some(String::new())),
         ("APPDATA", Some("   ".to_string())),
     ]);
+    std::fs::create_dir_all(home.join("AppData").join("Roaming").join("reasonix")).unwrap();
     let agent = get_agent(AgentType::Reasonix).unwrap();
     assert_eq!(
         agent.global_skills_dir,
-        Some(lossy(
-            &home
-                .join("AppData")
-                .join("Roaming")
-                .join("reasonix")
-                .join("skills")
-        ))
+        Some(lossy(&home.join(".agents").join("skills")))
     );
+    assert!(detect_installed_agents(None)
+        .unwrap()
+        .contains(&AgentType::Reasonix));
 }
 
 fn installs_into_reasonix_home() {
@@ -106,8 +108,15 @@ fn installs_into_reasonix_home() {
         ("APPDATA", Some(lossy(&roaming))),
     ]);
     let agent = get_agent(AgentType::Reasonix).unwrap();
-    assert_eq!(agent.global_skills_dir, Some(lossy(&custom.join("skills"))));
+    assert_eq!(
+        agent.global_skills_dir,
+        Some(lossy(&home.join(".agents").join("skills")))
+    );
     assert!(!detect_installed_agents(None)
+        .unwrap()
+        .contains(&AgentType::Reasonix));
+    std::fs::create_dir_all(&custom).unwrap();
+    assert!(detect_installed_agents(None)
         .unwrap()
         .contains(&AgentType::Reasonix));
     let installed = install_skill_for_agent(
@@ -120,7 +129,10 @@ fn installs_into_reasonix_home() {
         },
     )
     .unwrap();
-    assert_eq!(installed, custom.join("skills").join("review"));
+    assert_eq!(
+        installed,
+        home.join(".agents").join("skills").join("review")
+    );
     assert_eq!(
         std::fs::read_to_string(installed.join("SKILL.md")).unwrap(),
         content

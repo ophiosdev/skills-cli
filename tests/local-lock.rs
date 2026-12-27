@@ -700,3 +700,172 @@ fn independent_lock_additions_produce_valid_merge_friendly_json() {
     assert!(b["skills"]["skill-b"]["computedHash"].is_string());
     assert!(a["skills"]["skill-a"].get("installedAt").is_none());
 }
+
+// upstream #3221: stale-lock recovery serialization + token-checked release.
+fn set_mtime_old(path: &Path) {
+    let file = std::fs::OpenOptions::new().read(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
+#[test]
+fn stale_lock_recovery_is_serialized_and_replacement_lock_survives_release() {
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("skills-lock.json");
+    let mutex_path = PathBuf::from(format!("{}.lock", target.display()));
+    let io_err =
+        |e: std::io::Error| skills::diagnostics::Diagnostic::new("SKILLS_IO_ERROR", e.to_string());
+
+    fs::write(&mutex_path, "crashed:0").unwrap();
+    set_mtime_old(&mutex_path);
+
+    let active = Arc::new(Mutex::new((0usize, 0usize)));
+    let mut handles = Vec::new();
+    for _ in 0..6 {
+        let target = target.clone();
+        let active = active.clone();
+        handles.push(std::thread::spawn(move || {
+            skills::lock::file::with_file_lock(&target, || {
+                {
+                    let mut guard = active.lock().unwrap();
+                    guard.0 += 1;
+                    guard.1 = guard.1.max(guard.0);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                active.lock().unwrap().0 -= 1;
+                Ok(())
+            })
+            .unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(active.lock().unwrap().1, 1, "at most one holder at a time");
+    let leftovers: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+
+    // A holder whose lock file was replaced by another token must not delete it on release.
+    skills::lock::file::with_file_lock(&target, || {
+        fs::write(&mutex_path, "other-holder:token").map_err(io_err)
+    })
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(&mutex_path).unwrap(),
+        "other-holder:token"
+    );
+    fs::remove_file(&mutex_path).unwrap();
+
+    // Stale non-file recover path: acquire+release stay fast and leave it in place.
+    let recover_dir = PathBuf::from(format!("{}.recover", mutex_path.display()));
+    fs::create_dir_all(&recover_dir).unwrap();
+    set_mtime_old(&recover_dir);
+    let started = std::time::Instant::now();
+    skills::lock::file::with_file_lock(&target, || Ok(())).unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "took {:?}",
+        started.elapsed()
+    );
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["skills-lock.json.lock.recover".to_string()]);
+    fs::remove_dir_all(&recover_dir).unwrap();
+
+    // Stale non-file mutex path: busy error, no hang.
+    fs::create_dir_all(&mutex_path).unwrap();
+    set_mtime_old(&mutex_path);
+    assert!(skills::lock::file::with_file_lock(&target, || Ok(())).is_err());
+}
+
+#[test]
+fn v1_migration_persist_races_with_concurrent_add() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(
+        &dir.path().join("skills-lock.json"),
+        r#"{"version":1,"skills":{"alpha":{"source":"org/alpha","sourceType":"github","computedHash":"old-hash"}}}"#,
+    );
+    let dir_path = dir.path().to_path_buf();
+    let reader = {
+        let dir_path = dir_path.clone();
+        std::thread::spawn(move || read_local_lock(Some(&dir_path), true).unwrap())
+    };
+    let writer = std::thread::spawn(move || {
+        add_skill_to_local_lock(
+            "beta",
+            &entry("org/beta", "github", "hash-beta"),
+            Some(&dir_path),
+        )
+        .unwrap();
+    });
+    reader.join().unwrap();
+    writer.join().unwrap();
+
+    let lock: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("skills-lock.json")).unwrap())
+            .unwrap();
+    assert_eq!(lock["version"], 2);
+    let mut keys: Vec<&str> = lock["skills"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    keys.sort();
+    assert_eq!(keys, vec!["alpha", "beta"]);
+}
+
+// upstream #2544: batched addSkillsToLocalLock skip-write when unchanged.
+#[test]
+fn add_skills_batch_writes_once_and_skips_when_unchanged() {
+    use skills::lock::local::add_skills_to_local_lock;
+    let dir = tempfile::tempdir().unwrap();
+    let local_source = dir.path().join("skills/a");
+
+    let wrote = add_skills_to_local_lock(
+        &[
+            ("skill-a".to_string(), entry("org/a", "github", "aaa")),
+            (
+                "local-a".to_string(),
+                entry(&local_source.to_string_lossy(), "local", "bbb"),
+            ),
+            ("__proto__".to_string(), entry("org/p", "github", "ppp")),
+        ],
+        Some(dir.path()),
+    )
+    .unwrap();
+    assert!(wrote);
+
+    let lock: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("skills-lock.json")).unwrap())
+            .unwrap();
+    assert!(lock["skills"]
+        .as_object()
+        .unwrap()
+        .contains_key("__proto__"));
+    assert_eq!(lock["skills"]["__proto__"]["source"], "org/p");
+
+    let before = fs::read_to_string(dir.path().join("skills-lock.json")).unwrap();
+    let wrote_again = add_skills_to_local_lock(
+        &[
+            ("skill-a".to_string(), entry("org/a", "github", "aaa")),
+            (
+                "local-a".to_string(),
+                entry(&local_source.to_string_lossy(), "local", "bbb"),
+            ),
+        ],
+        Some(dir.path()),
+    )
+    .unwrap();
+    assert!(!wrote_again);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("skills-lock.json")).unwrap(),
+        before
+    );
+}

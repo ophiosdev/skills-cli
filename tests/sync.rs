@@ -805,14 +805,14 @@ fn linking_copies_with_copy_flag() {
 }
 
 #[test]
-fn linking_creates_named_agent_directory_with_copy_windsurf() {
+fn linking_creates_named_agent_directory_with_copy_trae() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
-    declare_package_skill(dir, "my-lib", "windsurf-copy");
-    cli(dir, &["sync", "-y", "-a", "windsurf", "--copy"]);
+    declare_package_skill(dir, "my-lib", "trae-copy");
+    cli(dir, &["sync", "-y", "-a", "trae", "--copy"]);
     assert!(dir
         .join(format!(
-            ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}windsurf-copy{MAIN_SEPARATOR}SKILL.md"
+            ".trae{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}trae-copy{MAIN_SEPARATOR}SKILL.md"
         ))
         .exists());
 }
@@ -975,15 +975,17 @@ fn cleanup_removes_copies_made_with_copy() {
 }
 
 #[test]
-fn cleanup_keeps_skills_folder_sync_did_not_write() {
+fn cleanup_keeps_an_eve_copy_the_user_edited() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
-    sync_then_remove_dependency(dir, &[]);
-    let own = dir.join(format!("skills{MAIN_SEPARATOR}gone"));
-    write_skill(&own, "gone");
-    write_file(&own.join("notes.md"), "my work");
+    sync_then_remove_dependency(dir, &["-a", "eve"]);
+    let eve_copy = dir.join(format!("agent{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"));
+    write_file(&eve_copy.join("notes.md"), "my work");
     let result = sync(dir, &[]);
-    assert_eq!(fs::read_to_string(own.join("notes.md")).unwrap(), "my work");
+    assert_eq!(
+        fs::read_to_string(eve_copy.join("notes.md")).unwrap(),
+        "my work"
+    );
     assert!(
         result.stderr.contains("SKILLS_REMOVE_UNMANAGED_DIR_KEPT"),
         "{}",
@@ -995,15 +997,17 @@ fn cleanup_keeps_skills_folder_sync_did_not_write() {
 }
 
 #[test]
-fn cleanup_removes_unmodified_copy_sync_made_in_skills_folder() {
+fn cleanup_removes_unmodified_copy_sync_made_in_data_skills_folder() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
-    sync_then_remove_dependency(dir, &["-a", "openclaw", "--copy"]);
-    assert!(is_real_dir(
-        &dir.join(format!("skills{MAIN_SEPARATOR}gone"))
-    ));
+    sync_then_remove_dependency(dir, &["-a", "astrbot", "--copy"]);
+    assert!(is_real_dir(&dir.join(format!(
+        "data{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"
+    ))));
     sync(dir, &[]);
-    assert!(!dir.join(format!("skills{MAIN_SEPARATOR}gone")).exists());
+    assert!(!dir
+        .join(format!("data{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}gone"))
+        .exists());
 }
 
 #[test]
@@ -2466,9 +2470,9 @@ fn gitignore_preserves_teammate_agent_entries_for_active_skills() {
         ]
         .join("\n"),
     );
-    fs::create_dir_all(dir.join(".windsurf")).unwrap();
+    fs::create_dir_all(dir.join(".aider-desk")).unwrap();
     declare_package_skill(dir, "my-lib", "helper");
-    let result = cli(dir, &["sync", "-y", "-a", "windsurf"]);
+    let result = cli(dir, &["sync", "-y", "-a", "aider-desk"]);
     assert_ok(&result);
     assert_eq!(
         fs::read_to_string(dir.join(".gitignore")).unwrap(),
@@ -2477,8 +2481,8 @@ fn gitignore_preserves_teammate_agent_entries_for_active_skills() {
             "",
             "# skills:start",
             "/.agents/skills/helper",
+            "/.aider-desk/skills/helper",
             "/.claude/skills/helper",
-            "/.windsurf/skills/helper",
             "# skills:end",
             "",
         ]

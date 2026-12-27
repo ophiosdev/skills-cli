@@ -68,14 +68,14 @@ fn install(
 #[test]
 fn antigravity_does_not_read_canonical_dir_globally() {
     assert!(!reads_canonical_globally(AgentType::Antigravity));
-    assert!(!reads_canonical_globally(AgentType::AntigravityCli));
+    assert!(reads_canonical_globally(AgentType::AntigravityCli));
     assert!(reads_canonical_globally(AgentType::Codex));
     assert!(reads_canonical_globally(AgentType::GithubCopilot));
 }
 
 #[test]
 fn copies_to_gemini_config_when_installed_alone() {
-    let (_root, home, result) = install(&["antigravity-cli"], &[], &[]);
+    let (_root, home, result) = install(&["antigravity"], &[], &[]);
     assert_ok(&result);
     let target = home.join(format!(
         ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
@@ -85,6 +85,21 @@ fn copies_to_gemini_config_when_installed_alone() {
         .unwrap()
         .file_type()
         .is_symlink());
+}
+
+#[test]
+fn installs_antigravity_cli_into_agents_skills_globally() {
+    let (_root, home, result) = install(&["antigravity-cli"], &[], &[]);
+    assert_ok(&result);
+    let target = home.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+    ));
+    assert!(target.join("SKILL.md").exists());
+    assert!(!home
+        .join(format!(
+            ".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill"
+        ))
+        .exists());
 }
 
 #[test]

@@ -9,22 +9,25 @@ use common::EnvGuard;
 #[test]
 fn uses_grok_project_and_global_skills_paths() {
     let grok_home = tempfile::tempdir().unwrap();
-    let _env = EnvGuard::set(&[(
-        "GROK_HOME",
-        Some(grok_home.path().to_string_lossy().into_owned()),
-    )]);
+    let grok_home_str = grok_home.path().to_string_lossy().into_owned();
+    let _env = EnvGuard::set(&[
+        ("GROK_HOME", Some(grok_home_str.clone())),
+        ("HOME", Some(grok_home_str.clone())),
+        ("USERPROFILE", Some(grok_home_str)),
+    ]);
     let agent = get_agent(AgentType::Grok).unwrap();
     assert_eq!(agent.name, "grok");
     assert_eq!(agent.display_name, "Grok Build");
     assert_eq!(
         Path::new(&agent.skills_dir),
-        Path::new(&format!(".grok{MAIN_SEPARATOR}skills"))
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
     );
     assert_eq!(
         agent.global_skills_dir,
         Some(
             grok_home
                 .path()
+                .join(".agents")
                 .join("skills")
                 .to_string_lossy()
                 .into_owned()

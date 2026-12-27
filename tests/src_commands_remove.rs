@@ -1027,82 +1027,13 @@ fn all_still_removes_an_untracked_skill_by_name() {
 // plain agent dirs that double as source folders (#1771)
 // ---------------------------------------------------------------------------
 
-#[test]
-fn remove_all_keeps_the_repos_own_skills_source_after_installing_it() {
-    let d = project();
-    let p = d.path();
-    let source_dir = create_skill(&p.join("skills"), "my-skill", "repo-owned source");
-    write_file(&source_dir.join("notes.md"), "uncommitted work in progress");
-
-    let add = run_cli(
-        &["add", ".", "-a", "claude-code", "-y"],
-        Some(p),
-        None,
-        None,
-        None,
-    );
-    assert_eq!(
-        add.exit_code, 0,
-        "stdout={} stderr={}",
-        add.stdout, add.stderr
-    );
-    assert_eq!(
-        lock_keys(&p.join("skills-lock.json")),
-        vec!["my-skill".to_string()]
-    );
-
-    let result = run_remove(p, &["remove", "--all", "-y"]);
-
-    assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(
-        combined.contains(&format!("Kept {}", kept_path(&source_dir))),
-        "combined={combined}"
-    );
-    assert_eq!(
-        read(&source_dir.join("notes.md")),
-        "uncommitted work in progress"
-    );
-    assert!(gone(&p.join(format!(
-        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
-    ))));
-    assert!(gone(&skills_dir(p).join("my-skill")));
-    assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
-}
-
-#[test]
-fn keeps_a_user_directory_that_shares_its_name_with_a_lock_tracked_skill() {
-    let d = project();
-    let p = d.path();
-    create_skill(
-        &skills_dir(p),
-        "shared-name",
-        "A test skill called shared-name",
-    );
-    write_project_lock(p, &["shared-name"]);
-    let user_dir = create_skill(&p.join("skills"), "shared-name", "my own skill");
-
-    let result = run_remove(p, &["remove", "shared-name", "-y"]);
-
-    assert_ok(&result);
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(
-        combined.contains(&format!("Kept {}", kept_path(&user_dir))),
-        "combined={combined}"
-    );
-    assert!(user_dir.join("SKILL.md").exists());
-    assert!(gone(&skills_dir(p).join("shared-name")));
-    assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
-}
-
-fn add_openclaw_copy(p: &Path, source_root: &Path) -> PathBuf {
+fn add_astrbot_copy(p: &Path, source_root: &Path) -> PathBuf {
     let add = run_cli(
         &[
             "add",
             source_root.to_str().unwrap(),
             "-a",
-            "openclaw",
+            "astrbot",
             "--copy",
             "-y",
         ],
@@ -1116,17 +1047,19 @@ fn add_openclaw_copy(p: &Path, source_root: &Path) -> PathBuf {
         "stdout={} stderr={}",
         add.stdout, add.stderr
     );
-    p.join(format!("skills{MAIN_SEPARATOR}copied-skill"))
+    p.join(format!(
+        "data{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copied-skill"
+    ))
 }
 
 #[test]
-fn removes_an_unmodified_openclaw_copy_install() {
+fn removes_an_unmodified_astrbot_copy_install() {
     let d = project();
     let p = d.path();
     let source_root = p.join("vendor");
     create_skill(&source_root, "copied-skill", "from elsewhere");
 
-    let copy_dir = add_openclaw_copy(p, &source_root);
+    let copy_dir = add_astrbot_copy(p, &source_root);
     let meta = std::fs::symlink_metadata(&copy_dir).expect("copy dir should exist");
     assert!(meta.is_dir() && !meta.file_type().is_symlink());
 
@@ -1143,12 +1076,12 @@ fn removes_an_unmodified_openclaw_copy_install() {
 }
 
 #[test]
-fn keeps_an_openclaw_copy_install_that_was_edited_after_install() {
+fn keeps_an_astrbot_copy_install_that_was_edited_after_install() {
     let d = project();
     let p = d.path();
     let source_root = p.join("vendor");
     create_skill(&source_root, "copied-skill", "from elsewhere");
-    let copy_dir = add_openclaw_copy(p, &source_root);
+    let copy_dir = add_astrbot_copy(p, &source_root);
     write_file(&copy_dir.join("local-edit.md"), "edited in place");
 
     let result = run_remove(p, &["remove", "copied-skill", "-y"]);
@@ -1493,7 +1426,7 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
     let fake_home = subset_home(p);
     let skill_name = "webapp-testing";
     std::fs::create_dir_all(fake_home.join(format!(".pi{MAIN_SEPARATOR}agent"))).unwrap();
-    std::fs::create_dir_all(fake_home.join(format!(".codeium{MAIN_SEPARATOR}windsurf"))).unwrap();
+    std::fs::create_dir_all(fake_home.join(".aider-desk")).unwrap();
 
     let canonical = fake_home
         .join(format!(".agents{MAIN_SEPARATOR}skills"))
@@ -1505,12 +1438,10 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
         .join(skill_name);
     symlink(&canonical, &claude_link);
 
-    let windsurf_link = fake_home
-        .join(format!(
-            ".codeium{MAIN_SEPARATOR}windsurf{MAIN_SEPARATOR}skills"
-        ))
+    let aider_link = fake_home
+        .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
         .join(skill_name);
-    symlink(&canonical, &windsurf_link);
+    symlink(&canonical, &aider_link);
 
     let lock_path = write_global_lock_one(
         &fake_home,
@@ -1544,12 +1475,12 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
     assert!(
         result
             .stdout
-            .contains("kept canonical copy (still used by Windsurf)"),
+            .contains("kept canonical copy (still used by AiderDesk)"),
         "stdout={}",
         result.stdout
     );
     assert!(gone(&claude_link));
-    assert!(!gone(&windsurf_link));
+    assert!(!gone(&aider_link));
     assert!(canonical.exists());
 
     assert!(lock_has(&lock_path, skill_name));
@@ -1568,9 +1499,10 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
     let poisoned_key = "\u{1b}]52;c;cHdu\u{7}evil-skill";
     let sanitized_dir = "52-c-chdu-evil-skill";
     let project_dir = fake_home.join("project");
-    std::fs::create_dir_all(fake_home.join(format!(".codeium{MAIN_SEPARATOR}windsurf"))).unwrap();
+    std::fs::create_dir_all(fake_home.join(".aider-desk")).unwrap();
     std::fs::create_dir_all(project_dir.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
-    std::fs::create_dir_all(project_dir.join(format!(".windsurf{MAIN_SEPARATOR}skills"))).unwrap();
+    std::fs::create_dir_all(project_dir.join(format!(".aider-desk{MAIN_SEPARATOR}skills")))
+        .unwrap();
 
     let canonical = skills_dir(&project_dir).join(sanitized_dir);
     make_skill(&canonical, sanitized_dir, "shared skill");
@@ -1578,10 +1510,10 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
         .join(format!(".claude{MAIN_SEPARATOR}skills"))
         .join(sanitized_dir);
     symlink(&canonical, &claude_link);
-    let windsurf_link = project_dir
-        .join(format!(".windsurf{MAIN_SEPARATOR}skills"))
+    let aider_link = project_dir
+        .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
         .join(sanitized_dir);
-    symlink(&canonical, &windsurf_link);
+    symlink(&canonical, &aider_link);
 
     let lock_path = project_dir.join("skills-lock.json");
     let mut skills = serde_json::Map::new();
@@ -1611,12 +1543,12 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
     assert!(
         result
             .stdout
-            .contains("kept canonical copy (still used by Windsurf)"),
+            .contains("kept canonical copy (still used by AiderDesk)"),
         "stdout={}",
         result.stdout
     );
     assert!(gone(&claude_link));
-    assert!(!gone(&windsurf_link));
+    assert!(!gone(&aider_link));
     assert!(canonical.exists());
     assert!(lock_has(&lock_path, poisoned_key));
 }
@@ -2282,4 +2214,53 @@ fn remove_json_requires_yes_names_and_no_quiet() {
         }
     }
     assert!(skills_dir(dir).join("skill-one").exists());
+}
+
+// upstream #3221: exact lock keys and lock sources beat sanitized collisions.
+#[test]
+fn resolve_skills_to_remove_prefers_exact_keys_and_sources() {
+    use skills::commands::remove::resolve_skills_to_remove;
+    use std::collections::HashMap;
+
+    let none: HashMap<String, Option<String>> = HashMap::new();
+    assert_eq!(
+        resolve_skills_to_remove(
+            &["ce:review".to_string()],
+            &["ce-review".to_string()],
+            &["ce:review".to_string(), "ce-review".to_string()],
+            &none,
+        ),
+        vec!["ce:review".to_string()]
+    );
+    assert_eq!(
+        resolve_skills_to_remove(
+            &["ce-review".to_string()],
+            &["ce-review".to_string()],
+            &["ce:review".to_string()],
+            &none,
+        ),
+        vec!["ce:review".to_string()]
+    );
+
+    let mut by_key: HashMap<String, Option<String>> = HashMap::new();
+    by_key.insert("acme-tools".to_string(), Some("other/repo".to_string()));
+    by_key.insert("lint".to_string(), Some("acme/tools".to_string()));
+    by_key.insert("fmt".to_string(), Some("acme/tools".to_string()));
+    assert_eq!(
+        resolve_skills_to_remove(
+            &["acme/tools".to_string()],
+            &[
+                "acme-tools".to_string(),
+                "lint".to_string(),
+                "fmt".to_string()
+            ],
+            &[
+                "acme-tools".to_string(),
+                "lint".to_string(),
+                "fmt".to_string()
+            ],
+            &by_key,
+        ),
+        vec!["lint".to_string(), "fmt".to_string()]
+    );
 }

@@ -480,3 +480,58 @@ fn looks_up_a_renamed_skill_by_its_source_name() {
         ]
     );
 }
+
+// upstream #3228: critical findings block non-interactive runs without
+// explicit --yes; high/medium findings only warn.
+#[test]
+fn confirm_blocks_critical_findings_without_explicit_yes() {
+    use skills::security::audit::confirm_flagged_skill;
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = SavedEnv::capture(ENV_KEYS);
+    let compact = json!({
+        "alpha": {"snyk": ts_audit("critical", None)},
+        "beta": {"snyk": ts_audit("high", None)}
+    })
+    .to_string();
+    let (base, _requests) = spawn_capture_server(
+        HashMap::from([("acme/skills".to_string(), Vis::Public)]),
+        compact,
+        HashMap::new(),
+    );
+    audit_env(&saved, &base);
+
+    let flagged = flagged_for(&[(parse("acme/skills"), vec![skill("alpha"), skill("beta")])]);
+    assert_eq!(flagged.len(), 2, "flagged={flagged:?}");
+    let (critical, high) = (&flagged[0], &flagged[1]);
+    assert_eq!(critical.findings[0].severity, "critical");
+
+    // Critical + non-prompt + no explicit yes -> SKILLS_AUDIT_BLOCKED.
+    let err = confirm_flagged_skill(
+        Some(critical),
+        false,
+        false,
+        "Install the update for {} anyway?",
+        &|_| {},
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "SKILLS_AUDIT_BLOCKED");
+    let rendered = skills::diagnostics::format_error(&err);
+    assert!(
+        rendered.contains("Blocked due to critical security audit findings on skills.sh: alpha"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Review the findings at https://skills.sh/acme/skills/alpha."),
+        "{rendered}"
+    );
+
+    // Explicit yes proceeds; high-only findings proceed with warning only.
+    assert!(
+        confirm_flagged_skill(Some(critical), false, true, "Install {} anyway?", &|_| {}).unwrap()
+    );
+    assert!(
+        confirm_flagged_skill(Some(high), false, false, "Install {} anyway?", &|_| {}).unwrap()
+    );
+    assert!(confirm_flagged_skill(None, false, false, "Install {} anyway?", &|_| {}).unwrap());
+    drop(saved);
+}

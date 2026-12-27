@@ -308,9 +308,9 @@ fn reports_final_well_known_targets_after_choosing_global_with_the_agent_wildcar
     let server = wk_server();
 
     // upstream globalAgentCount: Object.values(agents) filtered to those with a
-    // globalSkillsDir. Of the 78 agent specs only eve and promptscript
-    // declare `globalSkillsDir: undefined`, so the count is 76.
-    const GLOBAL_AGENT_COUNT: usize = 76;
+    // globalSkillsDir. Of the 78 agent specs only eve, promptscript and replit
+    // declare `globalSkillsDir: undefined`, so the count is 75.
+    const GLOBAL_AGENT_COUNT: usize = 75;
 
     let mut input = String::from(SCOPE_GLOBAL);
     input.push_str(CONFIRM_YES);

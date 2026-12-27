@@ -1,22 +1,23 @@
 //!
 //! Deviations from the upstream mock-based test:
 //! - upstream seeds history with `saveSelectedAgents(['claude-code'])` and mocks
-//!   `searchMultiselect` to return `['windsurf']`, then asserts the mock was
+//!   `searchMultiselect` to return `['trae']`, then asserts the mock was
 //!   called with `initialSelected == ['claude-code']` and that
-//!   `getLastSelectedAgents()` equals `['windsurf']`.
+//!   `getLastSelectedAgents()` equals `['trae']`.
 //! - The CLI port seeds the same history by writing the global lock file at
 //!   `$XDG_STATE_HOME/skills/.skill-lock.json` (the file
 //!   `saveSelectedAgents` writes) and passes `XDG_STATE_HOME` via `env_of`.
 //!   No installed agents exist in the isolated home/project, matching the
 //!   upstream `detectInstalledAgents -> []` mock.
 //! - Keystrokes drive the real multiselect: type `claude-code`, space to
-//!   toggle it, backspace x11 to clear the query, type `windsurf`, space to
+//!   toggle it, backspace x11 to clear the query, type `trae`, space to
 //!   toggle it on, enter to submit, then `y` for the sync confirmation.
+//!   (`trae` replaces upstream-mock `windsurf`, now a hidden universal agent.)
 //!   Toggling `claude-code` off only deselects it if history preselected
 //!   it, so its absence from the saved agents proves preselection.
 //! - A real submit also saves the locked universal agents, which the upstream
 //!   mock bypassed, so the saved list is asserted with `contains` /
-//!   `not-contains` instead of exact equality with `['windsurf']`.
+//!   `not-contains` instead of exact equality with `['trae']`.
 mod common;
 
 use common::*;
@@ -51,12 +52,12 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
         "---\nname: lib-skill\ndescription: d\n---\n",
     );
 
-    // upstream mock returned ['windsurf']; drive the multiselect to the same
-    // result: deselect the preselected claude-code, select windsurf,
+    // upstream mock returned ['trae']; drive the multiselect to the same
+    // result: deselect the preselected claude-code, select trae,
     // enter to submit, then `y` accepts the sync confirmation.
     let mut input = String::from("claude-code ");
     input.push_str(&"\u{7f}".repeat(11));
-    input.push_str("windsurf \ry");
+    input.push_str("trae \ry");
 
     let env = env_of(&[("XDG_STATE_HOME", state.to_str().unwrap())]);
     let result = run_cli_with_input(&["sync"], &input, Some(&project), Some(&env));
@@ -78,7 +79,7 @@ fn preselects_the_last_chosen_agents_and_remembers_the_new_choice() {
         .filter_map(|v| v.as_str().map(|s| s.to_string()))
         .collect();
     assert!(
-        saved.contains(&"windsurf".to_string()),
+        saved.contains(&"trae".to_string()),
         "saved agents must remember the new choice: {saved:?}"
     );
     assert!(

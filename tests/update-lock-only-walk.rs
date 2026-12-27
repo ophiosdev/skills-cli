@@ -511,7 +511,7 @@ fn keeps_all_copies_if_another_agent_has_a_locally_modified_copy() {
         ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
     ));
     let other = fx.project.join(format!(
-        ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
     ));
     copy_dir(&canonical, &other);
     write_file(&other.join("notes.md"), "keep");
@@ -553,10 +553,10 @@ fn keeps_an_install_path_whose_parent_resolves_outside_the_project() {
         )),
         &outside.join("alpha"),
     );
-    fs::create_dir_all(fx.project.join(".windsurf")).unwrap();
+    fs::create_dir_all(fx.project.join(".trae")).unwrap();
     symlink(
         &outside,
-        fx.project.join(format!(".windsurf{MAIN_SEPARATOR}skills")),
+        fx.project.join(format!(".trae{MAIN_SEPARATOR}skills")),
     )
     .unwrap();
     fx.remove_upstream_skills();

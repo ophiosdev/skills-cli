@@ -888,10 +888,10 @@ fn creates_the_project_symlink_for_an_explicitly_selected_non_universal_agent() 
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("skills{MAIN_SEPARATOR}kiro-skill")),
-        "kiro-skill",
-        "A Kiro test skill",
-        "Kiro Skill",
+        &source.join(format!("skills{MAIN_SEPARATOR}aider-skill")),
+        "aider-skill",
+        "An AiderDesk test skill",
+        "AiderDesk Skill",
     );
     let project = test_dir.join("project");
     fs::create_dir_all(project.join(".claude")).unwrap();
@@ -903,7 +903,7 @@ fn creates_the_project_symlink_for_an_explicitly_selected_non_universal_agent() 
             &s(&source),
             "-y",
             "--agent",
-            "kiro-cli",
+            "aider-desk",
             "claude-code",
         ],
         Some(&project),
@@ -911,14 +911,14 @@ fn creates_the_project_symlink_for_an_explicitly_selected_non_universal_agent() 
     );
     assert_ok(&result);
     assert!(is_symlink(&project.join(format!(
-        ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}kiro-skill"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}aider-skill"
     ))));
     assert!(project
         .join(format!(
-            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}kiro-skill"
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}aider-skill"
         ))
         .exists());
-    assert_stdout_contains(&result, "symlinked: Kiro CLI");
+    assert_stdout_contains(&result, "symlinked: AiderDesk");
 }
 
 #[test]
@@ -933,7 +933,8 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
         "Research",
     );
     let project = test_dir.join("project");
-    let category = project.join(format!(
+    let home = test_dir.join("home");
+    let category = home.join(format!(
         ".hermes{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
     ));
     for nested in ["arxiv", "polymarket"] {
@@ -942,13 +943,15 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
             &format!("---\nname: {nested}\n---\n"),
         );
     }
-    let env = env_no_detected(&[]);
+    fs::create_dir_all(&project).unwrap();
+    let env = env_home_no_detected(&home, &[]);
 
     let result = cli(
         &[
             "add",
             &s(&source),
             "-y",
+            "-g",
             "--agent",
             "hermes-agent",
             "claude-code",
@@ -980,7 +983,7 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
         result.stderr
     );
 
-    assert!(project
+    assert!(home
         .join(format!(
             ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research{MAIN_SEPARATOR}SKILL.md"
         ))
@@ -1037,24 +1040,24 @@ fn reports_a_skipped_project_symlink_for_an_automatically_selected_agent() {
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("skills{MAIN_SEPARATOR}augment-skill")),
-        "augment-skill",
-        "An Augment test skill",
-        "Augment Skill",
+        &source.join(format!("skills{MAIN_SEPARATOR}trae-skill")),
+        "trae-skill",
+        "A Trae test skill",
+        "Trae Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
+    fs::create_dir_all(home.join(".trae")).unwrap();
+    let env = env_home_no_detected(&home, &[]);
 
     let result = cli(&["add", &s(&source), "-y"], Some(&project), Some(&env));
     assert_ok(&result);
-    assert!(!project.join(".augment").exists());
+    assert!(!project.join(".trae").exists());
     assert!(
         result
             .stdout
-            .contains("skipped: Augment (project directory not found)"),
+            .contains("skipped: Trae (project directory not found)"),
         "{}",
         result.stdout
     );
@@ -1075,7 +1078,7 @@ fn targets_only_claude_code_when_ai_agent_carries_a_claude_code_version() {
     let home = test_dir.join("home");
     fs::create_dir_all(project.join(".claude")).unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
-    fs::create_dir_all(home.join(".augment")).unwrap();
+    fs::create_dir_all(home.join(".trae")).unwrap();
     let env = env_home_no_detected(&home, &[("AI_AGENT", "claude-code_2-1-326_agent")]);
 
     let result = cli(&["add", &s(&source), "-y"], Some(&project), Some(&env));
@@ -1083,7 +1086,7 @@ fn targets_only_claude_code_when_ai_agent_carries_a_claude_code_version() {
     assert!(project
         .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}claude-version-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
-    assert_stdout_not_contains(&result, "Augment");
+    assert_stdout_not_contains(&result, "Trae");
 }
 
 #[test]
@@ -1092,16 +1095,16 @@ fn reports_a_skipped_project_copy_for_an_automatically_selected_agent() {
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("skills{MAIN_SEPARATOR}augment-copy-skill")),
-        "augment-copy-skill",
-        "An Augment copy test skill",
-        "Augment Copy Skill",
+        &source.join(format!("skills{MAIN_SEPARATOR}trae-copy-skill")),
+        "trae-copy-skill",
+        "A Trae copy test skill",
+        "Trae Copy Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
+    fs::create_dir_all(home.join(".trae")).unwrap();
+    let env = env_home_no_detected(&home, &[]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--copy"],
@@ -1109,14 +1112,16 @@ fn reports_a_skipped_project_copy_for_an_automatically_selected_agent() {
         Some(&env),
     );
     assert_ok(&result);
-    assert!(!project.join(".augment").exists());
+    assert!(!project.join(".trae").exists());
     assert!(project
-        .join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}augment-copy-skill{MAIN_SEPARATOR}SKILL.md"))
+        .join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}trae-copy-skill{MAIN_SEPARATOR}SKILL.md"
+        ))
         .exists());
     assert!(
         result
             .stdout
-            .contains("skipped: Augment (project directory not found)"),
+            .contains("skipped: Trae (project directory not found)"),
         "{}",
         result.stdout
     );
@@ -1151,7 +1156,7 @@ fn reports_the_written_path_for_a_copy_install_with_a_skipped_agent_in_json() {
         .get("path")
         .and_then(|v| v.as_str())
         .expect("path");
-    assert!(!path_str.contains(".augment"), "{path_str}");
+    assert!(!path_str.contains(".trae"), "{path_str}");
     assert!(Path::new(path_str).exists(), "{path_str}");
 }
 
@@ -1172,8 +1177,8 @@ fn copies_into_a_missing_agent_directory_when_the_only_other_target_is_a_categor
         &project.join(format!(".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}category-copy-skill{MAIN_SEPARATOR}inner{MAIN_SEPARATOR}SKILL.md")),
         "---\nname: inner\ndescription: Inner\n---\n",
     );
-    fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
+    fs::create_dir_all(home.join(".trae")).unwrap();
+    let env = env_home_no_detected(&home, &[]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--copy"],
@@ -1182,7 +1187,7 @@ fn copies_into_a_missing_agent_directory_when_the_only_other_target_is_a_categor
     );
     assert_ok(&result);
     assert!(project
-        .join(format!(".augment{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}category-copy-skill{MAIN_SEPARATOR}SKILL.md"))
+        .join(format!(".trae{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}category-copy-skill{MAIN_SEPARATOR}SKILL.md"))
         .exists());
 }
 
@@ -1192,16 +1197,16 @@ fn omits_an_automatically_skipped_agent_from_json_install_results() {
     let test_dir = root.path();
     let source = test_dir.join("source");
     write_skill_content(
-        &source.join(format!("skills{MAIN_SEPARATOR}augment-json-skill")),
-        "augment-json-skill",
-        "An Augment JSON test skill",
-        "Augment JSON Skill",
+        &source.join(format!("skills{MAIN_SEPARATOR}trae-json-skill")),
+        "trae-json-skill",
+        "A Trae JSON test skill",
+        "Trae JSON Skill",
     );
     let project = test_dir.join("project");
     let home = test_dir.join("home");
     fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(home.join(".augment")).unwrap();
-    let env = env_home_no_detected(&home, &[("AUGMENT_AGENT", "1")]);
+    fs::create_dir_all(home.join(".trae")).unwrap();
+    let env = env_home_no_detected(&home, &[]);
 
     let result = cli(
         &["add", &s(&source), "-y", "--json"],
@@ -1222,7 +1227,7 @@ fn omits_an_automatically_skipped_agent_from_json_install_results() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert!(!agent_names.contains(&"Augment"), "{agent_names:?}");
+    assert!(!agent_names.contains(&"Trae"), "{agent_names:?}");
 }
 
 #[test]
@@ -1396,7 +1401,7 @@ fn preserves_distinct_copied_install_paths_when_copy_targets_different_agent_dir
             "--agent",
             "codex",
             "cursor",
-            "openclaw",
+            "aider-desk",
         ],
         Some(&project),
         None,
@@ -1432,7 +1437,7 @@ fn reports_the_real_copied_destination_in_the_summary_box_for_non_canonical_agen
     fs::create_dir_all(&project).unwrap();
 
     let result = cli(
-        &["add", &s(&source), "-y", "--copy", "--agent", "openclaw"],
+        &["add", &s(&source), "-y", "--copy", "--agent", "aider-desk"],
         Some(&project),
         None,
     );
@@ -1454,7 +1459,7 @@ fn reports_the_real_copied_destination_in_the_summary_box_for_non_canonical_agen
     );
     assert!(project
         .join(format!(
-            "skills{MAIN_SEPARATOR}summary-path-skill{MAIN_SEPARATOR}SKILL.md"
+            ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}summary-path-skill{MAIN_SEPARATOR}SKILL.md"
         ))
         .exists());
     assert!(!project
@@ -2643,7 +2648,7 @@ fn default_install_mode_table() {
                 target(AgentType::AntigravityCli),
             ],
             true,
-            InstallMode::Copy,
+            InstallMode::Symlink,
         ),
         (
             vec![target(AgentType::Codex), target(AgentType::Cursor)],
@@ -2710,7 +2715,7 @@ fn build_summary_path_lines_uses_each_agent_install_dir_and_deduplicates_shared_
     assert_eq!(
         summary_lines(&[target(AgentType::Openclaw)], InstallMode::Copy),
         [PathBuf::from(format!(
-            ".{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
+            ".{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
         ))]
     );
     assert_eq!(
@@ -2722,12 +2727,9 @@ fn build_summary_path_lines_uses_each_agent_install_dir_and_deduplicates_shared_
             ],
             InstallMode::Copy
         ),
-        [
-            PathBuf::from(format!(
-                ".{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
-            )),
-            PathBuf::from(format!(".{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"))
-        ]
+        [PathBuf::from(format!(
+            ".{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
+        ))]
     );
 }
 

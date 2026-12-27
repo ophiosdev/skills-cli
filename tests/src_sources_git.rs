@@ -35,10 +35,10 @@
 //! clone test isolates `GIT_CONFIG_GLOBAL` to an empty file first (upstream
 //! `beforeEach` stubs every inherited `GIT_*` var away).
 use skills::sources::git::{
-    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, git_remote_host,
-    is_commit_sha, is_github_https_clone_url, is_github_sso_auth_error, is_missing_ref_error,
-    is_same_host_submodule_url, normalize_sparse_subpath, parse_github_repo_url, CloneOptions,
-    GitHubRepoUrl,
+    cleanup_temp_dir, clone_repo, fetch_submodules, get_git_tree_hash, get_head_commit,
+    git_remote_host, is_commit_sha, is_github_https_clone_url, is_github_sso_auth_error,
+    is_missing_ref_error, is_same_host_submodule_url, normalize_sparse_subpath,
+    parse_github_repo_url, CloneOptions, GitHubRepoUrl,
 };
 use skills::sources::git_env::git_env_for_other_repo;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
@@ -828,6 +828,7 @@ fn allows_the_file_protocol_for_submodules_only_on_explicit_opt_in() {
     for row in 0..3 {
         set_submodule_row(&env, row);
         let dir = clone_expect(&parent_url, None);
+        assert!(fetch_submodules(&dir, None, true), "row {row}");
         assert_eq!(
             std::fs::read_to_string(dir.join("vendor").join("secret.txt"))
                 .unwrap_or_else(|e| panic!("row {row}: submodule secret missing: {e}")),
@@ -848,6 +849,7 @@ fn keeps_submodules_network_only_without_the_exact_opt_in() {
     for row in 3..6 {
         set_submodule_row(&env, row);
         let dir = clone_expect(&parent_url, None);
+        fetch_submodules(&dir, None, true);
         assert!(
             !dir.join("vendor").join("secret.txt").exists(),
             "row {row}: file: submodule must stay blocked without exact opt-in"
@@ -876,6 +878,7 @@ fn excludes_the_file_protocol_from_submodules_after_the_ssh_fallback() {
     prepend_path(&env, &bin_dir);
 
     let dir = clone_expect("https://github.com/Giphy/giphy-codex-skills.git", None);
+    fetch_submodules(&dir, None, true);
     let skill_md = std::fs::read_to_string(dir.join("SKILL.md")).expect("read SKILL.md");
     assert!(skill_md.contains("name: parent"), "{skill_md:?}");
     assert!(!dir.join("vendor").join("secret.txt").exists());
@@ -896,6 +899,7 @@ fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
     // literal is asserted on CLI stderr in git-transport-allowlist.rs:
     // "Warning: failed to initialize Git submodules; installed skills may be incomplete."
     let dir = clone_expect(&parent_url, None);
+    assert!(!fetch_submodules(&dir, None, true));
     let skill_md = std::fs::read_to_string(dir.join("SKILL.md")).expect("read SKILL.md");
     assert!(skill_md.contains("name: parent"), "{skill_md:?}");
     assert!(!dir.join("vendor").join("secret.txt").exists());

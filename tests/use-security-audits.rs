@@ -211,10 +211,16 @@ fn prompts_before_launching_agent_in_a_tty_and_aborts_when_declined() {
     );
     // upstream: confirm({message: 'Use beta with Claude Code anyway?', initialValue: false})
     // resolves false -> spawn not called, 'Skipped beta' on decline.
-    // Stub seam gap: confirm_flagged_skill has no message/onDecline/prompt
-    // options (see header); its non-TTY default must be the decline (false),
-    // which is what aborts the agent launch in use.
-    assert!(!confirm_flagged_skill(Some(&entry)).unwrap());
+    // Non-prompt (piped) with only high (not critical) findings: reported and
+    // allowed through (#3228).
+    assert!(confirm_flagged_skill(
+        Some(&entry),
+        false,
+        false,
+        "Use {} with Claude Code anyway?",
+        &|_| {},
+    )
+    .unwrap());
 }
 
 #[cfg(unix)]

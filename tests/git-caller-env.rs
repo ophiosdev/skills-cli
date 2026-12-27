@@ -12,7 +12,9 @@
 //! `parse_git_config_parameters` returns `Option<Vec<...>>` in Rust:
 //! upstream `null` maps to `None` (malformed rows assert exactly that, plus
 //! that `git_env_for_other_repo` forwards no `GIT_CONFIG_PARAMETERS`).
-use skills::sources::git::{cleanup_temp_dir, clone_repo, get_head_commit, CloneOptions};
+use skills::sources::git::{
+    cleanup_temp_dir, clone_repo, fetch_submodules, get_head_commit, CloneOptions,
+};
 use skills::sources::git_env::{
     git_env_for_other_repo, parse_git_config_parameters, GitConfigParameter,
 };
@@ -521,6 +523,7 @@ fn template_filter_case(row: u32) {
     }
 
     let dir = clone_repo(&source_url, None, &CloneOptions::default()).expect("clone");
+    assert!(fetch_submodules(&dir, None, true), "fetch submodules");
     assert!(
         dir.join(format!(
             "vendor{MAIN_SEPARATOR}sub{MAIN_SEPARATOR}trigger.txt"
