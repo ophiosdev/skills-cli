@@ -29,22 +29,45 @@ fn yaml_scalar(value: &str) -> String {
     }
 }
 
+/// `Path.relative(cwd, file)` with `/` separators.
+fn display_relative(cwd: &Path, file: &Path) -> String {
+    use std::path::Component;
+    let base: Vec<Component<'_>> = cwd.components().collect();
+    let target: Vec<Component<'_>> = file.components().collect();
+    let mut common = 0;
+    while common < base.len() && common < target.len() && base[common] == target[common] {
+        common += 1;
+    }
+    let mut parts: Vec<String> = vec!["..".to_string(); base.len() - common];
+    for c in &target[common..] {
+        parts.push(match c {
+            Component::Normal(s) => s.to_string_lossy().into_owned(),
+            Component::ParentDir => "..".to_string(),
+            Component::CurDir => ".".to_string(),
+            Component::RootDir => "/".to_string(),
+            Component::Prefix(p) => p.as_os_str().to_string_lossy().into_owned(),
+        });
+    }
+    let joined = parts.join("/");
+    if joined.is_empty() {
+        "SKILL.md".to_string()
+    } else {
+        joined
+    }
+}
+
 pub fn run_init(args: &[String]) -> Result<i32> {
     let parsed = parse_init_options(args)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
-    let has_name = parsed.name.is_some();
-    let skill_name = parsed.name.clone().unwrap_or_else(|| basename(&cwd));
-    let skill_dir = if has_name {
-        cwd.join(&skill_name)
-    } else {
-        cwd.clone()
+    let name_arg = parsed.name.filter(|n| !n.is_empty());
+    let has_name = name_arg.is_some();
+    let skill_dir = match &name_arg {
+        Some(name) => cwd.join(name),
+        None => cwd.clone(),
     };
+    let skill_name = basename(&skill_dir);
     let skill_file = skill_dir.join("SKILL.md");
-    let display_path = if has_name {
-        format!("{skill_name}/SKILL.md")
-    } else {
-        "SKILL.md".to_string()
-    };
+    let display_path = display_relative(&cwd, &skill_file);
 
     if skill_file.exists() {
         println!("Skill already exists at {}", PC.dim(&display_path));

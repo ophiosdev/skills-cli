@@ -18,6 +18,7 @@ use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::local::{
     frozen_lockfile_error, get_locked_skill_state, read_local_lock, LocalSkillLockEntry,
 };
+use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::parser::{parse_source, ParseSourceOptions};
 use crate::types::{
     agent_allowed, agents_cfg, AgentType, InstallMode, ParsedSource, Skill, SkillsConfig,
@@ -42,7 +43,7 @@ pub struct InstallFromLockOptions {
 fn format_skill_names(names: &[String]) -> String {
     names
         .iter()
-        .map(|n| PC.cyan(n))
+        .map(|n| PC.cyan(&sanitize_metadata(n)))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -171,7 +172,7 @@ fn report_restore_failure(
     clack_log_error(&format!(
         "Failed to restore {} from {}: {}",
         format_skill_names(&group.skills),
-        PC.cyan(&group.source),
+        PC.cyan(&sanitize_metadata(&group.source)),
         message
     ));
     failed_skills.extend(group.skills.iter().cloned());
@@ -228,6 +229,7 @@ struct SourceGroup {
     locked_ref: Option<Option<String>>,
     copy: bool,
     download: bool,
+    subagents: Option<Vec<String>>,
     skills: Vec<String>,
     install_names: HashMap<String, Vec<String>>,
 }
@@ -256,12 +258,22 @@ fn link_installed_skills(
         } else {
             InstallMode::Symlink
         };
-        for agent in target_agents {
+        let subagents = lock_skills
+            .get(name.as_str())
+            .and_then(|e| e.subagents.clone());
+        let placement = crate::commands::add::pipeline::project_placement(
+            target_agents,
+            mode,
+            subagents.as_deref(),
+        );
+        for target in &placement.targets {
+            let agent = target.agent;
             let install_path = get_install_path(
                 name,
-                *agent,
+                agent,
                 &InstallOptions {
                     cwd: Some(cwd.to_path_buf()),
+                    subagent: target.subagent.clone(),
                     ..Default::default()
                 },
             );
@@ -276,9 +288,10 @@ fn link_installed_skills(
             };
             let result = install_skill_for_agent(
                 &skill,
-                *agent,
+                agent,
                 &InstallOptions {
                     cwd: Some(cwd.to_path_buf()),
+                    subagent: target.subagent.clone(),
                     mode: Some(mode),
                     create_missing_agent_root: true,
                     ..Default::default()
@@ -287,8 +300,8 @@ fn link_installed_skills(
             if let Err(e) = result {
                 clack_log_error(&format!(
                     "Failed to link {} to {}: {}",
-                    PC.cyan(name),
-                    agent_display_name(*agent),
+                    PC.cyan(&sanitize_metadata(name)),
+                    agent_display_name(agent),
                     e.message
                 ));
                 any_failed = true;
@@ -299,6 +312,9 @@ fn link_installed_skills(
 }
 
 pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| run_install_from_lock(args));
+    }
     let options = parse_install_options(args)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
     let frozen = frozen_from_args(args);
@@ -404,7 +420,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                 "SKILLS_LOCK_MISSING_SOURCE_URL",
                 format!(
                     "Cannot restore {}: skills-lock.json is missing sourceUrl for this generic Git source",
-                    PC.cyan(skill_name)
+                    PC.cyan(&sanitize_metadata(skill_name))
                 ),
             );
             clack_log_error(&format_error(&diag));
@@ -413,7 +429,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         };
 
         let group_key = format!(
-            "{}:{}:{}\n{}",
+            "{}:{}:{}\n{}\n{:?}",
             if copy { "copy" } else { "symlink" },
             if download { "download" } else { "source" },
             install_source,
@@ -421,7 +437,8 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                 entry.r#ref.clone().unwrap_or_default()
             } else {
                 String::new()
-            }
+            },
+            entry.subagents
         );
         let group_index = match groups.iter().position(|g| g.key == group_key) {
             Some(i) => i,
@@ -436,6 +453,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                     },
                     copy,
                     download,
+                    subagents: entry.subagents.clone(),
                     skills: Vec::new(),
                     install_names: HashMap::new(),
                 });
@@ -514,7 +532,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                 format_skill_names(&group.skills),
                 PC.dim(&format!(
                     "from {}{}",
-                    group.source,
+                    sanitize_metadata(&group.source),
                     if group.copy { " (copy)" } else { "" }
                 ))
             ));
@@ -570,7 +588,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             clack_log_error(&format!(
                 "Failed to restore {} from {}: source could not be fetched",
                 format_skill_names(&group.skills),
-                PC.cyan(&group.source)
+                PC.cyan(&sanitize_metadata(&group.source))
             ));
             failed_skills.extend(group.skills.iter().cloned());
             continue;
@@ -585,7 +603,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         } else {
             InstallMode::Symlink
         };
-        let placement = project_placement(&target_agents, mode);
+        let placement = project_placement(&target_agents, mode, group.subagents.as_deref());
         let roots: std::collections::HashSet<AgentType> =
             placement.targets.iter().map(|t| t.agent).collect();
         set_create_missing_roots(roots);
@@ -614,11 +632,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                     .cloned()
                     .unwrap_or_else(|| vec![skill.name.clone()]);
                 for name in &names {
-                    if name.to_lowercase() == skill.name.to_lowercase() {
-                        selected.push(skill.clone());
-                    } else {
-                        selected.push(rename_skill(skill, name));
-                    }
+                    selected.push(rename_skill(skill, name));
                 }
             }
             if frozen {
@@ -648,7 +662,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             report_restore_failure(group, &install_target, &mut failed_skills, &message);
             continue;
         }
-        let outcome = match outcome {
+        let mut outcome = match outcome {
             Ok(o) => o,
             Err(e) => {
                 report_restore_failure(group, &install_target, &mut failed_skills, &e.message);
@@ -659,12 +673,20 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             report_restore_failure(group, &install_target, &mut failed_skills, error);
             continue;
         }
+        // A restore limited to another agent must not erase the locked subagent targets.
+        if let Some(subagents) = &group.subagents {
+            if !subagents.is_empty() {
+                for item in &mut outcome.installed {
+                    item.subagents = subagents.clone();
+                }
+            }
+        }
         if !frozen && !outcome.installed.is_empty() {
             let install_mode = if group.copy { Some("copy") } else { None };
             if let Err(e) = record_project_lock_ex(
                 &install_target,
                 &outcome.installed,
-                None,
+                Some(&|name: &str| lock.skills.get(name).and_then(|e| e.via.clone())),
                 Some(&cwd),
                 install_mode,
                 None,
@@ -697,7 +719,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             clack_log_error(&format!(
                 "{} not found in {}",
                 format_skill_names(&not_found),
-                PC.cyan(&group.source)
+                PC.cyan(&sanitize_metadata(&group.source))
             ));
             failed_skills.extend(not_found);
         }

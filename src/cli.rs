@@ -295,8 +295,9 @@ fn show_help() {
   -s, --skill <skills>   Specify skills to remove (use '*' for all skills)
   -y, --yes              Skip confirmation prompts
   -q, --quiet            Suppress informational output
+  --json                 Output results as JSON (requires skill names or --all, and -y)
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
-  
+
 {sync_options}
   -a, --agent <agents>   Specify agents to install to (use '*' for all agents)
   -y, --yes              Skip confirmation prompts
@@ -366,6 +367,7 @@ fn show_remove_help() {
   -s, --skill        Specify skills to remove (use '*' for all skills)
   -y, --yes          Skip confirmation prompts
   -q, --quiet        Suppress informational output
+  --json             Output results as JSON (requires skill names or --all, and -y)
   --all              Remove every installed skill (-y implied). Do not combine with named skills.
 
 {examples_header}

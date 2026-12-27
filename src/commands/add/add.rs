@@ -303,6 +303,9 @@ pub fn run_add(args: &[String], options: &AddOptions) -> Result<i32> {
     if options.quiet == Some(true) && !crate::ui::prompts::is_quiet() {
         return crate::ui::prompts::with_quiet_output(|| run_add(args, options));
     }
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| run_add(args, options));
+    }
     let mut runner = AddRunner {
         options: options.clone(),
         config: options.config.clone().unwrap_or_default(),
@@ -564,15 +567,36 @@ fn run_add_inner(runner: &mut AddRunner, args: &[String]) -> i32 {
             let is_clone =
                 crate::diagnostics::GIT_CLONE_DIAGNOSTIC_CODES.contains(&error.code.as_str());
             if is_clone {
+                let fragment_hint = if error.code == "SKILLS_GIT_CLONE_FAILED"
+                    && crate::sources::git::is_missing_ref_error(&error.message)
+                    && crate::sources::parser::has_github_root_fragment_ref(&source)
+                {
+                    "The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part."
+                } else {
+                    ""
+                };
                 targets::log_error(&crate::ui::color::PC.red("Failed to clone repository"));
-                for line in format_error(&error).lines() {
-                    diagnostic_detail(&crate::ui::color::PC.dim(line));
+                let mut detail_lines: Vec<String> = format_error(&error)
+                    .lines()
+                    .map(|line| crate::ui::color::PC.dim(line))
+                    .collect();
+                if !fragment_hint.is_empty() {
+                    detail_lines.push(crate::ui::color::PC.dim(fragment_hint));
                 }
+                diagnostic_detail(&detail_lines.join("\n"));
                 runner.show_tip();
                 clack_outro(&crate::ui::color::PC.red("Installation failed"));
                 runner.finish(
                     1,
-                    Some(format!("Failed to clone repository\n{}", error.message)),
+                    Some(format!(
+                        "Failed to clone repository\n{}{}",
+                        error.message,
+                        if fragment_hint.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n{fragment_hint}")
+                        }
+                    )),
                 )
             } else {
                 print_diagnostic(&error);
@@ -872,6 +896,7 @@ fn run_add_main(
                 description: s.description.clone(),
                 extra: None,
                 plugin_name: s.plugin_name.clone(),
+                plugin_names: s.plugin_names.clone(),
             })
             .collect::<Vec<_>>();
         show_skill_list(&entries, "Use --skill <name> to install specific skills");
@@ -945,31 +970,40 @@ fn run_add_main(
             .collect();
         log_auto_selected_skills(&entries);
     } else {
-        let mut sorted = selected_skills.clone();
-        sorted.sort_by(|a, b| {
-            let a_none = a.plugin_name.is_none();
-            let b_none = b.plugin_name.is_none();
-            a_none
-                .cmp(&b_none)
+        // One entry per skill and plugin group; every entry shares the same skill value.
+        let mut entries: Vec<(usize, Option<String>)> = Vec::new();
+        for (idx, skill) in selected_skills.iter().enumerate() {
+            if skill.plugin_names.is_empty() {
+                entries.push((idx, None));
+            } else {
+                for group in &skill.plugin_names {
+                    entries.push((idx, Some(group.clone())));
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            a.1.is_none()
+                .cmp(&b.1.is_none())
                 .then_with(|| {
-                    a.plugin_name
-                        .as_deref()
+                    a.1.as_deref()
                         .unwrap_or("")
-                        .cmp(b.plugin_name.as_deref().unwrap_or(""))
+                        .cmp(b.1.as_deref().unwrap_or(""))
                 })
-                .then_with(|| get_skill_display_name(a).cmp(&get_skill_display_name(b)))
+                .then_with(|| {
+                    get_skill_display_name(&selected_skills[a.0])
+                        .cmp(&get_skill_display_name(&selected_skills[b.0]))
+                })
         });
-        let has_groups = sorted.iter().any(|s| s.plugin_name.is_some());
-        let items: Vec<PromptItem> = sorted
+        let has_groups = entries.iter().any(|(_, g)| g.is_some());
+        let items: Vec<PromptItem> = entries
             .iter()
-            .enumerate()
-            .map(|(i, skill)| PromptItem {
-                value: i.to_string(),
-                label: get_skill_display_name(skill),
+            .map(|(idx, group)| PromptItem {
+                value: idx.to_string(),
+                label: get_skill_display_name(&selected_skills[*idx]),
                 hint: None,
-                detail: Some(skill.description.clone()),
+                detail: Some(selected_skills[*idx].description.clone()),
                 group: if has_groups {
-                    Some(match &skill.plugin_name {
+                    Some(match group {
                         Some(p) => crate::ui::format::kebab_to_title(p),
                         None => "Other".to_string(),
                     })
@@ -984,10 +1018,12 @@ fn run_add_main(
             "Select skills to install"
         };
         let picked = prompt_multiselect(message, &items, &[], None, true);
+        let mut seen_picked: std::collections::HashSet<usize> = std::collections::HashSet::new();
         selected_skills = picked
             .iter()
             .filter_map(|v| v.parse::<usize>().ok())
-            .filter_map(|i| sorted.get(i).cloned())
+            .filter(|i| seen_picked.insert(*i))
+            .filter_map(|i| selected_skills.get(i).cloned())
             .collect();
     }
 
@@ -1072,8 +1108,14 @@ fn run_add_main(
     let install_targets = finalized.install_targets;
 
     let cwd = std::env::current_dir().unwrap_or_default();
-    if write_lockfile && !install_globally {
-        crate::lock::local::read_local_lock(Some(&cwd), false).map_err(FlowError::Diag)?;
+    {
+        let names: Vec<String> = selected_skills.iter().map(get_skill_display_name).collect();
+        let locked = if write_lockfile {
+            pipeline::locked_skill_names(install_globally, Some(&cwd)).map_err(FlowError::Diag)?
+        } else {
+            Vec::new()
+        };
+        pipeline::check_install_names(&names, &locked).map_err(FlowError::Diag)?;
     }
 
     let update_notice = if json_mode {

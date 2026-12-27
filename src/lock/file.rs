@@ -101,6 +101,18 @@ pub(crate) fn read_lock_json(path: &Path, invalid_code: &str) -> Result<Option<V
             "expected an object with \"version\" and \"skills\"",
         ));
     }
+    if let Some(skills) = parsed.get("skills").and_then(|v| v.as_object()) {
+        if let Some(bad) = skills.iter().find(|(_, entry)| !entry.is_object()) {
+            return Err(invalid_lock_diagnostic(
+                invalid_code,
+                path,
+                &format!(
+                    "skill entry \"{}\" is not an object",
+                    crate::skills::sanitize::sanitize_metadata(bad.0)
+                ),
+            ));
+        }
+    }
     Ok(Some(parsed))
 }
 

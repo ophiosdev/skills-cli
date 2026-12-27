@@ -5,7 +5,7 @@ use crate::sources::git_env::{
     git_env_for_other_repo, parse_git_config_parameters, parse_int_prefix, NO_REPO_EXECUTABLES,
 };
 use crate::sources::gitea_host::is_gitea_host;
-use crate::sources::github_host::is_github_host;
+use crate::sources::github_host::{get_github_host, is_github_host};
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::Ipv6Addr;
@@ -628,6 +628,155 @@ fn https_origin(url: &str) -> Option<String> {
     Some(format!("https://{}", parsed.host))
 }
 
+fn url_has_userinfo(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    rest[..authority_end].contains('@')
+}
+
+fn get_gitlab_origin() -> Option<String> {
+    let raw = std::env::var("CI_SERVER_URL")
+        .ok()
+        .map(|v| v.trim().to_string());
+    let raw = match raw.as_deref() {
+        None | Some("") => return Some("https://gitlab.com".to_string()),
+        Some(v) => v.to_string(),
+    };
+    if has_ambiguous_url_chars(&raw) || raw.contains('?') || raw.contains('#') {
+        return None;
+    }
+    let parsed = parse_url(&raw)?;
+    if parsed.scheme != "https" || url_has_userinfo(&raw) {
+        return None;
+    }
+    Some(format!("https://{}", parsed.host))
+}
+
+fn is_extraheader_for_origin(key: &str, origin: &str) -> bool {
+    let lower = key.to_lowercase();
+    lower == "http.extraheader"
+        || lower == format!("http.{origin}/.extraheader")
+        || lower == format!("http.{origin}.extraheader")
+}
+
+struct TokenAuth {
+    token: String,
+    encoded: String,
+    env: EnvPairs,
+}
+
+fn env_trimmed(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Build host-scoped `GIT_CONFIG_*` auth header env for GitHub/GitLab HTTPS
+/// URLs without touching URLs or clobbering caller git config.
+fn resolve_token_auth(url: &str) -> Option<TokenAuth> {
+    if has_ambiguous_url_chars(url) || url_has_userinfo(url) {
+        return None;
+    }
+    let parsed = parse_url(url)?;
+    if parsed.scheme != "https" {
+        return None;
+    }
+    let url_origin = format!("https://{}", parsed.host);
+
+    let github_origin = format!("https://{}", get_github_host().to_lowercase());
+    let (origin, username, token) = if url_origin == github_origin {
+        let token = env_trimmed("GITHUB_TOKEN").or_else(|| env_trimmed("GH_TOKEN"))?;
+        (github_origin, "x-access-token", token)
+    } else {
+        let gitlab_origin = get_gitlab_origin()?;
+        if url_origin != gitlab_origin {
+            return None;
+        }
+        match env_trimmed("GITLAB_TOKEN") {
+            Some(token) => (gitlab_origin, "oauth2", token),
+            None => (
+                gitlab_origin,
+                "gitlab-ci-token",
+                env_trimmed("CI_JOB_TOKEN")?,
+            ),
+        }
+    };
+
+    // Respect existing GIT_CONFIG_COUNT entries and avoid duplicating an explicit caller extraheader.
+    let raw_count = std::env::var("GIT_CONFIG_COUNT").ok();
+    if let Some(raw) = &raw_count {
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let existing_count: usize = raw_count
+        .as_deref()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(0);
+    if existing_count > 100_000 {
+        return None;
+    }
+    for i in 0..existing_count.min(1000) {
+        if let Ok(key) = std::env::var(format!("GIT_CONFIG_KEY_{i}")) {
+            if is_extraheader_for_origin(&key, &origin) {
+                return None;
+            }
+        }
+    }
+    if let Ok(params) = std::env::var("GIT_CONFIG_PARAMETERS") {
+        if let Some(entries) = parse_git_config_parameters(&params) {
+            if entries
+                .iter()
+                .any(|e| is_extraheader_for_origin(&e.key, &origin))
+            {
+                return None;
+            }
+        }
+    }
+
+    let encoded = crate::lock::global::base64_encode(format!("{username}:{token}").as_bytes());
+    Some(TokenAuth {
+        token,
+        encoded: encoded.clone(),
+        env: vec![
+            (
+                "GIT_CONFIG_COUNT".to_string(),
+                (existing_count + 1).to_string(),
+            ),
+            (
+                format!("GIT_CONFIG_KEY_{existing_count}"),
+                format!("http.{origin}/.extraheader"),
+            ),
+            (
+                format!("GIT_CONFIG_VALUE_{existing_count}"),
+                format!("AUTHORIZATION: basic {encoded}"),
+            ),
+        ],
+    })
+}
+
+fn redact_token_auth(text: &str, token_auth: Option<&TokenAuth>) -> String {
+    match token_auth {
+        None => text.to_string(),
+        Some(auth) => text
+            .replace(&auth.encoded, "[REDACTED]")
+            .replace(&auth.token, "[REDACTED]"),
+    }
+}
+
+fn merge_env_pairs(base: EnvPairs, extra: Option<&EnvPairs>) -> EnvPairs {
+    let mut out = base;
+    if let Some(pairs) = extra {
+        for (k, v) in pairs {
+            env_set(&mut out, k, v);
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------
 // Env / spawn plumbing
 // ---------------------------------------------------------------------
@@ -675,11 +824,10 @@ fn with_gitea_auth_env(url: &str, env_in: EnvPairs) -> EnvPairs {
 }
 
 fn clone_timeout_ms() -> u64 {
-    let raw = std::env::var("SKILLS_CLONE_TIMEOUT_MS").unwrap_or_default();
-    match parse_int_prefix(&raw) {
-        Some(value) if value > 0 => value as u64,
-        _ => DEFAULT_CLONE_TIMEOUT_MS,
-    }
+    std::env::var("SKILLS_CLONE_TIMEOUT_MS")
+        .ok()
+        .and_then(|raw| crate::utils::concurrency::parse_strict_positive(&raw))
+        .unwrap_or(DEFAULT_CLONE_TIMEOUT_MS)
 }
 
 /// The `createGitClient` env in upstream: sanitized caller env plus terminal,
@@ -1283,7 +1431,13 @@ fn clone_at_sha(
     Ok(())
 }
 
-fn try_sparse_clone(url: &str, temp_dir: &Path, subpath: &str, reference: Option<&str>) -> bool {
+fn try_sparse_clone(
+    url: &str,
+    temp_dir: &Path,
+    subpath: &str,
+    reference: Option<&str>,
+    extra_env: Option<&EnvPairs>,
+) -> bool {
     let lower = url.to_lowercase();
     if !(lower.starts_with("https://")
         || lower.starts_with("http://")
@@ -1298,7 +1452,7 @@ fn try_sparse_clone(url: &str, temp_dir: &Path, subpath: &str, reference: Option
         env_set(&mut env, "GIT_ALLOW_PROTOCOL", TOP_LEVEL_GIT_PROTOCOLS);
         env_set(&mut env, "GIT_LFS_SKIP_SMUDGE", "1");
         env_set(&mut env, "LC_ALL", "C");
-        let env = with_gitea_auth_env(url, env);
+        let env = merge_env_pairs(with_gitea_auth_env(url, env), extra_env);
         let timeout = clone_timeout_ms();
 
         let mut clone_args = safe_git_config_args();
@@ -1324,28 +1478,52 @@ fn try_sparse_clone(url: &str, temp_dir: &Path, subpath: &str, reference: Option
         run_and_ensure("git", &clone_args, &env, None, timeout)?;
 
         let segments: Vec<&str> = subpath.split('/').collect();
-        let path_specs: Vec<String> = segments
-            .iter()
-            .enumerate()
-            .map(|(i, _)| segments[..=i].join("/"))
-            .collect();
-        let mut ls_args: Vec<String> = vec![
-            "-C".to_string(),
-            temp_dir.to_string_lossy().into_owned(),
-            "--literal-pathspecs".to_string(),
-            "ls-tree".to_string(),
-            "-r".to_string(),
-            "-z".to_string(),
-            "HEAD".to_string(),
-            "--".to_string(),
-        ];
-        ls_args.extend(path_specs);
+        let ancestors: Vec<String> = if segments.len() > 1 {
+            (0..segments.len() - 1)
+                .map(|i| segments[..=i].join("/"))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut ls_env = env.clone();
         env_set(&mut ls_env, "GIT_OPTIONAL_LOCKS", "0");
-        let tree_out = run_and_ensure("git", &ls_args, &ls_env, None, timeout)?;
-        let has_symlink = tree_out
-            .split('\0')
-            .any(|entry| entry.starts_with("120000 "));
+        let ls_tree = |recursive: bool, specs: &[String]| -> std::result::Result<String, Failure> {
+            let mut ls_args: Vec<String> = vec![
+                "-C".to_string(),
+                temp_dir.to_string_lossy().into_owned(),
+                "--literal-pathspecs".to_string(),
+                "ls-tree".to_string(),
+            ];
+            if recursive {
+                ls_args.push("-r".to_string());
+            }
+            ls_args.extend(
+                ["-z".to_string(), "HEAD".to_string(), "--".to_string()]
+                    .into_iter()
+                    .chain(specs.iter().cloned()),
+            );
+            run_and_ensure("git", &ls_args, &ls_env, None, timeout)
+        };
+        let mut has_symlink = false;
+        if !ancestors.is_empty() {
+            // Check ancestors without `-r` so large sibling subtrees are never walked.
+            let ancestor_tree = ls_tree(false, &ancestors)?;
+            has_symlink = ancestor_tree.split('\0').any(|entry| {
+                if !entry.starts_with("120000 ") {
+                    return false;
+                }
+                match entry.find('\t') {
+                    Some(tab) => ancestors.iter().any(|a| a == &entry[tab + 1..]),
+                    None => false,
+                }
+            });
+        }
+        if !has_symlink {
+            let subpath_tree = ls_tree(true, &[subpath.to_string()])?;
+            has_symlink = subpath_tree
+                .split('\0')
+                .any(|entry| entry.starts_with("120000 "));
+        }
 
         if has_symlink {
             let mut args = safe_git_config_args();
@@ -1372,14 +1550,15 @@ fn try_sparse_clone(url: &str, temp_dir: &Path, subpath: &str, reference: Option
                 subpath.to_string(),
             ]);
             run_and_ensure("git", &args, &env, None, timeout)?;
-            let mut checkout_args = safe_git_config_args();
-            checkout_args.extend([
-                "-C".to_string(),
-                temp_dir.to_string_lossy().into_owned(),
-                "checkout".to_string(),
-            ]);
-            run_and_ensure("git", &checkout_args, &env, None, timeout)?;
         }
+        // The clone used --no-checkout, even when sparse checkout was disabled.
+        let mut checkout_args = safe_git_config_args();
+        checkout_args.extend([
+            "-C".to_string(),
+            temp_dir.to_string_lossy().into_owned(),
+            "checkout".to_string(),
+        ]);
+        run_and_ensure("git", &checkout_args, &env, None, timeout)?;
         Ok(())
     })();
     match result {
@@ -1429,9 +1608,17 @@ fn clone_into_temp_dir(
     }
 
     let temp_dir = mkdtemp_skills()?;
+    let token_auth = resolve_token_auth(url);
+    let token_env = token_auth.as_ref().map(|auth| auth.env.clone());
     if let Some(sparse_subpath) = normalize_sparse_subpath(options.subpath.as_deref()) {
-        if try_sparse_clone(url, &temp_dir, &sparse_subpath, reference) {
-            initialize_submodules(&temp_dir, url, None, submodules_policy);
+        if try_sparse_clone(
+            url,
+            &temp_dir,
+            &sparse_subpath,
+            reference,
+            token_env.as_ref(),
+        ) {
+            initialize_submodules(&temp_dir, url, token_env.as_ref(), submodules_policy);
             return Ok(temp_dir);
         }
     }
@@ -1450,13 +1637,14 @@ fn clone_into_temp_dir(
     let ref_can_be_sha = reference.is_some_and(is_commit_sha);
     let repo = parse_github_repo_url(url);
 
-    let primary_extra = with_gitea_auth_env(
+    let primary_extra_no_token = with_gitea_auth_env(
         url,
         vec![(
             "GIT_ALLOW_PROTOCOL".to_string(),
             TOP_LEVEL_GIT_PROTOCOLS.to_string(),
         )],
     );
+    let primary_extra = merge_env_pairs(primary_extra_no_token.clone(), token_env.as_ref());
     // simple-git appends the repository and target after the clone options;
     // client_clone inserts the subcommand name ahead of them.
     let primary_args_options = {
@@ -1466,11 +1654,11 @@ fn clone_into_temp_dir(
     };
     match client_clone(url, &temp_dir, &primary_args_options, &primary_extra) {
         Ok(()) => {
-            initialize_submodules(&temp_dir, url, None, submodules_policy);
+            initialize_submodules(&temp_dir, url, token_env.as_ref(), submodules_policy);
             Ok(temp_dir)
         }
         Err(error) => {
-            let error_message = error.message.clone();
+            let mut error_message = redact_token_auth(&error.message, token_auth.as_ref());
 
             // `--branch` cannot target a bare commit SHA. If the ref is a
             // full SHA and the clone failed because the ref was not a
@@ -1479,11 +1667,22 @@ fn clone_into_temp_dir(
                 reference.filter(|_| ref_can_be_sha && is_missing_ref_error(&error_message))
             {
                 reset_temp_dir(&temp_dir);
-                if clone_at_sha(url, reference, &temp_dir, None).is_ok() {
-                    initialize_submodules(&temp_dir, url, None, submodules_policy);
-                    return Ok(temp_dir);
+                match clone_at_sha(url, reference, &temp_dir, token_env.as_ref()) {
+                    Ok(()) => {
+                        initialize_submodules(
+                            &temp_dir,
+                            url,
+                            token_env.as_ref(),
+                            submodules_policy,
+                        );
+                        return Ok(temp_dir);
+                    }
+                    Err(sha_error) => {
+                        // The missing-ref error is expected for a SHA;
+                        // report why the fetch itself failed.
+                        error_message = redact_token_auth(&sha_error.message, token_auth.as_ref());
+                    }
                 }
-                // Fall through to standard error handling below.
             }
 
             if error_message.contains("block timeout") || error_message.contains("timed out") {
@@ -1493,6 +1692,31 @@ fn clone_into_temp_dir(
             }
 
             let is_auth_error = is_auth_failure(&error_message);
+            // Retry once without the injected env token so stale/wrong-scope
+            // tokens do not break public or ambient-auth clones.
+            if is_auth_error && token_auth.is_some() {
+                reset_temp_dir(&temp_dir);
+                let retry = client_clone(
+                    url,
+                    &temp_dir,
+                    &primary_args_options,
+                    &primary_extra_no_token,
+                )
+                .or_else(|retry_error| {
+                    if ref_can_be_sha && is_missing_ref_error(&retry_error.message) {
+                        if let Some(reference) = reference {
+                            reset_temp_dir(&temp_dir);
+                            return clone_at_sha(url, reference, &temp_dir, None);
+                        }
+                    }
+                    Err(retry_error)
+                });
+                if retry.is_ok() {
+                    initialize_submodules(&temp_dir, url, None, submodules_policy);
+                    return Ok(temp_dir);
+                }
+            }
+
             if is_auth_error && is_github_https_clone_url(url) {
                 if let Some(repo_info) = repo.clone() {
                     reset_temp_dir(&temp_dir);
@@ -1644,7 +1868,11 @@ fn try_get_remote_head_commit(url: &str, reference: Option<&str>) -> Option<Stri
     env_set(&mut env, "GIT_TERMINAL_PROMPT", "0");
     env_set(&mut env, "GIT_ALLOW_PROTOCOL", TOP_LEVEL_GIT_PROTOCOLS);
     env_set(&mut env, "LC_ALL", "C");
-    let env = with_gitea_auth_env(url, env);
+    let token_auth = resolve_token_auth(url);
+    let env = merge_env_pairs(
+        with_gitea_auth_env(url, env),
+        token_auth.as_ref().map(|auth| &auth.env),
+    );
 
     let mut args: Vec<String> = vec!["ls-remote".to_string(), "--".to_string(), url.to_string()];
     args.extend(patterns);
@@ -1760,7 +1988,183 @@ pub fn cleanup_temp_dir(dir: &std::path::Path) -> Result<()> {
 
 #[cfg(test)]
 mod submodule_warning_tests {
-    use super::format_submodule_warning_url;
+    use super::{env_get, format_submodule_warning_url, resolve_token_auth};
+
+    static TOKEN_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TokenEnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl TokenEnvGuard {
+        fn set(pairs: &[(&str, Option<&str>)]) -> Self {
+            let lock = TOKEN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            const KEYS: &[&str] = &[
+                "GITHUB_TOKEN",
+                "GH_TOKEN",
+                "GH_HOST",
+                "GITLAB_TOKEN",
+                "CI_JOB_TOKEN",
+                "CI_SERVER_URL",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "GIT_CONFIG_KEY_1",
+                "GIT_CONFIG_VALUE_1",
+                "GIT_CONFIG_PARAMETERS",
+            ];
+            let saved = KEYS
+                .iter()
+                .map(|k| (*k, std::env::var_os(k)))
+                .collect::<Vec<_>>();
+            for k in KEYS {
+                std::env::remove_var(k);
+            }
+            for (k, v) in pairs {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+            Self { saved, _lock: lock }
+        }
+    }
+
+    impl Drop for TokenEnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    fn env_value<'a>(env: &'a super::EnvPairs, key: &str) -> Option<&'a str> {
+        env_get(env, key)
+    }
+
+    #[test]
+    fn token_auth_github_env_token_builds_extraheader() {
+        let _g = TokenEnvGuard::set(&[("GITHUB_TOKEN", Some("secret123"))]);
+        let auth = resolve_token_auth("https://github.com/owner/repo.git").unwrap();
+        assert_eq!(auth.token, "secret123");
+        assert_eq!(env_value(&auth.env, "GIT_CONFIG_COUNT"), Some("1"));
+        assert_eq!(
+            env_value(&auth.env, "GIT_CONFIG_KEY_0"),
+            Some("http.https://github.com/.extraheader")
+        );
+        assert_eq!(
+            env_value(&auth.env, "GIT_CONFIG_VALUE_0").map(str::to_string),
+            Some(format!("AUTHORIZATION: basic {}", auth.encoded))
+        );
+        assert!(!auth.encoded.contains("secret123"));
+    }
+
+    #[test]
+    fn token_auth_skips_userinfo_ambiguous_and_existing_extraheader() {
+        {
+            let _g = TokenEnvGuard::set(&[("GITHUB_TOKEN", Some("secret123"))]);
+            assert!(
+                resolve_token_auth("https://x-access-token:t@github.com/owner/repo.git").is_none()
+            );
+            assert!(resolve_token_auth("https://github.com/owner/repo\\evil").is_none());
+            assert!(resolve_token_auth("http://github.com/owner/repo.git").is_none());
+            assert!(resolve_token_auth("https://gitlab.com/owner/repo.git").is_none());
+        }
+        {
+            let _g = TokenEnvGuard::set(&[
+                ("GITHUB_TOKEN", Some("secret123")),
+                (
+                    "GIT_CONFIG_PARAMETERS",
+                    Some("'http.https://github.com/.extraheader'='AUTHORIZATION: basic abc'"),
+                ),
+            ]);
+            assert!(resolve_token_auth("https://github.com/owner/repo.git").is_none());
+        }
+        {
+            let _g = TokenEnvGuard::set(&[
+                ("GITHUB_TOKEN", Some("secret123")),
+                ("GIT_CONFIG_COUNT", Some("1")),
+                (
+                    "GIT_CONFIG_KEY_0",
+                    Some("http.https://github.com/.extraheader"),
+                ),
+                ("GIT_CONFIG_VALUE_0", Some("AUTHORIZATION: basic abc")),
+            ]);
+            assert!(resolve_token_auth("https://github.com/owner/repo.git").is_none());
+        }
+        {
+            let _g = TokenEnvGuard::set(&[
+                ("GITHUB_TOKEN", Some("secret123")),
+                ("GIT_CONFIG_COUNT", Some("bogus")),
+            ]);
+            assert!(resolve_token_auth("https://github.com/owner/repo.git").is_none());
+        }
+    }
+
+    #[test]
+    fn token_auth_gitlab_origins_and_tokens() {
+        // gitlab.com default origin, GITLAB_TOKEN preferred over CI_JOB_TOKEN.
+        {
+            let _g = TokenEnvGuard::set(&[
+                ("GITLAB_TOKEN", Some("glpat")),
+                ("CI_JOB_TOKEN", Some("jobtok")),
+            ]);
+            let auth = resolve_token_auth("https://gitlab.com/group/repo.git").unwrap();
+            assert_eq!(
+                env_value(&auth.env, "GIT_CONFIG_KEY_0"),
+                Some("http.https://gitlab.com/.extraheader")
+            );
+            assert_eq!(auth.token, "glpat");
+        }
+
+        // CI_JOB_TOKEN fallback uses gitlab-ci-token user.
+        {
+            let _g = TokenEnvGuard::set(&[("CI_JOB_TOKEN", Some("jobtok"))]);
+            let auth = resolve_token_auth("https://gitlab.com/group/repo.git").unwrap();
+            assert_eq!(auth.token, "jobtok");
+        }
+
+        // Self-hosted origin via CI_SERVER_URL.
+        {
+            let _g = TokenEnvGuard::set(&[
+                ("CI_JOB_TOKEN", Some("jobtok")),
+                ("CI_SERVER_URL", Some("https://gitlab.example.com/")),
+            ]);
+            assert!(resolve_token_auth("https://gitlab.example.com/group/repo.git").is_some());
+            assert!(resolve_token_auth("https://gitlab.com/group/repo.git").is_none());
+        }
+
+        // Invalid CI_SERVER_URL (query) disables GitLab auth.
+        {
+            let _g = TokenEnvGuard::set(&[
+                ("CI_JOB_TOKEN", Some("jobtok")),
+                ("CI_SERVER_URL", Some("https://gitlab.example.com/?x=1")),
+            ]);
+            assert!(resolve_token_auth("https://gitlab.example.com/group/repo.git").is_none());
+        }
+    }
+
+    #[test]
+    fn token_auth_appends_after_existing_config_count() {
+        let _g = TokenEnvGuard::set(&[
+            ("GH_TOKEN", Some("ghtok")),
+            ("GIT_CONFIG_COUNT", Some("2")),
+            ("GIT_CONFIG_KEY_0", Some("user.name")),
+            ("GIT_CONFIG_VALUE_0", Some("n")),
+            ("GIT_CONFIG_KEY_1", Some("user.email")),
+            ("GIT_CONFIG_VALUE_1", Some("e")),
+        ]);
+        let auth = resolve_token_auth("https://github.com/owner/repo.git").unwrap();
+        assert_eq!(env_value(&auth.env, "GIT_CONFIG_COUNT"), Some("3"));
+        assert_eq!(
+            env_value(&auth.env, "GIT_CONFIG_KEY_2"),
+            Some("http.https://github.com/.extraheader")
+        );
+    }
 
     #[test]
     fn warning_urls_redact_userinfo_and_bound_length() {

@@ -12,7 +12,7 @@ use crate::skills::discovery::{
 };
 use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::blob::{try_blob_install, TryBlobInstallOptions};
-use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
+use crate::sources::parser::{get_owner_repo, parse_add_source_with_options, ParseSourceOptions};
 use crate::types::{AgentType, ParsedSource, Skill, SourceKind};
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
@@ -466,7 +466,7 @@ fn resolve_use_skill(
     full_depth: bool,
 ) -> Result<Option<ResolvedUse>> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let parsed = parse_source(
+    let parsed = parse_add_source_with_options(
         source,
         &ParseSourceOptions {
             github_host: None,
@@ -730,6 +730,7 @@ fn resolve_use_skill(
                 path: blob_skill.repo_path.clone(),
                 raw_content: Some(blob_skill.raw_content.clone()),
                 plugin_name: None,
+                plugin_names: Vec::new(),
                 metadata: blob_skill.metadata.clone(),
                 renamed_from: None,
                 skill_md_file: None,

@@ -75,6 +75,12 @@ pub struct SkillLockFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_selected_agents: Option<Vec<String>>,
+    #[serde(
+        rename = "lastSelectedScope",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_selected_scope: Option<String>,
 }
 
 const AGENTS_DIR: &str = ".agents";
@@ -108,6 +114,7 @@ pub fn read_skill_lock() -> Result<SkillLockFile> {
             skills: HashMap::new(),
             dismissed: Some(DismissedPrompts::default()),
             last_selected_agents: None,
+            last_selected_scope: None,
         },
         Some(value) => serde_json::from_value(value).map_err(|error| {
             invalid_lock_diagnostic(INVALID_CODE, &lock_path, &error.to_string())
@@ -178,7 +185,7 @@ pub fn get_gitea_token() -> Option<String> {
         .and_then(|v| valid_token(&v))
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
@@ -310,5 +317,19 @@ pub fn get_last_selected_agents() -> Result<Option<Vec<String>>> {
 pub fn save_selected_agents(agents: &[String]) -> Result<()> {
     update_preferences(|lock| {
         lock.last_selected_agents = Some(agents.to_vec());
+    })
+}
+
+pub fn get_last_selected_scope() -> Result<Option<String>> {
+    let lock = read_skill_lock()?;
+    Ok(match lock.last_selected_scope.as_deref() {
+        Some(s @ ("project" | "global")) => Some(s.to_string()),
+        _ => None,
+    })
+}
+
+pub fn save_selected_scope(scope: &str) -> Result<()> {
+    update_preferences(|lock| {
+        lock.last_selected_scope = Some(scope.to_string());
     })
 }

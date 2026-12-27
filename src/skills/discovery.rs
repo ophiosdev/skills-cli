@@ -1,7 +1,9 @@
 //! Port of `src/skills/discovery`.
 use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::frontmatter_fast::parse_frontmatter_async;
-use crate::skills::plugin_manifest::{get_plugin_groupings, get_plugin_skill_paths};
+use crate::skills::plugin_manifest::{
+    append_plugin_name, get_plugin_groupings, get_plugin_skill_paths,
+};
 use crate::skills::sanitize::{sanitize_metadata, strip_terminal_escapes};
 use crate::skills::{lexical_join, normalize_joined};
 use crate::types::Skill;
@@ -407,6 +409,7 @@ pub fn parse_skill_md(
         path: path_dirname(&path_str),
         raw_content: Some(content),
         plugin_name: None,
+        plugin_names: Vec::new(),
         metadata,
         renamed_from: None,
         skill_md_file: if skill_md_file_name != "SKILL.md" {
@@ -1253,11 +1256,13 @@ struct DiscoverCtx<'a> {
     base_path: PathBuf,
     real_base: Option<PathBuf>,
     options: &'a DiscoverSkillsOptions,
-    plugin_groupings: HashMap<PathBuf, String>,
+    plugin_groupings: HashMap<PathBuf, Vec<String>>,
     agent_dirs: Vec<String>,
     locked_names: HashSet<String>,
     skills: Vec<Skill>,
-    seen_names: HashSet<String>,
+    /// Kept skill per name (index into `skills`); a later skill with the
+    /// same name only adds its plugin groups.
+    kept_by_name: HashMap<String, usize>,
     parsed_paths: HashSet<PathBuf>,
     entries_cache: HashMap<PathBuf, Option<Vec<EntryInfo>>>,
 }
@@ -1291,12 +1296,44 @@ impl<'a> DiscoverCtx<'a> {
     }
 
     fn enhance(&self, skill: &mut Skill) {
-        if let Some(name) = self
+        if let Some(names) = self
             .plugin_groupings
             .get(&resolve_path(Path::new(&skill.path)))
         {
-            skill.plugin_name = Some(name.clone());
+            skill.plugin_names = names.clone();
+            skill.plugin_name = names.first().cloned();
         }
+    }
+
+    /// Duplicate skill names stay dropped, but their plugin groups merge
+    /// into the kept skill. Returns true when merged (or a duplicate).
+    fn merge_into_kept(&mut self, skill: &Skill) -> bool {
+        if self.options.include_duplicate_names {
+            return false;
+        }
+        let Some(&idx) = self.kept_by_name.get(&skill.name) else {
+            return false;
+        };
+        let extra = self
+            .plugin_groupings
+            .get(&resolve_path(Path::new(&skill.path)))
+            .cloned()
+            .unwrap_or_default();
+        let kept = &mut self.skills[idx];
+        for name in &extra {
+            append_plugin_name(&mut kept.plugin_names, name);
+        }
+        if kept.plugin_name.is_none() {
+            kept.plugin_name = kept.plugin_names.first().cloned();
+        }
+        true
+    }
+
+    fn add_skill(&mut self, mut skill: Skill) {
+        self.enhance(&mut skill);
+        self.kept_by_name
+            .insert(skill.name.clone(), self.skills.len());
+        self.skills.push(skill);
     }
 
     fn parse_skill_at(&mut self, skill_md_path: &Path) -> Option<Skill> {
@@ -1337,16 +1374,11 @@ impl<'a> DiscoverCtx<'a> {
                 parsed_skills.push(skill);
             }
         }
-        for mut skill in parsed_skills {
-            if !self.options.include_duplicate_names && self.seen_names.contains(&skill.name) {
+        for skill in parsed_skills {
+            if self.is_installed_project_skill(&skill) || self.merge_into_kept(&skill) {
                 continue;
             }
-            if self.is_installed_project_skill(&skill) {
-                continue;
-            }
-            self.seen_names.insert(skill.name.clone());
-            self.enhance(&mut skill);
-            self.skills.push(skill);
+            self.add_skill(skill);
         }
     }
 
@@ -1443,17 +1475,15 @@ pub fn discover_skills(
         agent_dirs: agent_dirs.clone(),
         locked_names,
         skills: Vec::new(),
-        seen_names: HashSet::new(),
+        kept_by_name: HashMap::new(),
         parsed_paths: HashSet::new(),
         entries_cache: HashMap::new(),
     };
 
     if let Some(root_md) = root_skill_md {
-        if let Some(mut skill) = ctx.parse_skill_at(&root_md) {
+        if let Some(skill) = ctx.parse_skill_at(&root_md) {
             if !ctx.is_installed_project_skill(&skill) {
-                ctx.seen_names.insert(skill.name.clone());
-                ctx.enhance(&mut skill);
-                ctx.skills.push(skill);
+                ctx.add_skill(skill);
                 if !options.full_depth {
                     return Ok(ctx.skills);
                 }

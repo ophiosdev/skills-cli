@@ -5,38 +5,37 @@ const DEFAULT_HTTP_CONCURRENCY: usize = 10;
 
 fn parse_concurrency_env() -> Option<usize> {
     let raw = std::env::var("SKILLS_CLONE_CONCURRENCY").ok()?;
-    parse_int_prefix(&raw)
+    parse_strict_positive(&raw).and_then(|v| usize::try_from(v).ok())
 }
 
-/// Upstream `parseInt(s, 10)`: optional leading whitespace/sign, then a
-/// run of decimal digits (`"8abc"` -> 8, `"many"` -> NaN). Only a positive
-/// integer result is accepted.
-fn parse_int_prefix(raw: &str) -> Option<usize> {
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    let mut negative = false;
-    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
-        negative = bytes[i] == b'-';
-        i += 1;
-    }
-    let start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start {
+/// Strict decimal env value: `^[0-9]+$` and a positive safe integer
+/// (`"50MB"`, `" 10 "`, `"+10"` are ignored, not prefix-parsed).
+pub(crate) fn parse_strict_positive(raw: &str) -> Option<u64> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let mut value: usize = 0;
-    for &b in &bytes[start..i] {
-        value = value.saturating_mul(10).saturating_add((b - b'0') as usize);
+    let value: u64 = raw.parse().ok()?;
+    if value == 0 || value > 9_007_199_254_740_991 {
+        return None;
     }
-    if negative || value == 0 {
-        None
-    } else {
-        Some(value)
+    Some(value)
+}
+
+#[cfg(test)]
+mod strict_positive_tests {
+    use super::parse_strict_positive;
+
+    #[test]
+    fn strict_positive_rejects_units_and_unsafe_integers() {
+        for bad in [
+            "", "   ", "0", "-5", "NaN", "Infinity", "50MB", "10m", "12.5", "10abc", "1e3",
+            "0x10", "+10", " 10 ", "9007199254740992",
+        ] {
+            assert_eq!(parse_strict_positive(bad), None, "{bad:?}");
+        }
+        for (raw, expected) in [("600000", 600_000_u64), ("001500", 1500), ("1", 1)] {
+            assert_eq!(parse_strict_positive(raw), Some(expected), "{raw:?}");
+        }
     }
 }
 

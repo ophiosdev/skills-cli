@@ -1,9 +1,8 @@
 use crate::agents::definitions::{
-    detect_installed_agents, get_agent, get_agent_ids, get_agent_skills_dir_map,
-    get_all_subagent_skills_dirs, get_own_canonical_agents, get_subagent_agents,
-    is_universal_agent, supports_global_install, AGENT_PROJECT_SKILL_DIRS,
+    get_agent, get_agent_ids, get_agent_skills_dir_map, get_all_subagent_skills_dirs,
+    get_own_canonical_agents, get_subagent_agents, is_universal_agent, supports_global_install,
+    AGENT_PROJECT_SKILL_DIRS,
 };
-use crate::agents::detect::detect_agent;
 use crate::agents::installer::{
     get_canonical_path, get_install_path, list_installed_skills, should_skip_project_agent_dir,
     InstallOptions, ListInstalledOptions,
@@ -13,9 +12,8 @@ use crate::commands::add::pipeline::{
     TargetInstallResult,
 };
 use crate::commands::add::targets::{
-    build_install_targets, default_install_mode, ensure_universal_agents,
-    non_interactive_target_agents, skip_agents_without_global_dir, target_display_name,
-    InstallTarget,
+    build_install_targets, default_install_mode, non_interactive_target_agents_filtered,
+    skip_agents_without_global_dir, target_display_name, InstallTarget,
 };
 use crate::commands::args::{
     bool_spec, spec, value_bool, value_string, verify_cli_args, OptionSpec, ParseCliArgsOptions,
@@ -62,7 +60,9 @@ use crate::sources::wellknown::{
     compute_well_known_skill_digest, get_well_known_max_index_bytes, WellKnownFileContent,
     WellKnownSkill, WellKnownSkillEntry,
 };
-use crate::types::{AgentType, InstallMode, ParsedSource, Skill, SourceKind};
+use crate::types::{
+    agent_allowed, agents_cfg, AgentType, AgentsCfg, InstallMode, ParsedSource, Skill, SourceKind,
+};
 use crate::ui::color::{BOLD, CLEAR_LINE, DIM, RESET, TEXT};
 use crate::utils::concurrency::{fetch_concurrency, http_concurrency, map_concurrent};
 use serde::{Deserialize, Serialize};
@@ -458,14 +458,45 @@ fn install_mode_of_str(value: Option<&str>) -> Option<InstallMode> {
 struct PlacementResolver {
     global: bool,
     target_agents: Option<Vec<AgentType>>,
+    agents_config: Option<AgentsCfg>,
 }
 
 impl PlacementResolver {
-    fn new(global: bool) -> Self {
+    fn new(global: bool, agents_config: Option<AgentsCfg>) -> Self {
         Self {
             global,
             target_agents: None,
+            agents_config,
         }
+    }
+
+    fn is_allowed(&self, agent: AgentType) -> bool {
+        match &self.agents_config {
+            Some(cfg) => agent_allowed(&agent, cfg),
+            None => true,
+        }
+    }
+
+    /// Keep in-place refresh targets within configured agent limits, except
+    /// agents that cannot create missing roots or that already hold the skill.
+    fn refresh_targets(
+        &self,
+        targets: Vec<InstallTarget>,
+        name: &str,
+        project_root: Option<&Path>,
+        has_subagents: bool,
+    ) -> Vec<InstallTarget> {
+        targets
+            .into_iter()
+            .filter(|t| {
+                let create_missing = has_subagents && get_subagent_agents().contains(&t.agent);
+                !create_missing
+                    || self.is_allowed(t.agent)
+                    || project_root.is_some_and(|root| {
+                        has_own_canonical_skill(name, t.agent, t.subagent.as_deref(), root)
+                    })
+            })
+            .collect()
     }
 
     fn resolve(
@@ -552,7 +583,12 @@ impl PlacementResolver {
                 };
                 let mut agent_list = vec![AgentType::Universal];
                 agent_list.extend(extra_own_agents);
-                let targets = filter_project_targets(to_targets(&agent_list), InstallMode::Symlink);
+                let targets = self.refresh_targets(
+                    filter_project_targets(to_targets(&agent_list), InstallMode::Symlink),
+                    name,
+                    project_root.as_deref(),
+                    has_subagents,
+                );
                 return InstallPlacement {
                     global,
                     targets,
@@ -568,11 +604,16 @@ impl PlacementResolver {
             } else {
                 None
             };
-            let targets = existing_copies(
+            let targets = self.refresh_targets(
+                existing_copies(
+                    name,
+                    global,
+                    subagent_targets.as_deref(),
+                    project_root.as_deref(),
+                ),
                 name,
-                global,
-                subagent_targets.as_deref(),
                 project_root.as_deref(),
+                has_subagents,
             );
             if !targets.is_empty() {
                 return InstallPlacement {
@@ -585,24 +626,9 @@ impl PlacementResolver {
         }
 
         if self.target_agents.is_none() {
-            // upstream: nonInteractiveTargetAgents(undefined, { preferProjectExclusive: !global }).
-            // The Rust targets helper has no such option and always takes the
-            // project-exclusive shortcut, so mirror the global branch here.
-            let detected = if global {
-                if let Some(host) = detect_agent() {
-                    ensure_universal_agents(&[host])
-                } else {
-                    let installed =
-                        detect_installed_agents(Some(&current_cwd())).unwrap_or_default();
-                    if installed.is_empty() {
-                        get_agent_ids()
-                    } else {
-                        ensure_universal_agents(&installed)
-                    }
-                }
-            } else {
-                non_interactive_target_agents(&current_cwd())
-            };
+            let detected = non_interactive_target_agents_filtered(&current_cwd(), !global, &|a| {
+                self.is_allowed(a)
+            });
             self.target_agents = Some(skip_agents_without_global_dir(&detected, global, false));
         }
         let mut target_agents = self
@@ -611,7 +637,7 @@ impl PlacementResolver {
             .expect("target_agents populated above");
         if has_subagents {
             for agent in get_subagent_agents() {
-                if !target_agents.contains(&agent) {
+                if self.is_allowed(agent) && !target_agents.contains(&agent) {
                     target_agents.push(agent);
                 }
             }
@@ -1227,21 +1253,15 @@ fn prompt_deletions(
 
     println!();
     println!(
-        "{DIM}Warning:{RESET} The following skills from {DIM}{source}{RESET} appear to have been deleted upstream:"
+        "{DIM}Warning:{RESET} The following skills from {DIM}{}{RESET} appear to have been deleted upstream:",
+        sanitize_metadata(source)
     );
     for skill_name in &deleted_skills {
-        println!("  {DIM}•{RESET} {skill_name}");
+        println!("  {DIM}•{RESET} {}", sanitize_metadata(skill_name));
     }
 
     let remove_skill = |name: &str, strict: bool| -> Result<()> {
-        println!(
-            "{DIM}Removing{RESET} {}…",
-            if strict {
-                sanitize_metadata(name)
-            } else {
-                name.to_string()
-            }
-        );
+        println!("{DIM}Removing{RESET} {}…", sanitize_metadata(name));
         match remove_command(
             &[name.to_string()],
             &RemoveOptions {
@@ -1320,7 +1340,8 @@ fn check_and_prompt_for_deletions(
     if !resolution.ambiguous_skills.is_empty() {
         println!();
         println!(
-            "{DIM}Warning:{RESET} Multiple current paths match these skills from {DIM}{source}{RESET}; skipping them rather than deleting or migrating the wrong skill:"
+            "{DIM}Warning:{RESET} Multiple current paths match these skills from {DIM}{}{RESET}; skipping them rather than deleting or migrating the wrong skill:",
+            sanitize_metadata(source)
         );
         for name in &resolution.ambiguous_skills {
             println!("  {DIM}•{RESET} {}", sanitize_metadata(name));
@@ -2095,6 +2116,13 @@ fn process_well_known_updates(
                     break;
                 }
             };
+            // A restricted update can refresh only a subset of the locked subagents.
+            let mut outcome_fetched = outcome_fetched;
+            if !is_global && !item.subagents.is_empty() {
+                for installed in &mut outcome_fetched.installed {
+                    installed.subagents = item.subagents.clone();
+                }
+            }
             let record_result = if is_global {
                 pipeline::record_global_well_known_lock_ex(
                     &pending_group.base_url,
@@ -3019,7 +3047,7 @@ fn read_locked_skills(
         }
         validated_paths.push(skill_md_path);
     }
-    // An unparseable locked skill may have moved; let full discovery decide.
+    // An unparsable locked skill may have moved; let full discovery decide.
     let mut parsed_skills = Vec::with_capacity(validated_paths.len());
     for path in &validated_paths {
         match parse_skill_md(path, &ParseSkillMdOptions::default())? {
@@ -3685,14 +3713,35 @@ fn lock_key_order(is_global: bool) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn load_update_agents_config(cwd: &Path, no_config: bool) -> Option<AgentsCfg> {
+    if no_config {
+        return None;
+    }
+    let loaded = with_warnings(|| {
+        crate::config::loader::load_config_layers(
+            &crate::config::loader::InternalLoadConfigOptions {
+                cwd: Some(cwd.to_path_buf()),
+                ..Default::default()
+            },
+        )
+    });
+    loaded.ok().map(|l| agents_cfg(&l.config))
+}
+
 fn update_scope_skills(
     is_global: bool,
     options: &UpdateCheckOptions,
     reporter: &mut Reporter,
 ) -> Result<ScopeResult> {
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| {
+            update_scope_skills(is_global, options, reporter)
+        });
+    }
     let all_locked = read_scope_lock(is_global)?;
     let mut counts = Counts::default();
-    let mut resolver = PlacementResolver::new(is_global);
+    let agents_config = load_update_agents_config(&current_cwd(), options.no_config);
+    let mut resolver = PlacementResolver::new(is_global, agents_config);
 
     let selected: Vec<(String, LockEntry)> = if is_global {
         all_locked
@@ -4411,6 +4460,9 @@ fn report_modified_project_skills(options: &UpdateCheckOptions) -> usize {
 }
 
 pub fn run_update(args: &[String], mode: &str) -> Result<i32> {
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| run_update(args, mode));
+    }
     let mut options = parse_update_options(args)?;
     let check_mode = mode == "check";
     let mut reporter = Reporter::default();

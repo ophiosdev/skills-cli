@@ -6,6 +6,7 @@ use crate::lock::global::{get_gitea_token, gitea_authorization_header};
 use crate::skills::frontmatter_fast::parse_frontmatter_async;
 use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::archive::{read_zip_archive_full, ArchiveLimits};
+use crate::utils::concurrency::parse_strict_positive;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,10 +71,8 @@ fn resolve_limit(env_name: &str, option_value: Option<u64>, fallback: u64) -> u6
         _ => fallback,
     };
     if let Ok(env_value) = std::env::var(env_name) {
-        if let Some(parsed) = parse_int_prefix(&env_value) {
-            if parsed > 0 {
-                return parsed as u64;
-            }
+        if let Some(parsed) = parse_strict_positive(&env_value) {
+            return parsed;
         }
     }
     default_value

@@ -373,7 +373,7 @@ pub fn clack_outro(message: &str) {
     if is_quiet() {
         return;
     }
-    println!("│\n└  {message}\n");
+    println!("│\n└  {}\n", crate::ui::prompts::indent_outro(message));
 }
 
 /// upstream `errorOutro`: plain on stderr when quiet, outro box otherwise.
@@ -381,7 +381,7 @@ pub fn error_outro(message: &str) {
     if is_quiet() || is_json_mode() {
         eprintln!("{message}");
     } else {
-        println!("│\n└  {message}\n");
+        println!("│\n└  {}\n", crate::ui::prompts::indent_outro(message));
     }
 }
 
@@ -942,10 +942,11 @@ fn multiselect_prompt(
                     }
                 }
             }
-            Key::Char(c) => {
+            Key::Char(c) if !c.is_control() && c != '\u{2028}' && c != '\u{2029}' => {
                 query.push(c);
                 cursor = 0;
             }
+            Key::Char(_) => {}
             Key::Left | Key::Right | Key::Tab | Key::Other => {}
         }
         render(&selected, &query, cursor);
@@ -953,10 +954,14 @@ fn multiselect_prompt(
 }
 
 /// Single-choice select prompt (clack `p.select` stand-in).
-fn select_prompt(message: &str, options: &[(String, String, String)]) -> String {
+fn select_prompt_with_initial(
+    message: &str,
+    options: &[(String, String, String)],
+    initial: Option<usize>,
+) -> String {
     let _raw_guard = crate::ui::prompts::RawModeGuard::new();
     crate::ui::prompts::discard_pending_terminal_events();
-    let mut cursor: usize = 0;
+    let mut cursor: usize = initial.unwrap_or(0).min(options.len().saturating_sub(1));
     let render = |cursor: usize| {
         let tty = crate::ui::prompts::stdout_is_tty();
         let mut lines: Vec<String> = Vec::new();
@@ -1219,17 +1224,50 @@ fn is_project_exclusive(agent: AgentType) -> bool {
 }
 
 pub fn non_interactive_target_agents(cwd: &Path) -> Vec<AgentType> {
+    non_interactive_target_agents_filtered(cwd, true, &|_| true)
+}
+
+/// Auto-select agents: host+universal, project-exclusive, detected+universal,
+/// or all when none detected — filtered through config agent limits.
+pub fn non_interactive_target_agents_filtered(
+    cwd: &Path,
+    prefer_project_exclusive: bool,
+    is_allowed: &dyn Fn(AgentType) -> bool,
+) -> Vec<AgentType> {
     if let Some(host) = detect_agent() {
-        return ensure_universal_agents(&[host]);
+        let targets: Vec<AgentType> = ensure_universal_agents(&[host])
+            .into_iter()
+            .filter(|a| is_allowed(*a))
+            .collect();
+        if !targets.is_empty() {
+            return targets;
+        }
     }
     let installed = detect_installed_agents(Some(cwd)).unwrap_or_default();
-    if let Some(exclusive) = installed.iter().copied().find(|a| is_project_exclusive(*a)) {
-        return vec![exclusive];
+    if prefer_project_exclusive {
+        if let Some(exclusive) = installed
+            .iter()
+            .copied()
+            .find(|a| is_project_exclusive(*a) && is_allowed(*a))
+        {
+            return vec![exclusive];
+        }
     }
-    if !installed.is_empty() {
+    let detected: Vec<AgentType> = if !installed.is_empty() {
         ensure_universal_agents(&installed)
+            .into_iter()
+            .filter(|a| is_allowed(*a))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !detected.is_empty() {
+        detected
     } else {
         get_agent_ids()
+            .into_iter()
+            .filter(|a| is_allowed(*a))
+            .collect()
     }
 }
 
@@ -1590,15 +1628,34 @@ const INSTALL_MODE_OPTIONS: &[(&str, &str, &str)] = &[
 ];
 
 fn select_prompt_option(message: &str, choices: &[(&str, &str, &str)]) -> String {
+    select_prompt_option_with_initial(message, choices, None)
+}
+
+fn select_prompt_option_with_initial(
+    message: &str,
+    choices: &[(&str, &str, &str)],
+    initial_value: Option<&str>,
+) -> String {
     let options: Vec<(String, String, String)> = choices
         .iter()
         .map(|(v, l, h)| (v.to_string(), l.to_string(), h.to_string()))
         .collect();
-    select_prompt(message, &options)
+    let initial =
+        initial_value.and_then(|v| choices.iter().position(|(choice, _, _)| *choice == v));
+    select_prompt_with_initial(message, &options, initial)
 }
 
 pub fn prompt_for_install_scope() -> Result<bool> {
-    Ok(select_prompt_option("Installation scope", SCOPE_OPTIONS) == "true")
+    let remembered = crate::lock::global::get_last_selected_scope()
+        .ok()
+        .flatten();
+    let initial = remembered
+        .as_deref()
+        .map(|s| if s == "global" { "true" } else { "false" });
+    let scope =
+        select_prompt_option_with_initial("Installation scope", SCOPE_OPTIONS, initial) == "true";
+    let _ = crate::lock::global::save_selected_scope(if scope { "global" } else { "project" });
+    Ok(scope)
 }
 
 pub fn prompt_for_install_mode() -> Result<InstallMode> {

@@ -1003,7 +1003,12 @@ pub fn report_flagged_audit(flagged_audit: &FlaggedSkillAudit) {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| flagged_audit.slug.clone());
     let lines = format_flagged_findings(&[(display_name, flagged_audit.findings.clone())]);
-    if !lines.is_empty() {
+    if lines.is_empty() {
+        return;
+    }
+    if crate::ui::prompts::is_in_clack_flow() {
+        crate::ui::prompts::clack_warn_detail(&lines.join("\n"));
+    } else {
         eprintln!("{}", lines.join("\n"));
     }
 }

@@ -50,6 +50,7 @@ pub struct SkillListEntry {
     pub description: String,
     pub extra: Option<String>,
     pub plugin_name: Option<String>,
+    pub plugin_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -243,7 +244,9 @@ pub fn warn_category_conflicts(conflicts_by_skill: &CategoryConflictMap) {
     if unique.is_empty() {
         return;
     }
-    out_line("");
+    if !crate::ui::prompts::is_in_clack_flow() {
+        out_line("");
+    }
     for conflict in unique {
         let shown = conflict
             .skills
@@ -335,12 +338,26 @@ fn group_items<'a, T>(
     items: &'a [T],
     plugin_of: impl Fn(&'a T) -> Option<&'a str>,
 ) -> (Vec<(String, Vec<&'a T>)>, Vec<&'a T>) {
+    group_items_multi(items, |item| match plugin_of(item) {
+        Some(plugin) => vec![plugin],
+        None => Vec::new(),
+    })
+}
+
+fn group_items_multi<'a, T>(
+    items: &'a [T],
+    names_of: impl Fn(&'a T) -> Vec<&'a str>,
+) -> (Vec<(String, Vec<&'a T>)>, Vec<&'a T>) {
     let mut grouped: HashMap<String, Vec<&T>> = HashMap::new();
     let mut ungrouped: Vec<&T> = Vec::new();
     for item in items {
-        match plugin_of(item) {
-            Some(plugin) => grouped.entry(plugin.to_string()).or_default().push(item),
-            None => ungrouped.push(item),
+        let names = names_of(item);
+        if names.is_empty() {
+            ungrouped.push(item);
+        } else {
+            for plugin in names {
+                grouped.entry(plugin.to_string()).or_default().push(item);
+            }
         }
     }
     let mut names: Vec<String> = grouped.keys().cloned().collect();
@@ -558,7 +575,13 @@ pub fn show_skill_list(entries: &[SkillListEntry], outro_message: &str) {
             }
         }
     };
-    let (groups, ungrouped) = group_items(entries, |e: &SkillListEntry| e.plugin_name.as_deref());
+    let (groups, ungrouped) = group_items_multi(entries, |e: &SkillListEntry| {
+        if !e.plugin_names.is_empty() {
+            e.plugin_names.iter().map(|s| s.as_str()).collect()
+        } else {
+            e.plugin_name.as_deref().into_iter().collect()
+        }
+    });
     for (title, group) in &groups {
         out_line(&PC.bold(title));
         print_entries(group);
@@ -605,7 +628,13 @@ pub fn print_update_notice(pending_notice: Option<String>) {
 }
 
 pub fn group_by_plugin(skills: &[Skill]) -> Vec<(Option<String>, Vec<Skill>)> {
-    let (groups, ungrouped) = group_items(skills, |s: &Skill| s.plugin_name.as_deref());
+    let (groups, ungrouped) = group_items_multi(skills, |s: &Skill| {
+        if !s.plugin_names.is_empty() {
+            s.plugin_names.iter().map(|n| n.as_str()).collect()
+        } else {
+            s.plugin_name.as_deref().into_iter().collect()
+        }
+    });
     let mut out: Vec<(Option<String>, Vec<Skill>)> = groups
         .into_iter()
         .map(|(title, group)| (Some(title), group.into_iter().cloned().collect()))
@@ -617,9 +646,17 @@ pub fn group_by_plugin(skills: &[Skill]) -> Vec<(Option<String>, Vec<Skill>)> {
 }
 
 pub fn push_by_plugin(map: &mut HashMap<Option<String>, Vec<Skill>>, skill: &Skill) {
-    map.entry(skill.plugin_name.clone())
-        .or_default()
-        .push(skill.clone());
+    if skill.plugin_names.is_empty() {
+        map.entry(skill.plugin_name.clone())
+            .or_default()
+            .push(skill.clone());
+    } else {
+        for name in &skill.plugin_names {
+            map.entry(Some(name.clone()))
+                .or_default()
+                .push(skill.clone());
+        }
+    }
 }
 
 pub fn report_install_results(
@@ -745,6 +782,13 @@ pub fn log_gitignore_result(status: &str, added: &[String], removed: &[String], 
             PC.cyan(".gitignore"),
             crate::utils::gitignore::GITIGNORE_START_MARKER,
             crate::utils::gitignore::GITIGNORE_END_MARKER
+        ));
+        return;
+    }
+    if status == "unsafe" {
+        log_warn(&format!(
+            "Skipped updating {}: target is a symlink or not a regular file",
+            PC.cyan(".gitignore")
         ));
         return;
     }

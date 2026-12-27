@@ -129,20 +129,183 @@ fn yaml_plain_safe(name: &str) -> bool {
     true
 }
 
-fn yaml_stringify_name(name: &str) -> String {
+fn yaml_scalar_value(name: &str) -> String {
     if yaml_plain_safe(name) {
-        format!("name: {name}")
+        name.to_string()
     } else {
-        format!("name: {}", serde_json::to_string(name).unwrap_or_default())
+        serde_json::to_string(name).unwrap_or_default()
     }
 }
 
-fn is_name_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("name") else {
-        return false;
+/// Indent width in chars (spaces/tabs) of a line.
+fn line_indent(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+}
+
+/// Byte offset of the `:` ending a top-level `name` key (quoted or plain)
+/// at the given indent, or None.
+fn name_key_colon(line: &str, indent: usize) -> Option<usize> {
+    if line_indent(line) != indent {
+        return None;
+    }
+    let rest = &line[line
+        .char_indices()
+        .nth(indent)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len())..];
+    let after_key = if let Some(end) = rest.strip_prefix('"').and_then(|r| r.find('"')) {
+        if &rest[1..1 + end] != "name" {
+            return None;
+        }
+        &rest[end + 2..]
+    } else if let Some(end) = rest.strip_prefix('\'').and_then(|r| r.find('\'')) {
+        if &rest[1..1 + end] != "name" {
+            return None;
+        }
+        &rest[end + 2..]
+    } else if let Some(r) = rest.strip_prefix("name") {
+        if !r.is_empty() && !r.starts_with(|c: char| c.is_whitespace() || c == ':') {
+            return None;
+        }
+        r
+    } else {
+        return None;
     };
-    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-    rest.starts_with(':')
+    let trimmed = after_key.trim_start();
+    if !trimmed.starts_with(':') {
+        return None;
+    }
+    Some(line.len() - trimmed.len())
+}
+
+/// Replace only the frontmatter `name` value span (upstream
+/// `parseDocument(...).get('name', true)` range replace), preserving the
+/// key, inline comment, and line endings.
+fn replace_name_value(body: &str, scalar: &str, eol: &str) -> String {
+    let mut lines: Vec<(usize, &str)> = Vec::new(); // (byte start, content w/o eol)
+    let mut start = 0;
+    for piece in body.split_inclusive('\n') {
+        let content = piece
+            .strip_suffix("\r\n")
+            .or_else(|| piece.strip_suffix('\n'))
+            .unwrap_or(piece);
+        lines.push((start, content));
+        start += piece.len();
+    }
+    if lines.is_empty() {
+        lines.push((0, ""));
+    }
+    let base_indent = lines
+        .iter()
+        .find(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .map(|(_, l)| line_indent(l));
+    let Some(indent) = base_indent else {
+        return format!("name: {scalar}{eol}{body}");
+    };
+    let Some(idx) = lines
+        .iter()
+        .position(|(_, l)| name_key_colon(l, indent).is_some())
+    else {
+        return format!("name: {scalar}{eol}{body}");
+    };
+    let (line_start, line) = lines[idx];
+    let colon = name_key_colon(line, indent).unwrap();
+    let mut value_start = colon + 1;
+    while value_start < line.len()
+        && (line.as_bytes()[value_start] == b' ' || line.as_bytes()[value_start] == b'\t')
+    {
+        value_start += 1;
+    }
+    let rest = &line[value_start..];
+    // Empty value (optionally before an inline comment): insert after colon.
+    if rest.is_empty() || rest.starts_with('#') {
+        let mut out = String::with_capacity(body.len() + scalar.len() + 1);
+        out.push_str(&body[..line_start + colon + 1]);
+        out.push(' ');
+        out.push_str(scalar);
+        out.push_str(&body[line_start + colon + 1..]);
+        return out;
+    }
+    // End of the value on its first line, excluding any inline comment.
+    let first_end = if let Some(stripped) = rest.strip_prefix('"') {
+        match find_unescaped(stripped, '"') {
+            Some(pos) => value_start + 1 + pos + 1,
+            None => line.trim_end().len(),
+        }
+    } else if let Some(stripped) = rest.strip_prefix('\'') {
+        match stripped.find('\'') {
+            Some(pos) => value_start + 1 + pos + 1,
+            None => line.trim_end().len(),
+        }
+    } else {
+        let comment_at = find_inline_comment(rest);
+        let end = comment_at.unwrap_or(rest.len());
+        value_start + rest[..end].trim_end().len()
+    };
+    let has_comment = find_inline_comment(rest).is_some() && !rest.starts_with(['"', '\'']);
+    let is_block = rest.starts_with(['>', '|']);
+    // Span end: extend over continuation lines (blank or deeper indented)
+    // for block scalars and plain multiline values without a comment.
+    let mut span_end = line_start + first_end;
+    if is_block || !has_comment {
+        let mut last = idx;
+        let mut j = idx + 1;
+        while j < lines.len() {
+            let l = lines[j].1;
+            if l.trim().is_empty() || line_indent(l) > indent {
+                if !l.trim().is_empty() {
+                    last = j;
+                }
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if last > idx {
+            let (ls, l) = lines[last];
+            span_end = ls + l.trim_end().len();
+        }
+    }
+    let mut out = String::with_capacity(body.len() + scalar.len());
+    out.push_str(&body[..line_start + value_start]);
+    out.push_str(scalar);
+    out.push_str(&body[span_end..]);
+    out
+}
+
+fn find_unescaped(s: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == quote {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Byte index of an inline ` #` comment start in a plain scalar, if any.
+fn find_inline_comment(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if (bytes[i] == b' ' || bytes[i] == b'\t') && bytes[i - 1] != b'\\' {
+            let mut j = i;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'#' {
+                return Some(i);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 /// Split like upstream `split(/\r?\n/)` (keeping a trailing `\r` not before `\n`).
@@ -212,23 +375,11 @@ pub fn set_frontmatter_name(raw: &str, name: &str) -> Result<String> {
     let body_end = sep_start;
     let yaml_body = &tail[open_end..body_end];
     let close_delimiter = &tail[sep_start..match_end];
-    let name_line = yaml_stringify_name(name);
-    let mut lines = js_split_lines(yaml_body);
-    match lines.iter().position(|l| is_name_line(l)) {
-        None => lines.insert(0, name_line),
-        Some(idx) => {
-            let mut end = idx + 1;
-            while end < lines.len() && (lines[end].starts_with(' ') || lines[end].starts_with('\t'))
-            {
-                end += 1;
-            }
-            lines.splice(idx..end, [name_line]);
-        }
-    }
+    let new_body = replace_name_value(yaml_body, &yaml_scalar_value(name), eol);
     let mut out = String::with_capacity(raw.len());
     out.push_str(&raw[..offset]);
     out.push_str(open_delimiter);
-    out.push_str(&lines.join(eol));
+    out.push_str(&new_body);
     out.push_str(close_delimiter);
     out.push_str(&tail[match_end..]);
     Ok(out)

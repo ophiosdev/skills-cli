@@ -45,7 +45,6 @@ pub const AGENT_PROJECT_SKILL_DIRS: &[&str] = &[
     ".goose/skills",
     ".grok/skills",
     ".hermes/skills",
-    ".iflow/skills",
     ".inferencesh/skills",
     ".jazz/skills",
     ".junie/skills",
@@ -94,6 +93,7 @@ enum GlobalDir {
     },
     OpenClaw,
     Reasonix,
+    Hermes,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +115,9 @@ enum Detect {
     MiniMax,
     ZCode,
     Reasonix,
+    OpenClaw,
+    Hermes,
+    Qwen,
     Never,
 }
 
@@ -305,7 +308,7 @@ static SPECS: &[Spec] = &[
         display_name: "OpenClaw",
         skills_dir: "skills",
         global: GlobalDir::OpenClaw,
-        detect: HomeAny(&[".openclaw", ".clawdbot", ".moltbot"]),
+        detect: OpenClaw,
         show_in_universal_list: None,
         show_in_universal_prompt: None,
         global_reads_canonical: None,
@@ -694,14 +697,8 @@ static SPECS: &[Spec] = &[
         ty: AgentType::HermesAgent,
         display_name: "Hermes Agent",
         skills_dir: ".hermes/skills",
-        global: GlobalDir::EnvHome {
-            env: "HERMES_HOME",
-            fallback: ".hermes",
-        },
-        detect: EnvHome {
-            env: "HERMES_HOME",
-            fallback: ".hermes",
-        },
+        global: GlobalDir::Hermes,
+        detect: Hermes,
         show_in_universal_list: None,
         show_in_universal_prompt: None,
         global_reads_canonical: None,
@@ -760,22 +757,6 @@ static SPECS: &[Spec] = &[
         supports_flat_markdown_skill: None,
         has_subagents: false,
     }, // junie
-    Spec {
-        ty: AgentType::IflowCli,
-        display_name: "iFlow CLI",
-        skills_dir: ".iflow/skills",
-        global: GlobalDir::HomeRel(".iflow/skills"),
-        detect: Home(".iflow"),
-        show_in_universal_list: None,
-        show_in_universal_prompt: None,
-        global_reads_canonical: None,
-        create_project_skills_dir_by_default: None,
-        use_command: None,
-        exclude_from_find_skills: None,
-        owns_canonical_dir: None,
-        supports_flat_markdown_skill: None,
-        has_subagents: false,
-    }, // iflow-cli
     Spec {
         ty: AgentType::Kilo,
         display_name: "Kilo Code",
@@ -1091,7 +1072,7 @@ static SPECS: &[Spec] = &[
         display_name: "Qwen Code",
         skills_dir: ".qwen/skills",
         global: GlobalDir::HomeRel(".qwen/skills"),
-        detect: Home(".qwen"),
+        detect: Qwen,
         show_in_universal_list: None,
         show_in_universal_prompt: None,
         global_reads_canonical: None,
@@ -1139,7 +1120,7 @@ static SPECS: &[Spec] = &[
         display_name: "Rovo Dev",
         skills_dir: ".rovodev/skills",
         global: GlobalDir::HomeRel(".rovodev/skills"),
-        detect: Home(".rovodev"),
+        detect: HomeAny(&[".rovo", ".rovodev"]),
         show_in_universal_list: None,
         show_in_universal_prompt: None,
         global_reads_canonical: None,
@@ -1520,10 +1501,153 @@ fn lossy(p: &Path) -> String {
 
 // --- exported present-checks ---
 
+/// Only expand a standalone home prefix; `~other-user` stays literal.
+fn expand_home_prefix(value: &str, home: &Path) -> PathBuf {
+    if value == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
+        let mut out = home.to_path_buf();
+        for seg in rest.split(['/', '\\']) {
+            if !seg.is_empty() {
+                out.push(seg);
+            }
+        }
+        return out;
+    }
+    PathBuf::from(value)
+}
+
+/// Lexical `path.resolve`: absolutize against cwd, drop `.`, fold `..`.
+fn resolve_path(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(p)
+    };
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::RootDir => out.push("/"),
+            Component::Prefix(pr) => out.push(pr.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(s) => out.push(s),
+        }
+    }
+    out
+}
+
+fn get_hermes_home(home: &Path) -> PathBuf {
+    if let Some(override_v) = env_trimmed("HERMES_HOME") {
+        // expandvars before expanduser; undefined variables stay literal.
+        let expanded = expand_env_dollar_vars(&override_v);
+        #[cfg(windows)]
+        let expanded = expand_env_percent_vars(&expanded);
+        return expand_home_prefix(&expanded, home);
+    }
+    let suffix = std::env::var_os("HERMES_DATA_DIR_SUFFIX")
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    #[cfg(windows)]
+    {
+        let base = env_trimmed("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        return base.join(format!("hermes{suffix}"));
+    }
+    #[cfg(not(windows))]
+    home.join(format!(".hermes{suffix}"))
+}
+
+fn expand_env_dollar_vars(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let chars: Vec<char> = value.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' && i + 1 < chars.len() {
+            if chars[i + 1] == '{' {
+                if let Some(end) = (i + 2..chars.len()).find(|&j| chars[j] == '}') {
+                    let name: String = chars[i + 2..end].iter().collect();
+                    match std::env::var_os(&name) {
+                        Some(v) => out.push_str(&v.to_string_lossy()),
+                        None => out.extend(&chars[i..=end]),
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            } else if chars[i + 1].is_ascii_alphanumeric() || chars[i + 1] == '_' {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                    j += 1;
+                }
+                let name: String = chars[i + 1..j].iter().collect();
+                match std::env::var_os(&name) {
+                    Some(v) => out.push_str(&v.to_string_lossy()),
+                    None => out.extend(&chars[i..j]),
+                }
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(windows)]
+fn expand_env_percent_vars(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let chars: Vec<char> = value.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '%' {
+            if let Some(end) = (i + 1..chars.len()).find(|&j| chars[j] == '%') {
+                let name: String = chars[i + 1..end].iter().collect();
+                match std::env::var_os(&name) {
+                    Some(v) => out.push_str(&v.to_string_lossy()),
+                    None => out.extend(&chars[i..=end]),
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn get_qwen_home(home: &Path) -> PathBuf {
+    // Qwen resolves QWEN_HOME against cwd, without trimming or expansion.
+    match std::env::var_os("QWEN_HOME") {
+        Some(v) if !v.is_empty() => resolve_path(&expand_home_prefix(&v.to_string_lossy(), home)),
+        _ => home.join(".qwen"),
+    }
+}
+
 pub fn get_openclaw_global_skills_dir(home_dir: Option<&Path>) -> PathBuf {
-    let home = home_dir
+    let mut home = home_dir
         .map(|p| p.to_path_buf())
         .unwrap_or_else(default_home_dir);
+    if let Some(v) = env_trimmed("OPENCLAW_HOME") {
+        if v != "undefined" && v != "null" {
+            home = resolve_path(&expand_home_prefix(&v, &home));
+        }
+    }
+    if let Some(state) = env_trimmed("OPENCLAW_STATE_DIR") {
+        return resolve_path(&expand_home_prefix(&state, &home)).join("skills");
+    }
+    // Legacy discovery only when no explicit state directory was selected.
     for dir in [".openclaw", ".clawdbot", ".moltbot"] {
         if home.join(dir).exists() {
             return home.join(dir).join("skills");
@@ -1697,6 +1821,12 @@ fn run_detect(detect: &Detect, cwd: &Path, home: &Path, config_home: &Path) -> b
         Detect::MiniMax => is_minimax_installed_at(home),
         Detect::ZCode => is_zcode_installed_at(home),
         Detect::Reasonix => reasonix_home(home).exists(),
+        Detect::OpenClaw => get_openclaw_global_skills_dir(Some(home))
+            .parent()
+            .map(|p| p.exists())
+            .unwrap_or(false),
+        Detect::Hermes => get_hermes_home(home).exists(),
+        Detect::Qwen => get_qwen_home(home).exists(),
     }
 }
 
@@ -1723,6 +1853,7 @@ fn resolve_global(s: &Spec, home: &Path, config_home: &Path) -> Option<String> {
         }
         GlobalDir::OpenClaw => Some(lossy(&get_openclaw_global_skills_dir(Some(home)))),
         GlobalDir::Reasonix => Some(lossy(&reasonix_home(home).join("skills"))),
+        GlobalDir::Hermes => Some(lossy(&get_hermes_home(home).join("skills"))),
     }
 }
 

@@ -21,7 +21,7 @@ use crate::skills::frontmatter::set_frontmatter_name;
 use crate::skills::hash::{
     collect_skill_folder_files, hash_skill_files, is_excluded_path, HashedFile,
 };
-use crate::skills::sanitize::{sanitize_name, strip_terminal_escapes};
+use crate::skills::sanitize::{sanitize_metadata, sanitize_name, strip_terminal_escapes};
 use crate::sources::blob::{
     fetch_repo_tree, fetch_tree_commit, find_skill_md_paths, get_skill_folder_hash_from_tree,
     skill_md_contents_match_tree, take_last_blob_fallback, to_skill_slug, try_blob_install,
@@ -623,6 +623,7 @@ fn blob_skill_to_skill(blob: &BlobSkill) -> Skill {
         path: String::new(),
         raw_content: Some(blob.raw_content.clone()),
         plugin_name: None,
+        plugin_names: Vec::new(),
         metadata: blob.metadata.clone(),
         renamed_from: None,
         skill_md_file,
@@ -1537,6 +1538,61 @@ pub fn locked_subagents(results: &[TargetInstallResult], skill_name: &str) -> Ve
 }
 
 /// The skills at least one target accepted, hashed as the lock files record them.
+/// Names already tracked in the global or project lock (upstream
+/// `lockedSkillNames`); reading also fails fast on an unreadable lock.
+pub fn locked_skill_names(global: bool, cwd: Option<&Path>) -> Result<Vec<String>> {
+    if global {
+        Ok(crate::lock::global::read_skill_lock()?
+            .skills
+            .keys()
+            .cloned()
+            .collect())
+    } else {
+        Ok(crate::lock::local::read_local_lock(cwd, false)?
+            .skills
+            .keys()
+            .cloned()
+            .collect())
+    }
+}
+
+/// Reject distinct names that sanitize to the same install folder, against
+/// the selected names and the locked names (upstream `checkInstallNames`).
+pub fn check_install_names(names: &[String], locked: &[String]) -> Result<()> {
+    let mut destinations: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let collision = |first: &str, second: &str, folder: &str| {
+        Diagnostic::new(
+            "SKILLS_INSTALL_NAME_COLLISION",
+            format!(
+                "\"{}\" and \"{}\" both install to \"{}\".",
+                sanitize_metadata(first),
+                sanitize_metadata(second),
+                sanitize_metadata(folder)
+            ),
+        )
+    };
+    for name in names {
+        let folder = sanitize_name(name);
+        if let Some(first) = destinations.get(&folder) {
+            if first != name {
+                return Err(collision(first, name, &folder));
+            }
+        }
+        destinations.insert(folder, name.clone());
+    }
+    // An unrelated collision in an older lock must not block this install.
+    for first in locked {
+        let folder = sanitize_name(first);
+        if let Some(second) = destinations.get(&folder) {
+            if first != second {
+                return Err(collision(first, second, &folder));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn collect_installed(skills: &[Skill], results: &[TargetInstallResult]) -> Vec<InstalledSkill> {
     let mut out = Vec::new();
     for skill in skills {
@@ -2234,16 +2290,21 @@ pub fn install_fetched_select(
     })
 }
 
-pub fn project_placement(agents: &[AgentType], mode: InstallMode) -> InstallPlacement {
+pub fn project_placement(
+    agents: &[AgentType],
+    mode: InstallMode,
+    subagents: Option<&[String]>,
+) -> InstallPlacement {
+    let subs: Vec<Option<String>> = match subagents {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .map(|s| if s.is_empty() { None } else { Some(s.clone()) })
+            .collect(),
+        _ => vec![None],
+    };
     InstallPlacement {
         global: false,
-        targets: agents
-            .iter()
-            .map(|agent| InstallTarget {
-                agent: *agent,
-                subagent: None,
-            })
-            .collect(),
+        targets: crate::commands::add::targets::build_install_targets(agents, &subs),
         mode,
         cwd: None,
     }
@@ -2315,7 +2376,7 @@ pub fn record_project_lock(fetched: &FetchedSource, installed: &[InstalledSkill]
 pub fn record_project_lock_ex(
     fetched: &FetchedSource,
     installed: &[InstalledSkill],
-    via: Option<&str>,
+    resolve_via: Option<&dyn Fn(&str) -> Option<String>>,
     cwd: Option<&Path>,
     install_mode: Option<&str>,
     on_write_failure: Option<&LockWriteFailureHandler>,
@@ -2376,8 +2437,8 @@ pub fn record_project_lock_ex(
         if !skill_name.is_empty() {
             entry.skill_name = Some(skill_name);
         }
-        if let Some(via) = via {
-            entry.via = Some(via.to_string());
+        if let Some(via) = resolve_via.and_then(|f| f(&skill.name)) {
+            entry.via = Some(via);
         }
         if !item.subagents.is_empty() {
             entry.subagents = Some(item.subagents.clone());

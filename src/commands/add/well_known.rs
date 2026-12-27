@@ -20,7 +20,7 @@ use crate::commands::add::targets::{
 };
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::global::get_skill_lock_path;
-use crate::lock::local::{get_local_lock_path, read_local_lock};
+use crate::lock::local::get_local_lock_path;
 use crate::skills::discovery::{get_skill_display_name, is_skill_glob, match_skill_glob};
 use crate::skills::sanitize::strip_terminal_escapes;
 use crate::sources::parser::parse_source;
@@ -505,6 +505,7 @@ pub fn handle_well_known_skills(
                     .unwrap_or_else(|| e.entry.description.clone()),
                 extra: None,
                 plugin_name: None,
+                plugin_names: Vec::new(),
             })
             .collect();
         show_skill_list(&entries, "Run without --list to install");
@@ -702,6 +703,18 @@ pub fn handle_well_known_skills(
         exclusive_interactive: false,
         has_exclusive_hook: false,
     })?;
+    if chosen.agents.is_empty()
+        && options
+            .subagent
+            .as_ref()
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+    {
+        return Err(Diagnostic::new(
+            "SKILLS_NO_TARGET_AGENTS",
+            "No allowed agents to target.".to_string(),
+        ));
+    }
     let finalized = finalize_target_agents(
         &chosen,
         options.yes == Some(true),
@@ -712,8 +725,24 @@ pub fn handle_well_known_skills(
     let target_agents = finalized.target_agents;
     let install_targets = finalized.install_targets;
 
-    if !install_globally {
-        let _ = read_local_lock(Some(&cwd), false)?;
+    let write_lockfile = options
+        .lockfile
+        .or_else(|| {
+            options
+                .config
+                .as_ref()
+                .and_then(|c| crate::config::loader::get_raw_config_value(c, "lockfile"))
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(true);
+    {
+        let names: Vec<String> = selected_skills.iter().map(|s| s.name.clone()).collect();
+        let locked = if write_lockfile {
+            pipeline::locked_skill_names(install_globally, Some(&cwd))?
+        } else {
+            Vec::new()
+        };
+        pipeline::check_install_names(&names, &locked)?;
     }
 
     let installing: Vec<(String, Option<String>)> = selected_skills
@@ -900,7 +929,7 @@ pub fn handle_well_known_skills(
     let successful_names: HashSet<String> = successful.iter().map(|r| r.skill.clone()).collect();
 
     if !successful.is_empty() {
-        if install_globally {
+        if write_lockfile && install_globally {
             let installed_wk: Vec<InstalledSkill> = source_skills
                 .iter()
                 .filter(|s| successful_names.contains(&get_skill_display_name(s)))
@@ -917,7 +946,7 @@ pub fn handle_well_known_skills(
                 locked_mode.as_deref(),
                 Some(&handler),
             );
-        } else {
+        } else if write_lockfile {
             let written_results: Vec<_> = successful
                 .iter()
                 .filter(|r| !r.skipped || r.canonical_path.is_some())
@@ -934,11 +963,11 @@ pub fn handle_well_known_skills(
                 locked_mode.as_deref(),
                 Some(&handler),
             );
-            if should_update_gitignore {
-                let rows = result_rows(&results);
-                let ok_rows: Vec<_> = rows.into_iter().filter(|r| r.success).collect();
-                let _ = apply_results_gitignore(&cwd, &ok_rows);
-            }
+        }
+        if should_update_gitignore && !install_globally {
+            let rows = result_rows(&results);
+            let ok_rows: Vec<_> = rows.into_iter().filter(|r| r.success).collect();
+            let _ = apply_results_gitignore(&cwd, &ok_rows);
         }
     }
 

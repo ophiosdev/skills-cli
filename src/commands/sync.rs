@@ -335,7 +335,7 @@ fn prompt_search_multiselect(
                 cursor = 0;
                 filtered_list = filtered(&query);
             }
-            Key::Char(c) => {
+            Key::Char(c) if !c.is_control() && c != '\u{2028}' && c != '\u{2029}' => {
                 query.push(c);
                 cursor = 0;
                 filtered_list = filtered(&query);
@@ -455,9 +455,44 @@ struct FieldReq {
 
 type PackageJson = HashMap<String, Value>;
 
-fn read_package_json(dir: &Path) -> Option<PackageJson> {
-    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
-    parse_package_json(&text).ok()
+/// Invalid manifests keyed by path, insertion-ordered (upstream `Map`).
+type InvalidManifests = Vec<(String, Diagnostic)>;
+
+/// Read a dependency/workspace manifest. Missing means not installed; one
+/// that exists but cannot be read or parsed is recorded in `invalid`,
+/// because what it ships is unknown rather than gone.
+fn read_package_json_or_record(dir: &Path, invalid: &mut InvalidManifests) -> Option<PackageJson> {
+    let path = dir.join("package.json");
+    let record = |invalid: &mut InvalidManifests, reason: String| {
+        let key = path.to_string_lossy().into_owned();
+        if !invalid.iter().any(|(k, _)| k == &key) {
+            invalid.push((
+                key,
+                diag(
+                    "SKILLS_INVALID_PACKAGE_JSON",
+                    format!(
+                        "Cannot load {}: {}",
+                        crate::skills::sanitize::sanitize_metadata(&path.to_string_lossy()),
+                        crate::skills::sanitize::sanitize_metadata(&reason)
+                    ),
+                ),
+            ));
+        }
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match parse_package_json(&text) {
+            Ok(pkg) => Some(pkg),
+            Err(reason) => {
+                record(invalid, reason.to_string());
+                None
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            record(invalid, io_error_reason(&error));
+            None
+        }
+    }
 }
 
 fn parse_package_json(raw: &str) -> std::result::Result<PackageJson, &'static str> {
@@ -499,7 +534,7 @@ fn read_root_package_json(cwd: &Path) -> (Option<PackageJson>, Option<Diagnostic
         (
             None,
             Some(diag(
-                "SKILLS_INVALID_ROOT_PACKAGE_JSON",
+                "SKILLS_INVALID_PACKAGE_JSON",
                 format!(
                     "Cannot load {}: {}",
                     crate::skills::sanitize::sanitize_metadata(&manifest_path.to_string_lossy()),
@@ -558,8 +593,9 @@ fn discover_package_skills(
     package_name: &str,
     depth: usize,
     via: Option<String>,
+    invalid: &mut InvalidManifests,
 ) -> Vec<PackageSkill> {
-    let Some(pkg) = read_package_json(pkg_dir) else {
+    let Some(pkg) = read_package_json_or_record(pkg_dir, invalid) else {
         return Vec::new();
     };
     let version = pkg_string(&pkg, "version");
@@ -709,6 +745,8 @@ struct Discovery {
     remote: Vec<FieldReq>,
     warnings: Vec<Diagnostic>,
     errors: Vec<Diagnostic>,
+    /// A manifest could not be read, so the skills found are not the full set.
+    incomplete: bool,
 }
 
 fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
@@ -716,6 +754,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
     let mut errors: Vec<Diagnostic> = Vec::new();
     let mut remote_by_key: HashMap<String, FieldReq> = HashMap::new();
     let mut remote_order: Vec<String> = Vec::new();
+    let mut invalid_manifests: InvalidManifests = Vec::new();
 
     let (root_pkg_opt, root_error) = read_root_package_json(cwd);
     if let Some(error) = root_error {
@@ -725,6 +764,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
             remote: Vec::new(),
             warnings,
             errors,
+            incomplete: false,
         };
     }
     let Some(root_pkg) = root_pkg_opt else {
@@ -733,6 +773,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
             remote: Vec::new(),
             warnings,
             errors,
+            incomplete: false,
         };
     };
 
@@ -760,7 +801,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
     }];
     if recursive {
         for dir in find_workspace_packages(cwd, &root_pkg) {
-            if let Some(pkg) = read_package_json(&dir) {
+            if let Some(pkg) = read_package_json_or_record(&dir, &mut invalid_manifests) {
                 projects.push(Project {
                     name: pkg_string(&pkg, "name").unwrap_or_else(|| relative_posix(cwd, &dir)),
                     dir,
@@ -777,7 +818,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
     }
     let mut declarers: Vec<Declarer> = Vec::new();
     for project in &projects {
-        let Some(pkg) = read_package_json(&project.dir) else {
+        let Some(pkg) = read_package_json_or_record(&project.dir, &mut invalid_manifests) else {
             continue;
         };
         let mut dep_names: Vec<String> = Vec::new();
@@ -798,7 +839,13 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
         }
         let mut shipped: Vec<PackageSkill> = Vec::new();
         for (name, dir) in &installed {
-            shipped.extend(discover_package_skills(dir, name, project.depth, None));
+            shipped.extend(discover_package_skills(
+                dir,
+                name,
+                project.depth,
+                None,
+                &mut invalid_manifests,
+            ));
         }
         add_unique(shipped, &mut skills);
         declarers.push(Declarer {
@@ -832,7 +879,8 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
         let pkg = if is_root {
             root_pkg.clone()
         } else {
-            let Some(pkg) = read_package_json(&real_dir) else {
+            let Some(pkg) = read_package_json_or_record(&declarer_dir, &mut invalid_manifests)
+            else {
                 continue;
             };
             pkg
@@ -907,6 +955,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
                 &request.package,
                 declarer_depth,
                 Some(declarer_name.clone()),
+                &mut invalid_manifests,
             );
             let matching: Vec<PackageSkill> = found
                 .into_iter()
@@ -935,11 +984,14 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
         .iter()
         .filter_map(|k| remote_by_key.remove(k))
         .collect();
+    let incomplete = !invalid_manifests.is_empty();
+    warnings.extend(invalid_manifests.into_iter().map(|(_, d)| d));
     Discovery {
         skills,
         remote,
         warnings,
         errors,
+        incomplete,
     }
 }
 
@@ -1394,6 +1446,13 @@ fn sync_gitignore(
                 ));
                 return;
             }
+            if result.status == "unsafe" {
+                clack_log_warn(&format!(
+                    "Skipped updating {}: target is a symlink or not a regular file",
+                    PC.cyan(".gitignore")
+                ));
+                return;
+            }
             if result.status != "created" && result.status != "updated" {
                 return;
             }
@@ -1540,22 +1599,16 @@ fn frozen_from_args(args: &[String], options: &SyncOptions) -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| run_sync(args, options));
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut opts = options.clone();
+    let opts = options.clone();
     let mut yes = opts.yes;
 
     let detected_agent = detect_agent();
-    if let Some(agent) = detected_agent {
+    if detected_agent.is_some() {
         yes = true;
-        if opts.agent.as_ref().map(|a| a.is_empty()).unwrap_or(true) {
-            let mut list = vec![agent];
-            for u in get_universal_agents() {
-                if !list.contains(&u) {
-                    list.push(u);
-                }
-            }
-            opts.agent = Some(list.iter().map(|a| a.as_str().to_string()).collect());
-        }
     }
     println!();
     match detected_agent {
@@ -1620,9 +1673,10 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
         },
     };
 
-    // Stale skills
+    // Stale skills (skipped when discovery was incomplete: a manifest could
+    // not be read, so the skills found are not the full set).
     let mut stale_skills: Vec<StaleSkill> = Vec::new();
-    if opts.cleanup {
+    if opts.cleanup && !discovery.incomplete {
         let active_discovered: HashSet<String> = discovered_skills
             .iter()
             .map(|s| sanitize_name(&s.skill.name))
@@ -1673,38 +1727,61 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
         }
     }
 
-    let is_remote_already_installed = |request: &FieldReq, lock: &LocalSkillLockFile| -> bool {
-        let mut installed_names: HashSet<String> = HashSet::new();
-        for (name, entry) in &lock.skills {
-            if is_from_request(entry, request) {
-                let opts2 = InstallOptions {
-                    cwd: Some(cwd.clone()),
-                    ..Default::default()
-                };
-                if get_canonical_path(name, &opts2).exists() {
-                    installed_names
-                        .insert(sanitize_name(entry.skill_name.as_deref().unwrap_or(name)));
-                }
-            }
-        }
-        if request.skills.is_empty() {
-            !installed_names.is_empty()
-        } else {
-            request
+    let remote_requests: Vec<FieldReq> = if !opts.remote {
+        Vec::new()
+    } else {
+        let mut out: Vec<FieldReq> = Vec::new();
+        for request in &filtered_remote {
+            let opts2 = InstallOptions {
+                cwd: Some(cwd.clone()),
+                ..Default::default()
+            };
+            let matching: Vec<(&String, &LocalSkillLockEntry)> = local_lock
                 .skills
                 .iter()
-                .all(|s| installed_names.contains(&sanitize_name(s)))
+                .filter(|(name, entry)| {
+                    requests_locked_skill(request, name, entry)
+                        && remote_allows_skill(request, name, &opts)
+                })
+                .collect();
+            let installed: Vec<&(&String, &LocalSkillLockEntry)> = matching
+                .iter()
+                .filter(|(name, _)| get_canonical_path(name, &opts2).join("SKILL.md").exists())
+                .collect();
+            if installed.is_empty() {
+                out.push(request.clone());
+                continue;
+            }
+            // A whole-repo declaration can be partially cached. Fetch just the missing skills.
+            let missing: Vec<String> = if !request.skills.is_empty() {
+                request
+                    .skills
+                    .iter()
+                    .filter(|selector| {
+                        !installed
+                            .iter()
+                            .any(|(name, entry)| selects_locked_skill(selector, name, entry))
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                matching
+                    .iter()
+                    .filter(|(name, _)| !installed.iter().any(|(n, _)| n == name))
+                    .map(|(name, entry)| {
+                        entry.skill_name.clone().unwrap_or_else(|| (*name).clone())
+                    })
+                    .collect()
+            };
+            if !missing.is_empty() {
+                out.push(FieldReq {
+                    skills: missing,
+                    ..request.clone()
+                });
+            }
         }
+        out
     };
-
-    let remote_with_idx: Vec<(usize, FieldReq)> = filtered_remote
-        .iter()
-        .enumerate()
-        .filter(|(_, req)| opts.remote && !is_remote_already_installed(req, &local_lock))
-        .map(|(i, r)| (i, r.clone()))
-        .collect();
-    let remote_requests: Vec<FieldReq> = remote_with_idx.iter().map(|(_, r)| r.clone()).collect();
-    let already_idx: HashSet<usize> = remote_with_idx.iter().map(|(i, _)| *i).collect();
 
     let mut cached_remote: Vec<(Skill, String)> = Vec::new();
     if opts.remote {
@@ -1713,10 +1790,8 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
             .map(|s| sanitize_name(&s.skill.name))
             .collect();
         for (name, entry) in &local_lock.skills {
-            let matches_cached = filtered_remote.iter().enumerate().any(|(i, req)| {
-                !already_idx.contains(&i)
-                    && requests_locked_skill(req, name, entry)
-                    && remote_allows_skill(req, name, &opts)
+            let matches_cached = filtered_remote.iter().any(|req| {
+                requests_locked_skill(req, name, entry) && remote_allows_skill(req, name, &opts)
             });
             if shipped.contains(&sanitize_name(name)) || !matches_cached {
                 continue;
@@ -1786,8 +1861,30 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
         })
     });
 
+    let detected_type =
+        if detected_agent.is_some() && opts.agent.as_ref().map(|a| a.is_empty()).unwrap_or(true) {
+            detected_agent
+        } else {
+            None
+        };
     let target_agents: Vec<AgentType> = if !has_candidates {
         Vec::new()
+    } else if let Some(detected) = detected_type {
+        let mut list = vec![detected];
+        for u in &universal_agents {
+            if !list.contains(u) {
+                list.push(*u);
+            }
+        }
+        let targets = filter_allowed(&list);
+        if targets.is_empty() {
+            clack_log_error(&format_error(&diag(
+                "SKILLS_NO_TARGET_AGENTS",
+                "No allowed agents to target.".to_string(),
+            )));
+            return Ok(1);
+        }
+        targets
     } else if requested_agents
         .as_ref()
         .map(|a| a.iter().any(|x| x == "*"))
@@ -2393,7 +2490,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 local_lock
                     .skills
                     .iter()
-                    .filter(|(_, e)| is_from_request(e, request))
+                    .filter(|(name, e)| requests_locked_skill(request, name, e))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect()
             } else {
@@ -2564,7 +2661,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 selected
             };
 
-            let placement = project_placement(&target_agents, mode);
+            let placement = project_placement(&target_agents, mode, None);
             let roots: HashSet<AgentType> = placement.targets.iter().map(|t| t.agent).collect();
             set_create_missing_roots(roots);
             let outcome =
@@ -2613,7 +2710,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 if let Err(e) = record_project_lock_ex(
                     fetched,
                     &outcome.installed,
-                    Some(&request.via),
+                    Some(&|_name: &str| Some(request.via.clone())),
                     Some(&cwd),
                     None,
                     None,

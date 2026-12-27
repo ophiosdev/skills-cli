@@ -117,11 +117,24 @@ pub fn fetch_search_matches(query: &str, owner: Option<&str>) -> Result<Vec<Sear
         .map(|skills| {
             skills
                 .iter()
-                .map(|skill| SearchSkill {
-                    name: field(skill, "name"),
-                    slug: field(skill, "id"),
-                    source: field(skill, "source"),
-                    installs: installs_of(skill),
+                .map(|skill| {
+                    let slug = field(skill, "id");
+                    let source = field(skill, "source");
+                    let source = if source.is_empty() {
+                        // Derive the repository from the slug when source is absent.
+                        match slug.rfind('/') {
+                            Some(idx) => slug[..idx].to_string(),
+                            None => String::new(),
+                        }
+                    } else {
+                        source
+                    };
+                    SearchSkill {
+                        name: field(skill, "name"),
+                        slug,
+                        source,
+                        installs: installs_of(skill),
+                    }
                 })
                 .collect()
         })
