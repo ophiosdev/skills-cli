@@ -50,8 +50,10 @@ skills config set -g git.submodules all
 | `SKILLS_CONFIG`           | Load a single explicit YAML config file instead of local/global discovery  |
 | `SKILLS_NO_CONFIG`        | Set to `1` or `true` to ignore all YAML config files                       |
 | `DO_NOT_TRACK`            | Alternative way to disable security-audit lookups                          |
-| `GITHUB_TOKEN`            | Optional explicit token for authenticated GitHub API requests              |
-| `GH_TOKEN`                | Fallback explicit token for authenticated GitHub API requests              |
+| `GITHUB_TOKEN`            | Optional token for authenticated GitHub API requests and HTTPS clones    |
+| `GH_TOKEN`                | Fallback token for authenticated GitHub API requests and HTTPS clones    |
+| `GITLAB_TOKEN`            | Optional token for authenticated GitLab HTTPS clones (`gitlab.com` or `CI_SERVER_URL`) |
+| `CI_JOB_TOKEN`            | Fallback GitLab CI job token for authenticated HTTPS clones (`gitlab.com` or `CI_SERVER_URL`) |
 
 ```bash
 # Install internal skills

@@ -87,7 +87,6 @@ discover `SKILL.md` files outside these container directories (e.g. under
 - `.inferencesh/skills/`
 - `.jazz/skills/`
 - `.junie/skills/`
-- `.iflow/skills/`
 - `.kimchi/skills/`
 - `.kiro/skills/`
 - `.kode/skills/`

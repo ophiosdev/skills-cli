@@ -112,6 +112,8 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `--gitignore`             | Add project-scoped installed skill paths to `.gitignore` (skips target folders already ignored)                                                             |
 | `--no-gitignore`          | Do not modify `.gitignore` (overrides `gitignore: always` in config)                                                                                        |
 
+The interactive scope prompt preselects the scope you chose last time. Set a permanent default with `skills config set -g scope global`.
+
 `--exclude` accepts comma-separated entries and can be repeated. Use
 `--exclude 'draft-one\,two'` to skip the literal name `draft-one,two`.
 Both `--skill` and `--exclude` use Node's glob syntax. To match a comma inside a
@@ -359,6 +361,16 @@ skills rm my-skill
 | `-y, --yes`    | Skip confirmation prompts                        |
 | `--all`        | Shorthand for `--skill '*' --agent '*' -y`       |
 | `-q, --quiet`  | Suppress informational output                    |
+| `--json`       | Print results as one JSON array (requires skill names or `--all`, and `-y`) |
+
+With `--json`, stdout holds one array and progress goes to stderr. Each entry has `name` and `status`:
+
+- `removed`: adds `source`, `sourceType`, `path`, `scope`, `agents` (where it was installed, as in `skills list --json`), and `keptByAgents` (agents that still use the canonical copy).
+- `not_found`: no installed or locked skill matches the name; adds `error` and `code`.
+- `skipped`: an untracked skill that `--all` leaves in place; adds `reason` and `code`.
+- `failed`: adds `error` and, for diagnostics, `code`. A failure of the whole command (such as missing `-y` or an invalid agent) is one entry with no `name`.
+
+The exit code is `1` when any entry is `not_found` or `failed`.
 
 `--all` (and `--skill '*'`) only removes skills recorded in the lock file
 (`skills-lock.json` for a project, the global lock with `-g`). Skill folders
