@@ -1,0 +1,38 @@
+---
+minimum_pre_commit_version: 3.3.0
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+
+  - repo: https://github.com/adrienverge/yamllint.git
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.53.0
+    hooks:
+      - id: typos
+      - id: typos
+        name: typos (commit message)
+        stages: [commit-msg]
+        args: [--force-exclude]
+
+  - repo: local
+    hooks:
+      - id: arbiter
+        name: arbiter (GitHub Actions lint)
+        entry: arbiter
+        language: mise
+        additional_dependencies:
+          - arbitre@3
+          - shellcheck
+        files: ^\.github/(workflows/.*\.ya?ml|dependabot\.ya?ml)$|(?:^|/)action\.ya?ml$
