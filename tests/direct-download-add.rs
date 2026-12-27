@@ -902,3 +902,63 @@ fn exits_1_when_the_global_lock_cannot_be_written() {
         serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
     assert_eq!(lock, expected);
 }
+
+#[test]
+fn wellknown_add_respects_configured_agent_limits() {
+    for (all, agents_yaml) in [
+        (true, "agents:\n  include: [codex]\n"),
+        (false, "agents:\n  exclude: [claude-code]\n"),
+    ] {
+        let fx = Fixture::new();
+        legacy_pack(&fx.server, false, false);
+        std::fs::create_dir_all(fx.project.join(".claude")).unwrap();
+        write_file(&fx.project.join("skills.config.yaml"), agents_yaml);
+        let env = fx.env_extra(&[(
+            "CLAUDE_CONFIG_DIR",
+            fx.project.join(".claude").to_str().unwrap(),
+        )]);
+        let mut args: Vec<&str> = vec!["add", INSTALL_URL, "-y", "--exclude", "incomplete"];
+        if all {
+            args.push("--all");
+        }
+        let result = run_cli(&args, Some(&fx.project), Some(&env), None, None);
+        assert_eq!(result.exit_code, 0, "all={all}: {}", out(&result));
+        assert!(fx
+            .installed_text(&format!("healthy{MAIN_SEPARATOR}SKILL.md"))
+            .contains("# Healthy"));
+        assert!(
+            std::fs::symlink_metadata(fx.project.join(format!(
+                ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}healthy"
+            )))
+            .is_err(),
+            "all={all}"
+        );
+    }
+}
+
+#[test]
+fn wellknown_add_rejects_when_agent_limits_leave_no_targets() {
+    let fx = Fixture::new();
+    legacy_pack(&fx.server, false, false);
+    write_file(
+        &fx.project.join("skills.config.yaml"),
+        "agents:\n  include: [codex]\n  exclude: [codex]\n",
+    );
+    let result = run_cli(
+        &["add", INSTALL_URL, "--all", "--exclude", "incomplete", "-y"],
+        Some(&fx.project),
+        Some(&fx.env()),
+        None,
+        None,
+    );
+    assert_eq!(result.exit_code, 1, "{}", out(&result));
+    assert!(
+        format!("{}{}", result.stdout, result.stderr).contains("SKILLS_NO_TARGET_AGENTS"),
+        "{}",
+        out(&result)
+    );
+    assert!(!fx
+        .project
+        .join(format!(".agents{MAIN_SEPARATOR}skills"))
+        .exists());
+}

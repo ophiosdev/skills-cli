@@ -288,7 +288,7 @@ fn keeps_an_untracked_skill_in_another_agent_directory() {
     let fx = Fx::new();
     fx.add_alpha_ok();
     let existing = fx.project.join(format!(
-        ".windsurf{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"
     ));
     write_file(&existing.join("SKILL.md"), "my own skill");
     fx.skill("beta", "");
@@ -738,4 +738,94 @@ fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_ma
         locked["gamma"]["sourceUrl"].as_str(),
         Some(other_url.as_str())
     );
+}
+
+#[test]
+fn update_discover_limits_new_skills_to_configured_agents() {
+    let fx = Fx::new();
+    write_file(
+        &fx.project.join("skills.config.yaml"),
+        "agents:\n  include: [codex]\n",
+    );
+    assert_eq!(fx.cli(&["add", &fx.url, "-a", "codex", "-y"]).exit_code, 0);
+    fx.skill("beta", "");
+    fx.commit("beta");
+
+    let result = fx.cli(&["update", "-p", "-y", "--discover"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let lock: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fx.project.join("skills-lock.json")).unwrap())
+            .unwrap();
+    assert!(lock["skills"].get("beta").is_some(), "{lock}");
+    let beta_md = fx.project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta{MAIN_SEPARATOR}SKILL.md"
+    ));
+    assert!(fs::read_to_string(&beta_md).unwrap().contains("name: beta"));
+    assert!(!fx
+        .project
+        .join(format!(".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}beta"))
+        .exists());
+}
+
+#[test]
+fn update_discover_restores_for_allowed_agent_when_host_excluded() {
+    let fx = Fx::new();
+    fs::create_dir_all(fx.home.join(".claude")).unwrap();
+    write_file(
+        &fx.project.join("skills.config.yaml"),
+        "agents:\n  include: [claude-code]\n",
+    );
+    let env = env_of(&[("HOME", fx.home.to_str().unwrap()), ("AI_AGENT", "codex")]);
+    let added = run_cli(
+        &["add", &fx.url, "-y"],
+        Some(&fx.project),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(added.exit_code, 0, "{} {}", added.stdout, added.stderr);
+    fs::remove_dir_all(fx.project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+    )))
+    .unwrap();
+    fx.skill("beta", "");
+    fx.commit("beta");
+
+    let result = run_cli(
+        &["update", "-p", "-y", "--discover"],
+        Some(&fx.project),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(result.exit_code, 0, "{} {}", result.stdout, result.stderr);
+    let lock: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fx.project.join("skills-lock.json")).unwrap())
+            .unwrap();
+    let mut keys: Vec<&str> = lock["skills"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["alpha", "beta"]);
+    for name in ["alpha", "beta"] {
+        assert!(
+            fx.project
+                .join(format!(
+                    ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}{name}{MAIN_SEPARATOR}SKILL.md"
+                ))
+                .exists(),
+            "{name}"
+        );
+        assert!(
+            !fx.project
+                .join(format!(
+                    ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}{name}"
+                ))
+                .exists(),
+            "{name}"
+        );
+    }
 }

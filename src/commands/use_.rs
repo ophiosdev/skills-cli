@@ -1,19 +1,17 @@
 use crate::agents::definitions::{agent_display_name, get_agent};
 use crate::agents::installer::{copy_directory, sanitize_name};
-use crate::commands::args::{
-    bool_spec, parse_cli_args, spec, value_bool, value_list, value_string, OptionSpec,
-    ParseCliArgsOptions,
-};
 use crate::diagnostics::Diagnostic as Diag;
 use crate::diagnostics::Result;
 use crate::skills::discovery::{
     discover_skills, filter_skills, find_skill_md_file, get_skill_display_name,
     DiscoverSkillsOptions,
 };
-use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::blob::{try_blob_install, TryBlobInstallOptions};
-use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
+use crate::sources::parser::{get_owner_repo, parse_add_source_with_options, ParseSourceOptions};
 use crate::types::{AgentType, ParsedSource, Skill, SourceKind};
+use crate::utils::args::{
+    parse_cli_args, value_bool, value_list, value_string, ParseCliArgsOptions,
+};
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -58,21 +56,8 @@ pub struct BuildUsePromptInput {
     pub support_dir: Option<PathBuf>,
     pub has_supporting_files: bool,
 }
-pub(crate) fn use_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("help", Some("h")),
-        bool_spec("full-depth", None),
-        bool_spec("no-full-depth", None),
-        bool_spec("bypass-audit", None),
-        bool_spec("audit", None),
-        bool_spec("no-config", None),
-        spec("skill", "string", Some("s"), Some("a skill name"), true),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ]
-}
-
 pub fn parse_use_options(args: &[String]) -> Result<ParseUseOptionsResult> {
-    let specs = use_specs();
+    let specs = crate::commands::specs::use_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let values = &parsed.values;
     let mut errors = parsed.errors;
@@ -389,23 +374,6 @@ fn stage_files(files: &[(String, String)], executables: &HashSet<String>) -> Res
     Ok(staging)
 }
 
-fn prompt_confirm_use(message: &str) -> Option<bool> {
-    let _raw_guard = crate::ui::prompts::RawModeGuard::new();
-    crate::ui::prompts::discard_pending_terminal_events();
-    print!("{} ", message);
-    let _ = std::io::stdout().flush();
-    loop {
-        let byte = crate::ui::prompts::prompt_read_byte()?;
-        match byte {
-            0x03 => return None,
-            b'y' | b'Y' => return Some(true),
-            b'n' | b'N' => return Some(false),
-            b'\r' | b'\n' => return Some(false),
-            _ => continue,
-        }
-    }
-}
-
 fn check_audit(
     parsed: &ParsedSource,
     selected: &Skill,
@@ -425,31 +393,20 @@ fn check_audit(
     }) else {
         return Ok(true);
     };
-    crate::security::audit::report_flagged_audit(flagged);
-    let should_prompt = use_agent.is_some() && std::io::stdin().is_terminal();
-    if !should_prompt {
-        return Ok(true);
-    }
-    let Some(agent) = use_agent else {
-        return Ok(true);
+    let should_prompt = use_agent.is_some()
+        && std::io::stdin().is_terminal()
+        && !crate::agents::detect::is_running_in_agent();
+    let message = match use_agent {
+        Some(agent) => format!("Use {{}} with {} anyway?", agent_display_name(agent)),
+        None => "Use {} anyway?".to_string(),
     };
-    let skill_name = flagged
-        .skill
-        .as_ref()
-        .map(|s| sanitize_metadata(&get_skill_display_name(s)))
-        .unwrap_or_else(|| flagged.slug.clone());
-    let message = format!(
-        "Use {} with {} anyway?",
-        skill_name,
-        agent_display_name(agent)
-    );
-    match prompt_confirm_use(&message) {
-        Some(true) => Ok(true),
-        _ => {
-            eprintln!("Skipped {}", skill_name);
-            Ok(false)
-        }
-    }
+    crate::security::audit::confirm_flagged_skill(
+        Some(flagged),
+        should_prompt,
+        false,
+        &message,
+        &|name| eprintln!("Skipped {name}"),
+    )
 }
 
 struct ResolvedUse {
@@ -466,7 +423,7 @@ fn resolve_use_skill(
     full_depth: bool,
 ) -> Result<Option<ResolvedUse>> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let parsed = parse_source(
+    let parsed = parse_add_source_with_options(
         source,
         &ParseSourceOptions {
             github_host: None,
@@ -730,6 +687,7 @@ fn resolve_use_skill(
                 path: blob_skill.repo_path.clone(),
                 raw_content: Some(blob_skill.raw_content.clone()),
                 plugin_name: None,
+                plugin_names: Vec::new(),
                 metadata: blob_skill.metadata.clone(),
                 renamed_from: None,
                 skill_md_file: None,
@@ -762,6 +720,7 @@ fn resolve_use_skill(
                 &crate::sources::git::CloneOptions::default(),
             )?;
             cleanup_dirs.push(cloned.clone());
+            crate::sources::git::fetch_submodules(&cloned, None, true);
             let skills = discover_skills(&cloned, parsed.subpath.as_deref(), &discover_opts)?;
             selected_skill = Some(pick_disk_skill(skills, &selector, source)?);
         }

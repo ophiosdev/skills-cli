@@ -110,6 +110,111 @@ fn io_diag(e: &std::io::Error) -> Diagnostic {
     Diagnostic::new("SKILLS_GITIGNORE_IO_ERROR", e.to_string())
 }
 
+#[cfg(target_os = "linux")]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const O_NOFOLLOW: i32 = 0;
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x0004;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const O_NONBLOCK: i32 = 0;
+
+enum RegularRead {
+    Missing,
+    Unsafe,
+    Ok(String),
+}
+
+fn is_unsafe_open_error(error: &std::io::Error, allow_enxio: bool) -> bool {
+    // ELOOP=40, EMLINK=31, EISDIR=21, ENXIO=6 (Linux/macOS agree on these).
+    match error.raw_os_error() {
+        Some(40 | 31 | 21) => true,
+        Some(6) => allow_enxio,
+        _ => false,
+    }
+}
+
+fn open_regular(path: &Path, write: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    if write {
+        opts.write(true).create(true);
+    } else {
+        opts.read(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
+/// Read `path` only when it is a regular file (never following a symlink or
+/// blocking on a FIFO/special file).
+fn read_regular_file_if_exists(path: &Path) -> Result<RegularRead> {
+    use std::io::Read;
+    match std::fs::symlink_metadata(path) {
+        Ok(stats) => {
+            if !stats.file_type().is_file() {
+                return Ok(RegularRead::Unsafe);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RegularRead::Missing);
+        }
+        Err(error) => return Err(io_diag(&error)),
+    }
+    match open_regular(path, false) {
+        Ok(mut file) => {
+            let fd_stats = file.metadata().map_err(|e| io_diag(&e))?;
+            if !fd_stats.is_file() {
+                return Ok(RegularRead::Unsafe);
+            }
+            let mut content = String::new();
+            file.read_to_string(&mut content).map_err(|e| io_diag(&e))?;
+            Ok(RegularRead::Ok(content))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RegularRead::Missing),
+        Err(error) if is_unsafe_open_error(&error, false) => Ok(RegularRead::Unsafe),
+        Err(error) => Err(io_diag(&error)),
+    }
+}
+
+/// Write `content` to `path` without following symlinks or writing to
+/// non-regular files. Returns false when the target is unsafe.
+fn write_regular_file(path: &Path, content: &str) -> Result<bool> {
+    use std::io::{Seek, Write};
+    match std::fs::symlink_metadata(path) {
+        Ok(stats) => {
+            if !stats.file_type().is_file() {
+                return Ok(false);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_diag(&error)),
+    }
+    match open_regular(path, true) {
+        Ok(mut file) => {
+            let fd_stats = file.metadata().map_err(|e| io_diag(&e))?;
+            if !fd_stats.is_file() {
+                return Ok(false);
+            }
+            file.set_len(0).map_err(|e| io_diag(&e))?;
+            file.seek(std::io::SeekFrom::Start(0))
+                .map_err(|e| io_diag(&e))?;
+            file.write_all(content.as_bytes())
+                .map_err(|e| io_diag(&e))?;
+            Ok(true)
+        }
+        Err(error) if is_unsafe_open_error(&error, true) => Ok(false),
+        Err(error) => Err(io_diag(&error)),
+    }
+}
+
 fn component_tokens(path: &Path) -> Vec<String> {
     path.components()
         .map(|c| match c {
@@ -651,7 +756,10 @@ impl UserGitignoreChecker {
         let content = if resolved == self.cwd {
             self.cwd_gitignore_content.as_deref()
         } else {
-            disk_content = std::fs::read_to_string(resolved.join(".gitignore")).ok();
+            disk_content = match read_regular_file_if_exists(&resolved.join(".gitignore")) {
+                Ok(RegularRead::Ok(content)) => Some(content),
+                _ => None,
+            };
             disk_content.as_deref()
         };
         content.map(parse_gitignore_rules).unwrap_or_default()
@@ -812,10 +920,10 @@ fn reconcile_managed_gitignore(
 ) -> Result<UpdateSyncGitignoreResult> {
     let gitignore_path = cwd.join(".gitignore");
     let git_root = find_git_root(cwd);
-    let existing_content: Option<String> = match std::fs::read_to_string(&gitignore_path) {
-        Ok(content) => Some(content),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io_diag(&e)),
+    let existing_content: Option<String> = match read_regular_file_if_exists(&gitignore_path)? {
+        RegularRead::Unsafe => return Ok(empty_result("unsafe")),
+        RegularRead::Ok(content) => Some(content),
+        RegularRead::Missing => None,
     };
 
     if skip_when_no_git_or_file && git_root.is_none() && existing_content.is_none() {
@@ -872,8 +980,8 @@ fn reconcile_managed_gitignore(
         return Ok(empty_result("unchanged"));
     }
 
-    if !dry_run {
-        std::fs::write(&gitignore_path, &next_content).map_err(|e| io_diag(&e))?;
+    if !dry_run && !write_regular_file(&gitignore_path, &next_content)? {
+        return Ok(empty_result("unsafe"));
     }
 
     let status = if existing_content.is_none() {

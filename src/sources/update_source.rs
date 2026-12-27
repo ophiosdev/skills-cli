@@ -1,6 +1,7 @@
 use crate::sources::git::is_commit_sha;
 use crate::sources::parser::{parse_source, ParseSourceOptions};
 use crate::types::SourceKind;
+use crate::utils::url::encode_uri_component;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -169,7 +170,7 @@ fn parse_url(url: &str) -> Option<ParsedUrl> {
 /// hosts. Full SSH URLs and generic Git URLs cannot carry one.
 fn supports_appended_subpath(source: &str) -> bool {
     // A file:// URL names a local repository root; appending the skill folder
-    // would name a subdirectory that is not itself a clonable repository.
+    // would name a subdirectory that is not itself a cloneable repository.
     // Callers fall back to clone + locked-subpath discovery instead.
     if source.starts_with("git@")
         || source.starts_with("ssh://")
@@ -313,7 +314,7 @@ pub fn matches_update_source(entry: &UpdateSourceEntry, source: Option<&str>) ->
 
 pub fn format_source_input(source_url: &str, r: Option<&str>) -> String {
     match r.filter(|v| !v.is_empty()) {
-        Some(reference) => format!("{source_url}#{reference}"),
+        Some(reference) => format!("{source_url}#{}", encode_uri_component(reference)),
         None => source_url.to_string(),
     }
 }

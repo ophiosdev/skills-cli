@@ -302,26 +302,50 @@ fn restores_the_skill_under_the_new_name_from_skills_lock_json() {
 
 #[test]
 fn restores_with_frozen_lockfile() {
-    let f = setup();
-    assert_eq!(add_local_renamed(&f).exit_code, 0);
-    std::fs::remove_dir_all(f.project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
+    for source in ["alpha", "Beta"] {
+        let f = setup();
+        write_upstream(&f.repo, source, "# source");
+        let added = cli(
+            &f,
+            &[
+                "add",
+                f.repo.to_str().unwrap(),
+                "--skill",
+                source,
+                "--rename",
+                "beta",
+                "-a",
+                "claude-code",
+                "-y",
+            ],
+        );
+        assert_eq!(
+            added.exit_code, 0,
+            "{source}: {} {}",
+            added.stdout, added.stderr
+        );
+        std::fs::remove_dir_all(f.project.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
 
-    let result = cli(
-        &f,
-        &[
-            "experimental_install",
-            "--agent",
-            "claude-code",
-            "--frozen-lockfile",
-        ],
-    );
+        let result = cli(
+            &f,
+            &[
+                "experimental_install",
+                "--agent",
+                "claude-code",
+                "--frozen-lockfile",
+            ],
+        );
 
-    assert_eq!(
-        result.exit_code, 0,
-        "stdout={} stderr={}",
-        result.stdout, result.stderr
-    );
-    assert!(read_text(&claude_skill(&f, "beta")).contains("name: beta\n"));
+        assert_eq!(
+            result.exit_code, 0,
+            "{source}: stdout={} stderr={}",
+            result.stdout, result.stderr
+        );
+        assert!(
+            read_text(&claude_skill(&f, "beta")).contains("name: beta\n"),
+            "{source}"
+        );
+    }
 }
 
 #[test]

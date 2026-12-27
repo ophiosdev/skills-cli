@@ -1,4 +1,4 @@
-use skills::utils::concurrency::{fetch_concurrency, map_concurrent};
+use skills::utils::concurrency::{fetch_concurrency, http_concurrency, map_concurrent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -86,11 +86,48 @@ fn reads_clone_concurrency_from_environment() {
 }
 
 #[test]
-fn ignores_non_positive_or_non_integer_concurrency() {
+fn ignores_invalid_clone_concurrency_values() {
     let _lock = lock_env();
     let _env = EnvGuard::set(Some("0"));
-    for value in ["0", "many"] {
+    for value in [
+        "",
+        "   ",
+        "0",
+        "-5",
+        "NaN",
+        "Infinity",
+        "50MB",
+        "10m",
+        "12.5",
+        "10abc",
+        "1e3",
+        "0x10",
+        "+10",
+        " 10 ",
+        "9007199254740992",
+        "many",
+    ] {
         std::env::set_var("SKILLS_CLONE_CONCURRENCY", value);
-        assert_eq!(fetch_concurrency(), 4);
+        assert_eq!(fetch_concurrency(), 4, "{value:?}");
+        assert_eq!(http_concurrency(), 10, "{value:?}");
+    }
+    std::env::remove_var("SKILLS_CLONE_CONCURRENCY");
+    assert_eq!(fetch_concurrency(), 4);
+    assert_eq!(http_concurrency(), 10);
+}
+
+#[test]
+fn honours_valid_clone_concurrency_values() {
+    let _lock = lock_env();
+    let _env = EnvGuard::set(Some("1"));
+    for (value, limit) in [
+        ("1", 1usize),
+        ("8", 8),
+        ("008", 8),
+        ("9007199254740991", 9_007_199_254_740_991usize),
+    ] {
+        std::env::set_var("SKILLS_CLONE_CONCURRENCY", value);
+        assert_eq!(fetch_concurrency(), limit, "{value:?}");
+        assert_eq!(http_concurrency(), limit, "{value:?}");
     }
 }

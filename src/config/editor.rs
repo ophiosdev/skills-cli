@@ -701,7 +701,21 @@ fn random_hex(bytes: usize) -> String {
     out
 }
 
-fn atomic_write_file(file_path: &Path, content: &str, scope: ConfigScope) -> Result<()> {
+fn config_lock_busy(path: &Path) -> Diagnostic {
+    Diagnostic::new(
+        "SKILLS_CONFIG_LOCK_BUSY",
+        format!(
+            "Timed out waiting for {}: another skills process is updating the config file. If none is running, delete the file, then retry.",
+            path.display()
+        ),
+    )
+}
+
+fn with_config_lock<T>(
+    file_path: &Path,
+    scope: ConfigScope,
+    f: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     let target = resolve_safe_write_target(file_path, scope)?;
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
@@ -709,6 +723,10 @@ fn atomic_write_file(file_path: &Path, content: &str, scope: ConfigScope) -> Res
                 .map_err(|error| Diagnostic::new("SKILLS_IO_ERROR", error.to_string()))?;
         }
     }
+    crate::lock::file::with_file_lock_as(&target, config_lock_busy, || f(&target))
+}
+
+fn atomic_write_target(target: &Path, content: &str) -> Result<()> {
     let parent = target
         .parent()
         .map(|p| p.to_path_buf())
@@ -730,7 +748,7 @@ fn atomic_write_file(file_path: &Path, content: &str, scope: ConfigScope) -> Res
         use std::io::Write;
         file.write_all(content.as_bytes())?;
         drop(file);
-        std::fs::rename(&temp_path, &target)
+        std::fs::rename(&temp_path, target)
     })();
     if let Err(error) = write {
         // Best-effort temp cleanup; the original write error is returned.
@@ -754,14 +772,16 @@ pub fn set_config_value(
         ));
     }
     let parsed_value = parse_config_set_value(key, raw_values)?;
-    let mut lines = load_document_lines(file_path)?;
-    // A fresh "{}" placeholder line (missing/empty file) is replaced by the
-    // first real key rather than kept.
-    if lines.iter().any(|line| line.trim() == "{}") && lines.len() <= 2 {
-        lines.retain(|line| line.trim() != "{}");
-    }
-    edit_set(&mut lines, key, &parsed_value);
-    atomic_write_file(file_path, &serialize_lines(&lines), scope)
+    with_config_lock(file_path, scope, |target| {
+        let mut lines = load_document_lines(target)?;
+        // A fresh "{}" placeholder line (missing/empty file) is replaced by
+        // the first real key rather than kept.
+        if lines.iter().any(|line| line.trim() == "{}") && lines.len() <= 2 {
+            lines.retain(|line| line.trim() != "{}");
+        }
+        edit_set(&mut lines, key, &parsed_value);
+        atomic_write_target(target, &serialize_lines(&lines))
+    })
 }
 
 pub fn unset_config_value(file_path: &Path, key: &str, scope: ConfigScope) -> Result<()> {
@@ -769,17 +789,22 @@ pub fn unset_config_value(file_path: &Path, key: &str, scope: ConfigScope) -> Re
     if !file_path.exists() {
         return Ok(());
     }
-    let mut lines = load_document_lines(file_path)?;
-    if lines.iter().all(|line| line.trim() == "{}") {
-        return Ok(());
-    }
-    if edit_unset(&mut lines, key) {
-        if lines.is_empty() {
-            lines.push("{}".to_string());
+    with_config_lock(file_path, scope, |target| {
+        if !target.exists() {
+            return Ok(());
         }
-        atomic_write_file(file_path, &serialize_lines(&lines), scope)?;
-    }
-    Ok(())
+        let mut lines = load_document_lines(target)?;
+        if lines.iter().all(|line| line.trim() == "{}") {
+            return Ok(());
+        }
+        if edit_unset(&mut lines, key) {
+            if lines.is_empty() {
+                lines.push("{}".to_string());
+            }
+            atomic_write_target(target, &serialize_lines(&lines))?;
+        }
+        Ok(())
+    })
 }
 
 pub fn build_starter_config_template(scope: ConfigScope) -> String {
@@ -869,5 +894,13 @@ pub fn init_config_file(file_path: &Path, scope: ConfigScope, force: bool) -> Re
             format!("Config file already exists: {}", file_path.display()),
         ));
     }
-    atomic_write_file(file_path, &build_starter_config_template(scope), scope)
+    with_config_lock(file_path, scope, |target| {
+        if target.exists() && !force {
+            return Err(Diagnostic::new(
+                "SKILLS_CONFIG_FILE_EXISTS",
+                format!("Config file already exists: {}", file_path.display()),
+            ));
+        }
+        atomic_write_target(target, &build_starter_config_template(scope))
+    })
 }

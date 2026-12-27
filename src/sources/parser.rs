@@ -888,6 +888,19 @@ fn split_web_url(input: &str, require_scheme: bool) -> Option<WebUrl> {
     })
 }
 
+/// `scheme://authority` without any `userinfo@` prefix (embedded tokens must
+/// not be rebuilt into clone URLs or persisted in lockfiles).
+fn strip_userinfo_from_origin(origin: &str) -> String {
+    let Some(scheme_end) = origin.find("://") else {
+        return origin.to_string();
+    };
+    let rest = &origin[scheme_end + 3..];
+    match rest.rfind('@') {
+        Some(at) => format!("{}://{}", &origin[..scheme_end], &rest[at + 1..]),
+        None => origin.to_string(),
+    }
+}
+
 fn web_url_on_host(input: &str, host: &str) -> Option<WebUrl> {
     let url = split_web_url(input, false)?;
     if url.hostname == host || url.hostname == format!("www.{host}") {
@@ -934,8 +947,13 @@ fn parse_github_web_url(
     } else {
         None
     };
+    let origin_owned;
     let origin = if kind == SourceKind::Github {
         "https://github.com"
+    } else if url.hostname == "gitlab.com" || url.hostname == "www.gitlab.com" {
+        // Official gitlab.com rebuilds the clone URL without embedded credentials.
+        origin_owned = strip_userinfo_from_origin(&url.origin);
+        origin_owned.as_str()
     } else {
         url.origin.as_str()
     };
@@ -980,9 +998,14 @@ fn parse_gitlab_web_url(
         Some((r, s)) => (Some(r), s),
         None => (None, None),
     };
+    let origin = if url.hostname == "gitlab.com" || url.hostname == "www.gitlab.com" {
+        strip_userinfo_from_origin(&url.origin)
+    } else {
+        url.origin.clone()
+    };
     Ok(Some(build_parsed_source(
         SourceKind::Gitlab,
-        format!("{}/{repo_path}.git", url.origin),
+        format!("{origin}/{repo_path}.git"),
         tree_ref.or_else(|| fragment_ref.map(str::to_owned)),
         tree_subpath,
         fragment_skill_filter.map(str::to_owned),
@@ -1597,6 +1620,20 @@ fn parse_fragment_ref(input: &str) -> ParsedFragment {
     }
 }
 
+/// Whether a GitHub repository-root web URL uses its fragment as a ref.
+pub fn has_github_root_fragment_ref(input: &str) -> bool {
+    let fragment = parse_fragment_ref(input);
+    if fragment.reference.is_none() {
+        return false;
+    }
+    match web_url_on_host(&fragment.input_without_fragment, "github.com") {
+        Some(url) => {
+            url.segments.len() == 2 && !url.segments[1].to_ascii_lowercase().ends_with(".git")
+        }
+        None => false,
+    }
+}
+
 /// `owner/repo@name` selects a skill, except a version tag (`v1.2.3`, `1.2.3`, `v1.2`)
 /// or full commit SHA in that position acts as a checkout pin (`owner/repo#ref`).
 /// A single number like `v2` is ambiguous and stays a skill name.
@@ -1846,7 +1883,7 @@ fn parse_ssh_tree_url(
 }
 
 fn match_at_skill(input: &str) -> Option<(String, String, String)> {
-    // ^([^/]+)\/([^/@]+)@(.+)$
+    // ^([^/]+)\/([^/@]+?)(?:\.git)?@(.+)$
     let slash = input.find('/')?;
     if slash == 0 {
         return None;
@@ -1857,7 +1894,11 @@ fn match_at_skill(input: &str) -> Option<(String, String, String)> {
     if !rest[end..].starts_with('@') {
         return None;
     }
-    let repo = &rest[..end];
+    let raw_repo = &rest[..end];
+    let repo = match strip_git_suffix(raw_repo) {
+        "" => raw_repo,
+        stripped => stripped,
+    };
     let skill = &rest[end + 1..];
     if repo.is_empty() || skill.is_empty() {
         return None;
@@ -1866,11 +1907,15 @@ fn match_at_skill(input: &str) -> Option<(String, String, String)> {
 }
 
 fn match_shorthand(input: &str) -> Option<(String, String, Option<String>)> {
-    // ^([^/]+)\/([^/]+)(?:\/(.+?))?\/?$
+    // ^([^/]+)\/([^/]+?)(?:\.git)?(?:\/(.+?))?\/?$
     let parts: Vec<&str> = input.split('/').collect();
     if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
         return None;
     }
+    let repo = match strip_git_suffix(parts[1]) {
+        "" => parts[1],
+        stripped => stripped,
+    };
     let subpath = if parts.len() == 2 {
         None
     } else {
@@ -1883,7 +1928,7 @@ fn match_shorthand(input: &str) -> Option<(String, String, Option<String>)> {
             Some(joined)
         }
     };
-    Some((parts[0].to_owned(), parts[1].to_owned(), subpath))
+    Some((parts[0].to_owned(), repo.to_owned(), subpath))
 }
 
 /// Parse a source string into a structured format.
@@ -2176,13 +2221,20 @@ pub fn parse_source(input: &str, options: &ParseSourceOptions) -> Result<ParsedS
 
 /// An HTTP pack can select a skill for `add` with a `#@name` fragment.
 pub fn parse_add_source(input: &str) -> Result<ParsedSource> {
+    parse_add_source_with_options(input, &ParseSourceOptions::default())
+}
+
+pub fn parse_add_source_with_options(
+    input: &str,
+    options: &ParseSourceOptions,
+) -> Result<ParsedSource> {
     // ^(https?:\/\/[^#]+)#@(.*)$ with the `s` flag (case-sensitive scheme).
     if input.starts_with("http://") || input.starts_with("https://") {
         if let Some(hash) = input.find('#') {
             if input[hash + 1..].starts_with('@') {
                 let prefix = &input[..hash];
                 let selector = &input[hash + 2..];
-                let source = parse_source(prefix, &ParseSourceOptions::default())?;
+                let source = parse_source(prefix, options)?;
                 if source.kind == SourceKind::WellKnown {
                     let skill_filter = decode_percent_encoded(selector);
                     if skill_filter.trim().is_empty()
@@ -2202,5 +2254,5 @@ pub fn parse_add_source(input: &str) -> Result<ParsedSource> {
             }
         }
     }
-    parse_source(input, &ParseSourceOptions::default())
+    parse_source(input, options)
 }

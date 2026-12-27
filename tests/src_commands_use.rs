@@ -543,6 +543,34 @@ fn cli_only_downloads_supporting_files_for_selected_healthy_well_known_skill() {
 }
 
 #[test]
+fn cli_honors_at_skill_fragment_selector_on_well_known_url() {
+    let (base, requests) = spawn_recording_server(wellknown_routes());
+    let project = tempfile::tempdir().unwrap();
+    let result = run_cli(
+        &["use", &format!("{base}#@he%61lthy")],
+        Some(project.path()),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        result.exit_code, 0,
+        "stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    assert_stdout_contains(&result, "# healthy");
+    let support_dir = extract_support_dir(&result.stdout).expect("support dir printed");
+    std::fs::remove_dir_all(Path::new(&support_dir).parent().unwrap()).ok();
+    let paths = request_paths(&requests);
+    assert!(
+        !paths
+            .iter()
+            .any(|p| p == "/.well-known/agent-skills/broken/reference.txt"),
+        "broken reference must not be fetched: {paths:?}"
+    );
+}
+
+#[test]
 fn cli_broken_well_known_skill_reports_429_and_prints_no_prompt() {
     let (base, requests) = spawn_recording_server(wellknown_routes());
     let project = tempfile::tempdir().unwrap();

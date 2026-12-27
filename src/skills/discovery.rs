@@ -1,7 +1,9 @@
 //! Port of `src/skills/discovery`.
 use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::frontmatter_fast::parse_frontmatter_async;
-use crate::skills::plugin_manifest::{get_plugin_groupings, get_plugin_skill_paths};
+use crate::skills::plugin_manifest::{
+    append_plugin_name, get_plugin_groupings, get_plugin_skill_paths,
+};
 use crate::skills::sanitize::{sanitize_metadata, strip_terminal_escapes};
 use crate::skills::{lexical_join, normalize_joined};
 use crate::types::Skill;
@@ -38,6 +40,7 @@ pub struct DiscoverSkillsOptions {
     pub full_depth: bool,
     pub include_duplicate_names: bool,
     pub known_skill_dirs: Vec<String>,
+    pub skip_full_search: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -407,6 +410,7 @@ pub fn parse_skill_md(
         path: path_dirname(&path_str),
         raw_content: Some(content),
         plugin_name: None,
+        plugin_names: Vec::new(),
         metadata,
         renamed_from: None,
         skill_md_file: if skill_md_file_name != "SKILL.md" {
@@ -1183,81 +1187,205 @@ struct Candidate {
     #[allow(dead_code)]
     skill_dir: PathBuf,
     skill_md_path: PathBuf,
-    real_skill_md: Option<PathBuf>,
+    real_skill_md: PathBuf,
 }
 
-fn collect_skill_dirs_in(
-    dir: &Path,
-    max_depth: usize,
-    depth: usize,
-    prefetched: Option<Vec<EntryInfo>>,
-) -> Vec<Candidate> {
-    let entries = match prefetched {
-        Some(e) => e,
-        None => match read_entries(dir) {
-            Some(e) => e,
-            None => return Vec::new(),
+#[derive(Debug, Clone)]
+pub struct SkillSearchDir {
+    pub dir: PathBuf,
+    pub depth: usize,
+    pub is_plugin_skill_dir: bool,
+}
+
+type EntriesCache = HashMap<PathBuf, Option<Vec<EntryInfo>>>;
+
+fn read_dir_entries_cached(cache: &mut EntriesCache, dir: &Path) -> Option<Vec<EntryInfo>> {
+    match cache.get(dir) {
+        Some(v) => v.clone(),
+        None => {
+            let value = read_entries(dir);
+            cache.insert(dir.to_path_buf(), value.clone());
+            value
+        }
+    }
+}
+
+/// Resolve a relative container path to its real on-disk casing via readdir
+/// rather than realpath (case-insensitive filesystems keep repo casing
+/// without dereferencing symlinks). When `within` is omitted, missing paths
+/// and symlinks keep their remaining segments for lexical resolution.
+fn resolve_real_case_with(
+    cache: &mut EntriesCache,
+    base: &Path,
+    rel: &str,
+    within: Option<&dyn Fn(&Path) -> bool>,
+) -> Option<PathBuf> {
+    let segments: Vec<&str> = rel
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let mut current = base.to_path_buf();
+    for (i, segment) in segments.iter().enumerate() {
+        let entries = read_dir_entries_cached(cache, &current);
+        let lower = segment.to_lowercase();
+        let matched = entries.as_ref().and_then(|list| {
+            list.iter()
+                .filter(|e| e.is_dir || e.is_symlink)
+                .find(|e| e.name == *segment)
+                .or_else(|| {
+                    list.iter()
+                        .filter(|e| e.is_dir || e.is_symlink)
+                        .find(|e| e.name.to_lowercase() == lower)
+                })
+                .map(|e| (e.name.clone(), e.is_symlink))
+        });
+        let Some((match_name, is_symlink)) = matched else {
+            return match within {
+                Some(_) => None,
+                None => {
+                    let mut out = current.clone();
+                    for rest in &segments[i..] {
+                        out.push(rest);
+                    }
+                    Some(out)
+                }
+            };
+        };
+        let next = current.join(&match_name);
+        if is_symlink {
+            match within {
+                None => {
+                    let mut out = next;
+                    for rest in &segments[i + 1..] {
+                        out.push(rest);
+                    }
+                    return Some(out);
+                }
+                Some(is_within) => {
+                    let real_next = std::fs::canonicalize(&next).ok()?;
+                    if !is_within(&real_next) {
+                        return None;
+                    }
+                }
+            }
+        }
+        current = next;
+    }
+    Some(current)
+}
+
+fn get_skill_search_dirs_inner(
+    cache: &mut EntriesCache,
+    search_path: &Path,
+    within: Option<&dyn Fn(&Path) -> bool>,
+) -> Vec<SkillSearchDir> {
+    let skills_sh_dirs = skills_sh_search_dirs(search_path);
+    let plugin_skill_paths = get_plugin_skill_paths(search_path);
+    let mut container_dirs: Vec<PathBuf> = Vec::new();
+    for dir in STANDARD_SKILL_DIRS
+        .iter()
+        .copied()
+        .chain(agent_project_skill_dirs().iter().map(|s| s.as_str()))
+    {
+        if let Some(p) = resolve_real_case_with(cache, search_path, dir, within) {
+            container_dirs.push(p);
+        }
+    }
+    container_dirs.extend(skills_sh_dirs);
+
+    // A search path that is itself a `skills` dir is a container (walked deep)
+    // unless it has its own `skills/` subdir.
+    let mut search_path_is_container = false;
+    if path_basename(&resolve_path(search_path).to_string_lossy()) == "skills" {
+        let entries = read_dir_entries_cached(cache, search_path);
+        let skills_entry = entries
+            .as_ref()
+            .and_then(|list| list.iter().find(|e| e.name == "skills"));
+        let mut has_skills_subdir = false;
+        if let Some(entry) = skills_entry {
+            if entry.is_dir {
+                has_skills_subdir = true;
+            } else if entry.is_symlink {
+                if let Some(is_within) = within {
+                    if let Ok(real) = std::fs::canonicalize(search_path.join("skills")) {
+                        has_skills_subdir = is_within(&real)
+                            && std::fs::metadata(&real)
+                                .map(|m| m.is_dir())
+                                .unwrap_or(false);
+                    }
+                }
+            }
+        }
+        search_path_is_container = !has_skills_subdir;
+    }
+
+    let mut candidates: Vec<SkillSearchDir> = vec![SkillSearchDir {
+        dir: search_path.to_path_buf(),
+        depth: if search_path_is_container {
+            DEFAULT_CONTAINER_DEPTH
+        } else {
+            1
         },
-    };
-    if entries.is_empty() {
-        return Vec::new();
+        is_plugin_skill_dir: false,
+    }];
+    for dir in container_dirs {
+        candidates.push(SkillSearchDir {
+            dir,
+            depth: DEFAULT_CONTAINER_DEPTH,
+            is_plugin_skill_dir: false,
+        });
     }
-    let mut out = Vec::new();
-    for entry in &entries {
-        if !entry.is_dir {
-            continue;
-        }
-        let child_dir = dir.join(&entry.name);
-        if let Some(found) = find_skill_md_file(&child_dir) {
-            let skill_md_path = resolve_path(&found);
-            let real = std::fs::canonicalize(&skill_md_path).ok();
-            out.push(Candidate {
-                skill_dir: child_dir,
-                skill_md_path,
-                real_skill_md: real,
-            });
-        } else if depth < max_depth && !CONTAINER_SKIP_DIRS.contains(&entry.name.as_str()) {
-            out.extend(collect_skill_dirs_in(
-                &child_dir,
-                max_depth,
-                depth + 1,
-                None,
-            ));
+    for dir in plugin_skill_paths {
+        candidates.push(SkillSearchDir {
+            dir,
+            depth: 1,
+            is_plugin_skill_dir: true,
+        });
+    }
+
+    // Deduplicate while preserving priority order.
+    let mut by_dir: HashMap<PathBuf, usize> = HashMap::new();
+    let mut out: Vec<SkillSearchDir> = Vec::new();
+    for entry in candidates {
+        match by_dir.get(&entry.dir) {
+            Some(&idx) => {
+                let existing = &mut out[idx];
+                if entry.depth > existing.depth {
+                    existing.depth = entry.depth;
+                    existing.is_plugin_skill_dir = false;
+                } else if entry.is_plugin_skill_dir
+                    && existing.depth <= 1
+                    && entry.dir != search_path
+                {
+                    existing.is_plugin_skill_dir = true;
+                }
+            }
+            None => {
+                by_dir.insert(entry.dir.clone(), out.len());
+                out.push(entry);
+            }
         }
     }
     out
 }
 
-fn find_skill_dirs(dir: &Path, depth: usize, max_depth: usize) -> Vec<(PathBuf, PathBuf)> {
-    if depth > max_depth {
-        return Vec::new();
-    }
-    let entries = read_entries(dir).unwrap_or_default();
-    let mut out: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if let Some(found) = find_skill_md_in_entries(dir, &entries) {
-        out.push((dir.to_path_buf(), resolve_path(&found)));
-    }
-    for entry in &entries {
-        if entry.is_dir && !SKIP_DIRS.contains(&entry.name.as_str()) {
-            out.extend(find_skill_dirs(
-                &dir.join(&entry.name),
-                depth + 1,
-                max_depth,
-            ));
-        }
-    }
-    out
+/// Search dirs (with walk depths) used by skill discovery at `search_path`.
+pub fn get_skill_search_dirs(search_path: &Path) -> Vec<SkillSearchDir> {
+    let mut cache = HashMap::new();
+    get_skill_search_dirs_inner(&mut cache, search_path, None)
 }
 
 struct DiscoverCtx<'a> {
     base_path: PathBuf,
     real_base: Option<PathBuf>,
     options: &'a DiscoverSkillsOptions,
-    plugin_groupings: HashMap<PathBuf, String>,
+    plugin_groupings: HashMap<PathBuf, Vec<String>>,
     agent_dirs: Vec<String>,
     locked_names: HashSet<String>,
     skills: Vec<Skill>,
-    seen_names: HashSet<String>,
+    /// Kept skill per name (index into `skills`); a later skill with the
+    /// same name only adds its plugin groups.
+    kept_by_name: HashMap<String, usize>,
     parsed_paths: HashSet<PathBuf>,
     entries_cache: HashMap<PathBuf, Option<Vec<EntryInfo>>>,
 }
@@ -1291,39 +1419,156 @@ impl<'a> DiscoverCtx<'a> {
     }
 
     fn enhance(&self, skill: &mut Skill) {
-        if let Some(name) = self
+        if let Some(names) = self
             .plugin_groupings
             .get(&resolve_path(Path::new(&skill.path)))
         {
-            skill.plugin_name = Some(name.clone());
+            skill.plugin_names = names.clone();
+            skill.plugin_name = names.first().cloned();
         }
     }
 
-    fn parse_skill_at(&mut self, skill_md_path: &Path) -> Option<Skill> {
-        let resolved = resolve_path(skill_md_path);
-        let real = std::fs::canonicalize(&resolved).ok()?;
-        if !self.within_real_base(&real) {
-            return None;
+    /// Duplicate skill names stay dropped, but their plugin groups merge
+    /// into the kept skill. Returns true when merged (or a duplicate).
+    fn merge_into_kept(&mut self, skill: &Skill) -> bool {
+        if self.options.include_duplicate_names {
+            return false;
         }
-        if !self.parsed_paths.insert(real) {
-            return None;
+        let Some(&idx) = self.kept_by_name.get(&skill.name) else {
+            return false;
+        };
+        let extra = self
+            .plugin_groupings
+            .get(&resolve_path(Path::new(&skill.path)))
+            .cloned()
+            .unwrap_or_default();
+        let kept = &mut self.skills[idx];
+        for name in &extra {
+            append_plugin_name(&mut kept.plugin_names, name);
         }
-        parse_skill_md(&resolved, &parse_options_from(self.options)).unwrap_or_default()
+        if kept.plugin_name.is_none() {
+            kept.plugin_name = kept.plugin_names.first().cloned();
+        }
+        true
+    }
+
+    fn add_skill(&mut self, mut skill: Skill) {
+        self.enhance(&mut skill);
+        self.kept_by_name
+            .insert(skill.name.clone(), self.skills.len());
+        self.skills.push(skill);
+    }
+
+    /// Resolve a candidate SKILL.md to its real path and verify containment
+    /// before treating a directory as a skill: external symlinks (existing
+    /// or dangling targets) are ignored during traversal, while internal
+    /// symlink aliases resolve to one real path for dedupe.
+    fn resolve_contained_skill_md(
+        &mut self,
+        skill_dir: &Path,
+        entries: Option<&[EntryInfo]>,
+    ) -> Option<Candidate> {
+        self.real_base.as_ref()?;
+        let cached;
+        let dir_entries: &[EntryInfo] = match entries {
+            Some(e) => e,
+            None => {
+                cached = self.cached_entries(skill_dir)?;
+                &cached
+            }
+        };
+        let mut candidates: Vec<&EntryInfo> = dir_entries
+            .iter()
+            .filter(|e| e.name.to_lowercase() == "skill.md" && (e.is_file || e.is_symlink))
+            .collect();
+        candidates.sort_by(|a, b| {
+            if a.name == "SKILL.md" {
+                std::cmp::Ordering::Less
+            } else if b.name == "SKILL.md" {
+                std::cmp::Ordering::Greater
+            } else {
+                a.name.cmp(&b.name)
+            }
+        });
+        for entry in candidates {
+            let (name, is_symlink) = (entry.name.clone(), entry.is_symlink);
+            let skill_md_path = resolve_path(&skill_dir.join(&name));
+            let Ok(real_skill_md) = std::fs::canonicalize(&skill_md_path) else {
+                continue;
+            };
+            if !self.within_real_base(&real_skill_md) {
+                continue;
+            }
+            if is_symlink
+                && !std::fs::metadata(&real_skill_md)
+                    .map(|m| m.is_file())
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            return Some(Candidate {
+                skill_dir: skill_dir.to_path_buf(),
+                skill_md_path,
+                real_skill_md,
+            });
+        }
+        None
+    }
+
+    fn find_skill_dirs(&mut self, dir: &Path, depth: usize, max_depth: usize) -> Vec<Candidate> {
+        if depth > max_depth {
+            return Vec::new();
+        }
+        let entries = read_entries(dir).unwrap_or_default();
+        let mut out: Vec<Candidate> = Vec::new();
+        if let Some(contained) = self.resolve_contained_skill_md(dir, Some(&entries)) {
+            out.push(contained);
+        }
+        for entry in &entries {
+            if entry.is_dir && !SKIP_DIRS.contains(&entry.name.as_str()) {
+                out.extend(self.find_skill_dirs(&dir.join(&entry.name), depth + 1, max_depth));
+            }
+        }
+        out
+    }
+
+    fn collect_skill_dirs_in(
+        &mut self,
+        dir: &Path,
+        max_depth: usize,
+        depth: usize,
+    ) -> Vec<Candidate> {
+        let Some(entries) = self.cached_entries(dir) else {
+            return Vec::new();
+        };
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for entry in &entries {
+            if !entry.is_dir {
+                continue;
+            }
+            let child_dir = dir.join(&entry.name);
+            if let Some(contained) = self.resolve_contained_skill_md(&child_dir, None) {
+                out.push(contained);
+            } else if depth < max_depth && !CONTAINER_SKIP_DIRS.contains(&entry.name.as_str()) {
+                out.extend(self.collect_skill_dirs_in(&child_dir, max_depth, depth + 1));
+            }
+        }
+        out
     }
 
     fn register(&mut self, candidates: Vec<Candidate>) {
         let mut to_parse: Vec<Candidate> = Vec::new();
         for cand in candidates {
-            let Some(real) = &cand.real_skill_md else {
-                continue;
-            };
-            if !self.within_real_base(real) {
+            if !self.within_real_base(&cand.real_skill_md) {
                 continue;
             }
-            if self.parsed_paths.contains(real) {
+            if self.parsed_paths.contains(&cand.real_skill_md) {
                 continue;
             }
-            self.parsed_paths.insert(real.clone());
+            self.parsed_paths.insert(cand.real_skill_md.clone());
             to_parse.push(cand);
         }
         if to_parse.is_empty() {
@@ -1337,16 +1582,11 @@ impl<'a> DiscoverCtx<'a> {
                 parsed_skills.push(skill);
             }
         }
-        for mut skill in parsed_skills {
-            if !self.options.include_duplicate_names && self.seen_names.contains(&skill.name) {
+        for skill in parsed_skills {
+            if self.is_installed_project_skill(&skill) || self.merge_into_kept(&skill) {
                 continue;
             }
-            if self.is_installed_project_skill(&skill) {
-                continue;
-            }
-            self.seen_names.insert(skill.name.clone());
-            self.enhance(&mut skill);
-            self.skills.push(skill);
+            self.add_skill(skill);
         }
     }
 
@@ -1362,35 +1602,130 @@ impl<'a> DiscoverCtx<'a> {
     }
 
     fn resolve_real_case(&mut self, base: &Path, rel: &str) -> Option<PathBuf> {
-        let mut current = base.to_path_buf();
-        for segment in rel.split(['\\', '/']) {
-            if segment.is_empty() || segment == "." {
-                continue;
-            }
-            let entries = self.cached_entries(&current)?;
-            let lower = segment.to_lowercase();
-            let entry = entries
-                .iter()
-                .filter(|e| e.is_dir || e.is_symlink)
-                .find(|e| e.name == segment)
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .filter(|e| e.is_dir || e.is_symlink)
-                        .find(|e| e.name.to_lowercase() == lower)
-                })?;
-            let is_symlink = entry.is_symlink;
-            let next = current.join(&entry.name);
-            if is_symlink {
-                let real_next = std::fs::canonicalize(&next).ok()?;
-                if !self.within_real_base(&real_next) {
-                    return None;
-                }
-            }
-            current = next;
-        }
-        Some(current)
+        let real_base = self.real_base.clone();
+        let within = move |target: &Path| -> bool {
+            real_base
+                .as_ref()
+                .map(|rb| target == rb || target.starts_with(rb))
+                .unwrap_or(false)
+        };
+        resolve_real_case_with(&mut self.entries_cache, base, rel, Some(&within))
     }
+}
+
+fn is_within_dir(real_base: Option<&Path>, real_target: &Path) -> bool {
+    let Some(real_base) = real_base else {
+        return false;
+    };
+    real_target == real_base || real_target.starts_with(real_base)
+}
+
+/// Parse only the SKILL.md files at `skill_paths` (relative to `base_path`).
+/// Never walks or warns about unrelated skills; paths that escape `base_path`
+/// (lexically or via symlinks) or no longer exist are returned in
+/// `missing_paths` (as passed in) so callers can fall back to a full walk
+/// for relocated skills.
+pub fn discover_skills_at_paths(
+    base_path: &Path,
+    skill_paths: &[String],
+    include_internal: bool,
+) -> Result<(Vec<Skill>, Vec<String>)> {
+    let real_base = std::fs::canonicalize(base_path).ok();
+    let within = |target: &Path| is_within_dir(real_base.as_deref(), target);
+    let locked_list = source_locked_skill_names(base_path, &within)?;
+    let locked_names: HashSet<String> = locked_list
+        .iter()
+        .map(|n| normalize_skill_name(n))
+        .collect();
+    let plugin_groupings = get_plugin_groupings(base_path);
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut unique_paths: Vec<(String, String)> = Vec::new();
+    for skill_path in skill_paths {
+        let normalized: String = {
+            let slashed = skill_path.replace('\\', "/");
+            let mut out = String::with_capacity(slashed.len());
+            let mut prev_slash = false;
+            for c in slashed.chars() {
+                if c == '/' {
+                    if prev_slash {
+                        continue;
+                    }
+                    prev_slash = true;
+                } else {
+                    prev_slash = false;
+                }
+                out.push(c);
+            }
+            out
+        };
+        if seen.insert(normalized.clone()) {
+            unique_paths.push((skill_path.clone(), normalized));
+        }
+    }
+
+    let parse_options = ParseSkillMdOptions {
+        include_internal,
+        silent_missing: false,
+    };
+    let discover_options = DiscoverSkillsOptions {
+        include_internal,
+        ..Default::default()
+    };
+    let ctx = DiscoverCtx {
+        base_path: base_path.to_path_buf(),
+        real_base: real_base.clone(),
+        options: &discover_options,
+        plugin_groupings,
+        agent_dirs: agent_project_skill_dirs(),
+        locked_names,
+        skills: Vec::new(),
+        kept_by_name: HashMap::new(),
+        parsed_paths: HashSet::new(),
+        entries_cache: HashMap::new(),
+    };
+
+    let mut skills_out: Vec<Skill> = Vec::new();
+    let mut missing_paths: Vec<String> = Vec::new();
+    for (raw, normalized) in &unique_paths {
+        let parsed: Option<Skill> = (|| {
+            if real_base.is_none() || !is_subpath_safe(base_path, normalized) {
+                return None;
+            }
+            let skill_md_path = resolve_path(&base_path.join(normalized));
+            if Path::new(normalized)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                != Some("skill.md".to_string())
+            {
+                return None;
+            }
+            let skill_dir = skill_md_path.parent()?;
+            let real_dir = std::fs::canonicalize(skill_dir).ok()?;
+            let real_skill_md = std::fs::canonicalize(&skill_md_path).ok()?;
+            if !std::fs::metadata(&skill_md_path).ok()?.is_file()
+                || !within(&real_dir)
+                || !within(&real_skill_md)
+            {
+                return None;
+            }
+            let skill = parse_skill_md(&skill_md_path, &parse_options)
+                .ok()
+                .flatten()?;
+            if ctx.is_installed_project_skill(&skill) {
+                return None;
+            }
+            Some(skill)
+        })();
+        match parsed {
+            Some(mut skill) => {
+                ctx.enhance(&mut skill);
+                skills_out.push(skill);
+            }
+            None => missing_paths.push(raw.clone()),
+        }
+    }
+    Ok((skills_out, missing_paths))
 }
 
 fn parse_options_from(options: &DiscoverSkillsOptions) -> ParseSkillMdOptions {
@@ -1420,13 +1755,21 @@ pub fn discover_skills(
         Some(sub) if !sub.is_empty() => lexical_join(base_path, &[sub]),
         _ => base_path.to_path_buf(),
     };
-    let plugin_groupings = get_plugin_groupings(&search_path);
-    let root_skill_md = find_skill_md_file(&search_path);
     let within = |target: &Path| -> bool {
         match &real_base {
             Some(rb) => target == rb || target.starts_with(rb),
             None => false,
         }
+    };
+    let real_search_path = match subpath {
+        Some(sub) if !sub.is_empty() => std::fs::canonicalize(&search_path).ok(),
+        _ => real_base.clone(),
+    };
+    let search_within_base = real_search_path.as_ref().is_some_and(|p| within(p));
+    let plugin_groupings = if search_within_base {
+        get_plugin_groupings(&search_path)
+    } else {
+        HashMap::new()
     };
     let locked_list = source_locked_skill_names(base_path, &within)?;
     let locked_names: HashSet<String> = locked_list
@@ -1443,19 +1786,23 @@ pub fn discover_skills(
         agent_dirs: agent_dirs.clone(),
         locked_names,
         skills: Vec::new(),
-        seen_names: HashSet::new(),
+        kept_by_name: HashMap::new(),
         parsed_paths: HashSet::new(),
         entries_cache: HashMap::new(),
     };
 
-    if let Some(root_md) = root_skill_md {
-        if let Some(mut skill) = ctx.parse_skill_at(&root_md) {
-            if !ctx.is_installed_project_skill(&skill) {
-                ctx.seen_names.insert(skill.name.clone());
-                ctx.enhance(&mut skill);
-                ctx.skills.push(skill);
-                if !options.full_depth {
-                    return Ok(ctx.skills);
+    if search_within_base {
+        if let Some(root_md) = ctx.resolve_contained_skill_md(&search_path, None) {
+            ctx.parsed_paths.insert(root_md.real_skill_md.clone());
+            if let Some(skill) =
+                parse_skill_md(&root_md.skill_md_path, &parse_options_from(options))
+                    .unwrap_or_default()
+            {
+                if !ctx.is_installed_project_skill(&skill) {
+                    ctx.add_skill(skill);
+                    if !options.full_depth {
+                        return Ok(ctx.skills);
+                    }
                 }
             }
         }
@@ -1479,97 +1826,49 @@ pub fn discover_skills(
             if !ctx.within_real_base(&real_dir) {
                 continue;
             }
-            let Some(found) = find_skill_md_file(&skill_dir) else {
-                continue;
-            };
-            let skill_md_path = resolve_path(&found);
-            let real = std::fs::canonicalize(&skill_md_path).ok();
-            known_candidates.push(Candidate {
-                skill_dir,
-                skill_md_path,
-                real_skill_md: real,
-            });
+            if let Some(contained) = ctx.resolve_contained_skill_md(&skill_dir, None) {
+                known_candidates.push(contained);
+            }
         }
         ctx.register(known_candidates);
     }
 
-    let skills_sh_dirs = skills_sh_search_dirs(&search_path);
-    let plugin_skill_paths = get_plugin_skill_paths(&search_path);
-    let mut resolved_priority: Vec<PathBuf> = Vec::new();
-    for dir in STANDARD_SKILL_DIRS
-        .iter()
-        .copied()
-        .chain(agent_dirs.iter().map(|s| s.as_str()))
-    {
-        if let Some(p) = ctx.resolve_real_case(&search_path, dir) {
-            resolved_priority.push(p);
-        }
-    }
-    let mut raw_priority: Vec<PathBuf> = vec![search_path.clone()];
-    raw_priority.extend(resolved_priority);
-    raw_priority.extend(skills_sh_dirs);
-
-    let search_is_container = path_basename(&resolve_path(&search_path).to_string_lossy())
-        == "skills"
-        && !std::fs::metadata(search_path.join("skills"))
-            .map(|m| m.is_dir())
-            .unwrap_or(false);
-    let deep_start = if search_is_container { 0 } else { 1 };
-    let deep_dirs: HashSet<PathBuf> = raw_priority[deep_start.min(raw_priority.len())..]
-        .iter()
-        .cloned()
-        .collect();
-    let plugin_dir_set: HashSet<PathBuf> = plugin_skill_paths.iter().cloned().collect();
-
-    let mut priority_dirs: Vec<PathBuf> = Vec::new();
-    let mut seen_priority: HashSet<PathBuf> = HashSet::new();
-    for dir in raw_priority.iter().chain(plugin_skill_paths.iter()) {
-        if seen_priority.insert(dir.clone()) {
-            priority_dirs.push(dir.clone());
-        }
-    }
-
-    let mut all_candidates: Vec<Candidate> = Vec::new();
-    for dir in &priority_dirs {
-        let entries = ctx.cached_entries(dir);
-        let Some(entries) = entries else {
-            continue;
+    if search_within_base {
+        let real_base_for_within = ctx.real_base.clone();
+        let within_fn = move |target: &Path| -> bool {
+            real_base_for_within
+                .as_ref()
+                .map(|rb| target == rb || target.starts_with(rb))
+                .unwrap_or(false)
         };
-        if plugin_dir_set.contains(dir) && !deep_dirs.contains(dir) {
-            if let Some(found) = find_skill_md_in_entries(dir, &entries) {
-                let skill_md_path = resolve_path(&found);
-                let real = std::fs::canonicalize(&skill_md_path).ok();
-                all_candidates.push(Candidate {
-                    skill_dir: dir.clone(),
-                    skill_md_path,
-                    real_skill_md: real,
-                });
+        let priority_search_dirs =
+            get_skill_search_dirs_inner(&mut ctx.entries_cache, &search_path, Some(&within_fn));
+
+        let mut all_candidates: Vec<Candidate> = Vec::new();
+        for sd in &priority_search_dirs {
+            let Ok(real_dir) = std::fs::canonicalize(&sd.dir) else {
+                continue;
+            };
+            if !ctx.within_real_base(&real_dir) {
                 continue;
             }
-        }
-        let max_depth = if deep_dirs.contains(dir) {
-            DEFAULT_CONTAINER_DEPTH
-        } else {
-            1
-        };
-        all_candidates.extend(collect_skill_dirs_in(dir, max_depth, 1, Some(entries)));
-    }
-    ctx.register(all_candidates);
-
-    if ctx.skills.is_empty() || options.full_depth {
-        let all_dirs = find_skill_dirs(&search_path, 0, FALLBACK_MAX_DEPTH);
-        let candidates: Vec<Candidate> = all_dirs
-            .into_iter()
-            .map(|(skill_dir, skill_md_path)| {
-                let real = std::fs::canonicalize(&skill_md_path).ok();
-                Candidate {
-                    skill_dir,
-                    skill_md_path,
-                    real_skill_md: real,
+            // Plugin manifest entries may point to a skill dir or a parent of
+            // `<name>/SKILL.md` dirs.
+            if sd.is_plugin_skill_dir {
+                if let Some(contained) = ctx.resolve_contained_skill_md(&sd.dir, None) {
+                    all_candidates.push(contained);
+                    continue;
                 }
-            })
-            .collect();
-        ctx.register(candidates);
+            }
+            all_candidates.extend(ctx.collect_skill_dirs_in(&sd.dir, sd.depth, 1));
+        }
+        ctx.register(all_candidates);
+
+        // Fall back to recursive search if nothing found, or if fullDepth is set.
+        if !options.skip_full_search && (ctx.skills.is_empty() || options.full_depth) {
+            let fallback_candidates = ctx.find_skill_dirs(&search_path, 0, FALLBACK_MAX_DEPTH);
+            ctx.register(fallback_candidates);
+        }
     }
 
     // Deterministic order matching upstream walk+collect on sorted

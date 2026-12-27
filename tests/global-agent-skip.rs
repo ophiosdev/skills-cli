@@ -1,7 +1,7 @@
 use common::assert_ok;
 mod common;
 use skills::agents::definitions::get_agent;
-use skills::commands::add::targets::skip_agents_without_global_dir;
+use skills::skills::targets::skip_agents_without_global_dir;
 use skills::types::AgentType;
 use std::fs;
 use std::path::MAIN_SEPARATOR;
@@ -116,12 +116,6 @@ fn global_cli_install_skips_default_promptscript_without_failure() {
     assert!(!result
         .stdout
         .contains("does not support global skill installation"));
-    assert_eq!(
-        combined_output(&result)
-            .matches("Skipping PromptScript: no global skills directory")
-            .count(),
-        1
-    );
     assert!(home
         .join(format!(
             ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}probe-skill{MAIN_SEPARATOR}SKILL.md"

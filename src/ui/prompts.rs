@@ -14,31 +14,98 @@
 use crate::types::Spinner;
 use std::cell::Cell;
 
-thread_local! {
-    static QUIET: Cell<bool> = const { Cell::new(false) };
-}
+// Process-global (not thread-local): quiet runs span worker threads, and
+// the upstream stdout→stderr swap is process-wide too.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Informational output is suppressed in quiet mode; prompts and
 /// diagnostics remain visible.
 pub fn is_quiet() -> bool {
-    QUIET.with(|q| q.get())
+    QUIET.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+thread_local! {
+    static CLACK_FLOW: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn is_in_clack_flow() -> bool {
+    CLACK_FLOW.with(|c| c.get())
+}
+
+struct ClackFlowGuard(bool);
+impl Drop for ClackFlowGuard {
+    fn drop(&mut self) {
+        CLACK_FLOW.with(|c| c.set(self.0));
+    }
+}
+
+fn eprint_clack_log(symbol: &str, message: &str) {
+    use crate::ui::color::PC;
+    let mut lines = message.lines();
+    let first = lines.next().unwrap_or("");
+    eprintln!("{}\n{}  {first}", PC.gray("│"), symbol);
+    for line in lines {
+        eprintln!("{}  {line}", PC.gray("│"));
+    }
+}
+
+/// Route `warn()` diagnostics into Clack's `│` rail on stderr (upstream
+/// `withClackWarnings`).
+pub fn with_clack_warnings<T>(f: impl FnOnce() -> T) -> T {
+    if is_in_clack_flow() {
+        return f();
+    }
+    let previous = CLACK_FLOW.with(|c| {
+        let prev = c.get();
+        c.set(true);
+        prev
+    });
+    let _guard = ClackFlowGuard(previous);
+    let result = crate::diagnostics::with_warning_handler(
+        |warning| clack_warn_detail(&crate::diagnostics::format_error(warning)),
+        || Ok(f()),
+    );
+    match result {
+        Ok(v) => v,
+        Err(_) => unreachable!("clack warnings closure always returns Ok"),
+    }
+}
+
+/// Multiline detail inside Clack's `│` rail on stderr (`p.log.message`).
+pub fn clack_warn_detail(message: &str) {
+    use crate::ui::color::PC;
+    eprint_clack_log(&PC.gray("│"), message);
+}
+
+pub(crate) fn indent_outro(message: &str) -> String {
+    if !message.contains('\n') {
+        return message.to_string();
+    }
+    message
+        .split('\n')
+        .enumerate()
+        .map(|(index, line)| {
+            if index == 0 || line.is_empty() {
+                line.to_string()
+            } else {
+                format!("   {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 struct QuietGuard(bool);
 impl Drop for QuietGuard {
     fn drop(&mut self) {
-        QUIET.with(|q| q.set(self.0));
+        QUIET.store(self.0, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 /// Run one CLI command with informational output disabled, without
 /// changing API calls.
 pub fn with_quiet_output<T>(f: impl FnOnce() -> T) -> T {
-    let previous = QUIET.with(|q| {
-        let prev = q.get();
-        q.set(true);
-        prev
-    });
+    let previous = QUIET.swap(true, std::sync::atomic::Ordering::SeqCst);
     let _guard = QuietGuard(previous);
     f()
 }
@@ -71,7 +138,12 @@ fn clack_message(message: &str) -> String {
 
 pub fn error_outro(message: &str) -> String {
     use crate::ui::color::PC;
-    format!("{}\n{}  {message}", PC.gray("│"), PC.gray("└"))
+    format!(
+        "{}\n{}  {}",
+        PC.gray("│"),
+        PC.gray("└"),
+        indent_outro(message)
+    )
 }
 
 pub fn diagnostic_detail(message: &str) -> String {
@@ -214,7 +286,12 @@ pub fn clack_intro(title: &str) {
 pub fn clack_outro(message: &str) {
     use crate::ui::color::PC;
     if !is_quiet() {
-        println!("{}\n{}  {message}\n", PC.gray("│"), PC.gray("└"));
+        println!(
+            "{}\n{}  {}\n",
+            PC.gray("│"),
+            PC.gray("└"),
+            indent_outro(message)
+        );
     }
 }
 

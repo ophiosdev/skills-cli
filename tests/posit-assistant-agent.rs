@@ -20,13 +20,11 @@ fn uses_documented_project_and_global_directories() {
     assert_eq!(agent.display_name, "Posit Assistant");
     assert_eq!(
         Path::new(&agent.skills_dir),
-        Path::new(&format!(
-            ".posit{MAIN_SEPARATOR}assistant{MAIN_SEPARATOR}skills"
-        ))
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
     );
     assert_eq!(
         agent.global_skills_dir.as_deref().map(Path::new),
-        Some(home.path().join(".posit").join("assistant").join("skills"),).as_deref()
+        Some(home.path().join(".agents").join("skills"),).as_deref()
     );
 }
 

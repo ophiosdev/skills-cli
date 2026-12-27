@@ -509,3 +509,86 @@ fn search_api_base_strips_trailing_slashes_and_terminal_escapes() {
     );
     assert_eq!(get_search_api_base(), "https://hub.internal.example/skills");
 }
+
+#[cfg(unix)]
+#[test]
+fn interactive_prompt_accepts_unicode_backspaces_code_points_and_escape_cancels() {
+    // The prompt needs a TTY stdin; drive it through a pty allocated by
+    // `script(1)` when available.
+    let script_ok = std::process::Command::new("script")
+        .args(["-qec", "true", "/dev/null"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !script_ok {
+        return;
+    }
+    let mut routes: HashMap<String, (u16, String)> = HashMap::new();
+    routes.insert(
+        "𠮷中".to_string(),
+        (
+            200,
+            skills_body(&[skill_json("one", 10), skill_json("two", 20)]),
+        ),
+    );
+    routes.insert(
+        "café".to_string(),
+        (200, skills_body(&[skill_json("one", 10)])),
+    );
+    let (base, requests) = spawn_search_server(routes);
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+
+    let bin = cli_bin();
+    let cmdline = format!("'{}' find", bin.display());
+    let mut child = std::process::Command::new("script")
+        .args(["-qec", &cmdline, "/dev/null"])
+        .current_dir(project.path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", home.path())
+        .env("TERM", "xterm")
+        .env("SKILLS_API_URL", &base)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn script");
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        // Let the child enter raw mode before sending keystrokes.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for chunk in ["𠮷", "中", "\u{7f}", "\u{7f}", "café", "\u{1b}\u{3}"] {
+            let _ = stdin.write_all(chunk.as_bytes());
+            let _ = stdin.flush();
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    });
+    let output = child.wait_with_output().expect("script output");
+    let _ = writer.join();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(stdout.contains("Search skills:"), "{stdout}");
+    assert!(stdout.contains("𠮷中"), "{stdout}");
+    assert!(stdout.contains("café"), "{stdout}");
+    assert!(stdout.contains("Search cancelled"), "{stdout}");
+    let targets = recorded_targets(&requests);
+    let queries: Vec<&str> = targets
+        .iter()
+        .filter_map(|t| t.split("q=").nth(1))
+        .collect();
+    // Recorded targets are percent-encoded URLs.
+    assert!(
+        queries.iter().any(|q| q.contains("%F0%A0%AE%B7%E4%B8%AD")),
+        "{queries:?}"
+    );
+    assert!(
+        queries
+            .last()
+            .map(|q| q.contains("caf%C3%A9"))
+            .unwrap_or(false),
+        "{queries:?}"
+    );
+}

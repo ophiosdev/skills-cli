@@ -11,12 +11,12 @@ fn uses_documented_project_and_global_directories() {
     assert_eq!(agent.display_name, "MiniMax Code");
     assert_eq!(
         Path::new(&agent.skills_dir),
-        Path::new(&format!(".minimax{MAIN_SEPARATOR}skills"))
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
     );
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME set by test runner"));
     assert_eq!(
         agent.global_skills_dir.as_deref().map(Path::new),
-        Some(home.join(".minimax").join("skills")).as_deref()
+        Some(home.join(".agents").join("skills")).as_deref()
     );
 }
 

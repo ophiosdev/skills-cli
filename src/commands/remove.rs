@@ -8,9 +8,6 @@ use crate::agents::installer::{
     get_canonical_path, get_canonical_skills_dir, get_install_path, is_dir_entry_or_symlink_to_dir,
     paths_overlap, remove_path, resolve_parent_symlinks, sanitize_name, InstallOptions,
 };
-use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
-};
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
 use crate::lock::local::{
@@ -25,6 +22,7 @@ use crate::ui::prompts::{
     clack_log_info, clack_log_message, clack_log_success, clack_log_warn, clack_outro, is_quiet,
     prompt_confirm, prompt_read_key, with_quiet_output, ClackSpinner, Key,
 };
+use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,6 +35,7 @@ pub struct RemoveOptions {
     pub all: bool,
     pub fail_on_agent_error: bool,
     pub quiet: bool,
+    pub json: bool,
     pub lockfile: bool,
     pub no_config: bool,
 }
@@ -221,6 +220,18 @@ pub fn resolve_skills_to_remove(
     lock_keys: &[String],
     source_by_key: &HashMap<String, Option<String>>,
 ) -> Vec<String> {
+    let lock_key_set: HashSet<&str> = lock_keys.iter().map(|s| s.as_str()).collect();
+    let folder_name_set: HashSet<&str> = folder_names.iter().map(|s| s.as_str()).collect();
+    let mut keys_by_source: HashMap<String, Vec<String>> = HashMap::new();
+    for key in lock_keys {
+        if let Some(Some(source)) = source_by_key.get(key) {
+            keys_by_source
+                .entry(source.clone())
+                .or_default()
+                .push(key.clone());
+        }
+    }
+
     let mut identity: HashMap<String, String> = HashMap::new();
     for folder in folder_names {
         identity.insert(sanitize_name(folder), folder.clone());
@@ -229,19 +240,29 @@ pub fn resolve_skills_to_remove(
         identity.insert(sanitize_name(key), key.clone());
     }
     let mut matched: Vec<String> = Vec::new();
+    let push = |matched: &mut Vec<String>, hit: &str| {
+        if !matched.iter().any(|m| m == hit) {
+            matched.push(hit.to_string());
+        }
+    };
     for name in requested {
-        if let Some(hit) = identity.get(&sanitize_name(name)) {
-            if !matched.contains(hit) {
-                matched.push(hit.clone());
-            }
+        if lock_key_set.contains(name.as_str()) {
+            push(&mut matched, name);
             continue;
         }
-        for key in lock_keys {
-            if source_by_key.get(key).and_then(|v| v.as_deref()) == Some(name.as_str())
-                && !matched.contains(key)
-            {
-                matched.push(key.clone());
+        // Prefer exact lock-source matching before sanitized fallback so
+        // sources like "acme/tools" do not collide with unrelated skills
+        // named "acme-tools".
+        if !folder_name_set.contains(name.as_str()) {
+            if let Some(source_matches) = keys_by_source.get(name) {
+                for key in source_matches {
+                    push(&mut matched, key);
+                }
+                continue;
             }
+        }
+        if let Some(hit) = identity.get(&sanitize_name(name)).cloned() {
+            push(&mut matched, &hit);
         }
     }
     matched
@@ -297,6 +318,61 @@ pub fn scan_installed_skill_names(is_global: bool, cwd: &Path) -> Result<Vec<Str
     let mut out: Vec<String> = skill_names.into_iter().collect();
     out.sort();
     Ok(out)
+}
+
+fn is_same_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn homedir_path() -> PathBuf {
+    if let Some(v) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(v);
+    }
+    #[allow(deprecated)]
+    std::env::home_dir().unwrap_or_default()
+}
+
+/// Project and global installs share folders when cwd === home.
+fn shares_global_dirs(cwd: &Path) -> bool {
+    is_same_path(cwd, &homedir_path())
+        || is_same_path(
+            &get_canonical_skills_dir(false, Some(cwd)),
+            &get_canonical_skills_dir(true, None),
+        )
+}
+
+/// Refuse locked skills whose folder also belongs to a differently named
+/// skill in the other scope's lock.
+pub fn check_other_scope_names(selected: &[String], is_global: bool, cwd: &Path) -> Result<()> {
+    if !is_global && !shares_global_dirs(cwd) {
+        return Ok(());
+    }
+    let home = homedir_path();
+    let project_dir = if is_global { home.as_path() } else { cwd };
+    let project_names: Vec<String> = read_local_lock(Some(project_dir), false)?
+        .skills
+        .keys()
+        .cloned()
+        .collect();
+    let global_names: Vec<String> = crate::lock::global::read_skill_lock()?
+        .skills
+        .keys()
+        .cloned()
+        .collect();
+    let (own, other) = if is_global {
+        (&global_names, &project_names)
+    } else {
+        (&project_names, &global_names)
+    };
+    let filtered: Vec<String> = selected
+        .iter()
+        .filter(|s| own.contains(s))
+        .cloned()
+        .collect();
+    crate::skills::pipeline::check_install_names(&filtered, other)
 }
 
 pub fn find_globally_tracked_skills(selected: &[String], cwd: &Path) -> Result<Vec<String>> {
@@ -396,7 +472,7 @@ fn clean_agent_path(
                 "SKILLS_REMOVE_UNMANAGED_DIR_KEPT",
                 format!(
                     "Kept {}: it is not an unmodified copy installed by skills",
-                    path.display()
+                    crate::utils::paths::display_path(path)
                 ),
             ));
             return Ok(());
@@ -407,6 +483,72 @@ fn clean_agent_path(
     remove_path(path).map_err(|e| Diagnostic::new("SKILLS_REMOVE_FAILED", e.to_string()))
 }
 
+/// True when `agent_path` is a live directory that resolves through the
+/// canonical skill entry. The final component stays unresolved so
+/// independent links to the same external directory stay distinct; symlink
+/// parents resolve before following `..` (the OS does this).
+fn uses_canonical_entry(agent_path: &Path, canonical_path: &Path) -> bool {
+    use std::path::Component;
+    if !std::fs::metadata(agent_path)
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let canonical = resolve_parent_symlinks(canonical_path);
+    let mut current = resolve_parent_symlinks(agent_path);
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while current != canonical && !seen.contains(&current) {
+        seen.insert(current.clone());
+        let Ok(target) = std::fs::read_link(&current) else {
+            return false;
+        };
+        let path = if target.is_absolute() {
+            target
+        } else {
+            current
+                .parent()
+                .map(|p| p.join(&target))
+                .unwrap_or_else(|| PathBuf::from(&target))
+        };
+        let (dir, base) = match path.components().next_back() {
+            Some(Component::Normal(s)) => (
+                path.parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("/")),
+                s.to_os_string(),
+            ),
+            Some(Component::ParentDir) => (
+                path.parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("/")),
+                std::ffi::OsString::from(".."),
+            ),
+            Some(Component::CurDir) => (
+                path.parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("/")),
+                std::ffi::OsString::from("."),
+            ),
+            _ => return false,
+        };
+        let Ok(parent) = std::fs::canonicalize(&dir) else {
+            return false;
+        };
+        current = if base == ".." {
+            parent
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| parent.clone())
+        } else if base == "." {
+            parent
+        } else {
+            parent.join(&base)
+        };
+    }
+    current == canonical
+}
+
 fn remove_installed_inner(
     skills: &[String],
     is_global: bool,
@@ -414,7 +556,6 @@ fn remove_installed_inner(
     target_agents: &[AgentType],
     update_lock: bool,
     fail_on_agent_error: bool,
-    clean_legacy: bool,
 ) -> Result<Vec<RemoveSkillResult>> {
     let supports_scope = |agent: AgentType| -> bool {
         !is_global || get_agent(agent).and_then(|c| c.global_skills_dir).is_some()
@@ -492,32 +633,8 @@ fn remove_installed_inner(
                 }
             }
 
-            // Clean legacy agent skill dirs (agents that moved to the
-            // universal `.agents/skills` dir, e.g. `.cline/skills`) so no
-            // ghost links to the canonical copy survive the removal.
-            if !is_global && clean_legacy {
-                for legacy_dir in crate::agents::definitions::AGENT_PROJECT_SKILL_DIRS {
-                    let path = cwd.join(legacy_dir).join(&sanitized);
-                    if path == canonical_path {
-                        continue;
-                    }
-                    let lock_entry = project_lock.get(skill_name.as_str());
-                    if let Err(e) = clean_agent_path(&path, &canonical_path, cwd, lock_entry, true)
-                    {
-                        if fail_on_agent_error {
-                            return Err(e);
-                        }
-                        out_warn_line(&format!(
-                            "Could not remove skill path {}: {}",
-                            path.display(),
-                            e.message
-                        ));
-                    }
-                }
-            }
-
             let installed_agents = detect_installed_agents(Some(cwd)).unwrap_or_default();
-            let remaining: Vec<AgentType> = installed_agents
+            let remaining: Vec<AgentType> = get_agent_ids()
                 .into_iter()
                 .filter(|a| supports_scope(*a) && !target_agents.contains(a))
                 .collect();
@@ -528,15 +645,28 @@ fn remove_installed_inner(
             let mut kept: Vec<AgentType> = Vec::new();
             for agent_key in &remaining {
                 let agent_path = get_install_path(skill_name, *agent_key, &scope_options);
-                if targets_canonical && agent_path == canonical_path {
+                let detected = installed_agents.contains(agent_key);
+                if agent_path == canonical_path && (targets_canonical || !detected) {
                     continue;
                 }
-                if std::fs::symlink_metadata(&agent_path).is_ok() {
+                let keeper = if detected {
+                    std::fs::symlink_metadata(&agent_path).is_ok()
+                } else {
+                    uses_canonical_entry(&agent_path, &canonical_path)
+                };
+                if keeper {
                     kept.push(*agent_key);
                 }
             }
             let is_still_used = !kept.is_empty();
             if !is_still_used {
+                if targets_canonical {
+                    crate::agents::migration::cleanup_legacy_skill_dirs(
+                        std::slice::from_ref(skill_name),
+                        is_global,
+                        Some(cwd),
+                    )?;
+                }
                 remove_path(&canonical_path)
                     .map_err(|e| Diagnostic::new("SKILLS_REMOVE_FAILED", e.to_string()))?;
             }
@@ -624,10 +754,6 @@ pub fn remove_installed_skills(
     };
     // The parsed `lockfile` bool is false both by default and with
     // --no-lockfile (see parse_remove_options): default means update.
-    let clean_legacy = match &options.agent {
-        Some(list) if !list.is_empty() => list.iter().any(|a| a == "*"),
-        _ => true,
-    };
     remove_installed_inner(
         skills,
         options.global,
@@ -635,7 +761,6 @@ pub fn remove_installed_skills(
         &target_agents,
         true,
         options.fail_on_agent_error,
-        clean_legacy,
     )
 }
 
@@ -665,12 +790,71 @@ fn lock_keys_and_sources<T>(
     (keys, map)
 }
 
+type JsonEntries = std::rc::Rc<std::cell::RefCell<Vec<serde_json::Value>>>;
+
+fn json_fail(error: Diagnostic, json: &Option<JsonEntries>) -> Diagnostic {
+    if let Some(entries) = json {
+        entries.borrow_mut().push(serde_json::json!({
+            "status": "failed",
+            "error": error.message,
+            "code": error.code,
+        }));
+    }
+    fail_and_exit(error)
+}
+
+fn json_fail_plain(message: &str, json: &Option<JsonEntries>) -> Diagnostic {
+    if let Some(entries) = json {
+        entries
+            .borrow_mut()
+            .push(serde_json::json!({"status": "failed", "error": message}));
+    }
+    out_error_line(message);
+    Diagnostic::new("", message.to_string())
+}
+
 pub fn remove_command(
     skill_names: &[String],
     options: &RemoveOptions,
 ) -> Result<Vec<RemoveSkillResult>> {
+    if !options.json {
+        return remove_command_inner(skill_names, options, None);
+    }
+    // JSON mode: stdout carries one JSON array; progress and errors go to stderr.
+    let json: JsonEntries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let result =
+        with_quiet_output(|| remove_command_inner(skill_names, options, Some(json.clone())));
+    let entries = json.borrow();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(entries.as_slice()).unwrap_or_else(|_| "[]".to_string())
+    );
+    let failed = result.is_err()
+        || entries.iter().any(|e| {
+            matches!(
+                e.get("status").and_then(|s| s.as_str()),
+                Some("failed" | "not_found")
+            )
+        });
+    drop(entries);
+    if failed {
+        std::process::exit(1);
+    }
+    result
+}
+
+fn remove_command_inner(
+    skill_names: &[String],
+    options: &RemoveOptions,
+    json: Option<JsonEntries>,
+) -> Result<Vec<RemoveSkillResult>> {
     if options.quiet && !is_quiet() {
-        return with_quiet_output(|| remove_command(skill_names, options));
+        return with_quiet_output(|| remove_command_inner(skill_names, options, json.clone()));
+    }
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| {
+            remove_command_inner(skill_names, options, json.clone())
+        });
     }
 
     let mut opts = options.clone();
@@ -723,7 +907,30 @@ pub fn remove_command(
             "SKILLS_REMOVE_ALL_WITH_NAMES",
             "Cannot combine --all with specific skill names.".to_string(),
         );
-        return Err(fail_and_exit(diag));
+        return Err(json_fail(diag, &json));
+    }
+
+    if json.is_some() && opts.quiet {
+        return Err(json_fail(
+            Diagnostic::new(
+                "SKILLS_INVALID_OPTION_VALUE",
+                "--quiet must be used without --json".to_string(),
+            ),
+            &json,
+        ));
+    }
+    // --json never prompts: it needs the skills to remove and confirmation up front.
+    if json.is_some() && !opts.yes {
+        return Err(json_fail_plain(
+            "The --json flag requires --yes (or --all) to run non-interactively.",
+            &json,
+        ));
+    }
+    if json.is_some() && !opts.all && named_skills.is_empty() {
+        return Err(json_fail_plain(
+            "The --json flag requires skill names or --all.",
+            &json,
+        ));
     }
 
     let is_global = opts.global || config_scope_global(&config);
@@ -761,6 +968,29 @@ pub fn remove_command(
         )
     };
 
+    if let Some(entries) = &json {
+        if !opts.all {
+            for name in &skill_names_vec {
+                if !resolve_skills_to_remove(
+                    std::slice::from_ref(name),
+                    &installed_skills,
+                    &lock_keys,
+                    &source_by_key,
+                )
+                .is_empty()
+                {
+                    continue;
+                }
+                entries.borrow_mut().push(serde_json::json!({
+                    "name": name,
+                    "status": "not_found",
+                    "error": format!("No matching skills found for: {name}"),
+                    "code": "SKILLS_NO_MATCHING_SKILLS",
+                }));
+            }
+        }
+    }
+
     if installed_skills.is_empty()
         && resolved_requested.is_empty()
         && !(opts.quiet && !named_skills.is_empty())
@@ -780,7 +1010,7 @@ pub fn remove_command(
                 .collect();
             if !invalid.is_empty() {
                 let diag = invalid_agents_diag(&invalid, &valid_ids);
-                return Err(fail_and_exit(diag));
+                return Err(json_fail(diag, &json));
             }
             if let Some(cfg) = &agents_cfg {
                 let disallowed: Vec<String> = agent_list
@@ -797,7 +1027,7 @@ pub fn remove_command(
                         "SKILLS_AGENT_NOT_ALLOWED",
                         format!("Not allowed by config.agents: {}", disallowed.join(", ")),
                     );
-                    return Err(fail_and_exit(diag));
+                    return Err(json_fail(diag, &json));
                 }
             }
         }
@@ -816,6 +1046,16 @@ pub fn remove_command(
                 ),
             );
             out_warn_line(&format_error(&diag));
+            if let Some(entries) = &json {
+                for name in &untracked {
+                    entries.borrow_mut().push(serde_json::json!({
+                        "name": name,
+                        "status": "skipped",
+                        "reason": "Not recorded in the lock file",
+                        "code": "SKILLS_REMOVE_UNTRACKED_SKIPPED",
+                    }));
+                }
+            }
         }
     } else if !skill_names_vec.is_empty() {
         if selected_skills.is_empty() {
@@ -842,6 +1082,10 @@ pub fn remove_command(
             resolve_skills_to_remove(&picked, &installed_skills, &lock_keys, &HashMap::new());
     }
 
+    crate::skills::pipeline::check_install_names(&selected_skills, &lock_keys)
+        .map_err(fail_and_exit)?;
+    check_other_scope_names(&selected_skills, is_global, &cwd).map_err(fail_and_exit)?;
+
     if !is_global {
         let globally_tracked = find_globally_tracked_skills(&selected_skills, &cwd)?;
         if !globally_tracked.is_empty() {
@@ -852,7 +1096,7 @@ pub fn remove_command(
                     globally_tracked.join(", ")
                 ),
             );
-            return Err(fail_and_exit(diag));
+            return Err(json_fail(diag, &json));
         }
     }
 
@@ -891,7 +1135,7 @@ pub fn remove_command(
             "SKILLS_NO_TARGET_AGENTS",
             "No allowed agents to target.".to_string(),
         );
-        return Err(fail_and_exit(diag));
+        return Err(json_fail(diag, &json));
     }
 
     if !opts.yes {
@@ -921,10 +1165,29 @@ pub fn remove_command(
         }
     }
 
-    let clean_legacy = match &options.agent {
-        Some(list) if !list.is_empty() => list.iter().any(|a| a == "*"),
-        _ => true,
-    };
+    // Record where each skill is installed before removal, matching `list --json` paths and agents.
+    let installed_before: HashMap<String, crate::agents::installer::InstalledSkill> =
+        if json.is_some() {
+            crate::agents::installer::list_installed_skills(
+                &crate::agents::installer::ListInstalledOptions {
+                    global: is_global,
+                    cwd: Some(cwd.clone()),
+                    agent_filter: Vec::new(),
+                },
+            )
+            .into_iter()
+            .map(|skill| {
+                let base = Path::new(&skill.canonical_path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (sanitize_name(&base), skill)
+            })
+            .collect()
+        } else {
+            HashMap::new()
+        };
+
     spinner.start_with("Removing skills…");
     let results = remove_installed_inner(
         &selected_skills,
@@ -933,9 +1196,50 @@ pub fn remove_command(
         &target_agents,
         update_lock,
         opts.fail_on_agent_error,
-        clean_legacy,
     )?;
     spinner.stop("Removal process complete");
+
+    if let Some(entries) = &json {
+        for result in &results {
+            if !result.success {
+                let detail = result
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "unknown error".to_string());
+                entries.borrow_mut().push(serde_json::json!({
+                    "name": result.skill,
+                    "status": "failed",
+                    "error": format!("Failed to remove {}: {detail}", result.skill),
+                    "code": "SKILLS_REMOVE_FAILED",
+                }));
+                continue;
+            }
+            let installed = installed_before.get(&sanitize_name(&result.skill));
+            entries.borrow_mut().push(serde_json::json!({
+                "name": result.skill,
+                "status": "removed",
+                "source": result.source,
+                "sourceType": result.source_type,
+                "path": installed.map(|s| s.canonical_path.clone()),
+                "scope": if is_global { "global" } else { "project" },
+                "agents": installed
+                    .map(|s| {
+                        s.agents
+                            .iter()
+                            .filter(|a| target_agents.contains(a))
+                            .map(|a| agent_display_name(*a))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                "keptByAgents": result
+                    .kept_by_agents
+                    .iter()
+                    .map(|a| agent_display_name(*a))
+                    .collect::<Vec<_>>(),
+            }));
+        }
+        return Ok(results);
+    }
 
     let successful: Vec<&RemoveSkillResult> = results.iter().filter(|r| r.success).collect();
     let failed: Vec<&RemoveSkillResult> = results.iter().filter(|r| !r.success).collect();
@@ -989,22 +1293,8 @@ pub fn remove_command(
     Ok(results)
 }
 
-pub(crate) fn remove_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("global", Some("g")),
-        bool_spec("project", Some("p")),
-        bool_spec("yes", Some("y")),
-        bool_spec("all", None),
-        bool_spec("quiet", Some("q")),
-        bool_spec("no-lockfile", None),
-        bool_spec("no-config", None),
-        spec("skill", "list", Some("s"), Some("a skill name"), false),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ]
-}
-
 pub fn parse_remove_options(args: &[String]) -> Result<(Vec<String>, RemoveOptions)> {
-    let specs = remove_specs();
+    let specs = crate::commands::specs::remove_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     let mut skills = value_list(values, "skill").unwrap_or_default();
@@ -1018,6 +1308,7 @@ pub fn parse_remove_options(args: &[String]) -> Result<(Vec<String>, RemoveOptio
             all: value_bool(values, "all"),
             fail_on_agent_error: false,
             quiet: value_bool(values, "quiet"),
+            json: value_bool(values, "json"),
             lockfile: false,
             no_config: value_bool(values, "no-config"),
         },

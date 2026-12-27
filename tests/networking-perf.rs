@@ -22,7 +22,7 @@
 //!   tests/blob-fetch-tree-auth.rs). upstream `null` maps to `Ok(None)` here.
 //!   Env mutation is serialised on `ENV_LOCK` and restored on drop.
 mod common;
-use skills::commands::add::pipeline::{fetch_sources, release_source, SourceRequest};
+use skills::skills::pipeline::{fetch_sources, release_source, SourceRequest};
 use skills::sources::blob::{reset_repo_tree_auth_state, try_blob_install, TryBlobInstallOptions};
 use skills::sources::git::get_remote_head_commit;
 use skills::sources::wellknown::WELL_KNOWN_PROVIDER;

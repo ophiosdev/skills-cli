@@ -281,11 +281,24 @@ pub fn toggle_search_entry(entries: &mut [SearchEntry], index: usize) {
     }
 }
 
+/// Items with one entry per value; an item shown under several groups counts once.
+fn distinct_items(items: &[SearchItem]) -> Vec<&SearchItem> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    items
+        .iter()
+        .filter(|i| seen.insert(i.value.as_str()))
+        .collect()
+}
+
 /// Return the aggregate selection state represented by a Select All row.
 pub fn get_select_all_state(items: &[SearchItem], selected: &HashSet<String>) -> SelectAllState {
-    let selected_count = items.iter().filter(|i| selected.contains(&i.value)).count();
+    let unique = distinct_items(items);
+    let selected_count = unique
+        .iter()
+        .filter(|i| selected.contains(&i.value))
+        .count();
     SelectAllState {
-        all_selected: !items.is_empty() && selected_count == items.len(),
+        all_selected: !unique.is_empty() && selected_count == unique.len(),
         some_selected: selected_count > 0,
     }
 }

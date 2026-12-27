@@ -556,3 +556,56 @@ fn does_not_follow_a_symlinked_canonical_skills_parent_outside_the_project() {
         .unwrap()
         .contains("external sentinel"));
 }
+
+#[test]
+fn update_respects_configured_agent_limits_when_restoring_a_missing_skill() {
+    for (rule, flags) in [
+        ("exclude: [claude-code]", Vec::<&str>::new()),
+        ("include: [codex]", vec!["--copy"]),
+    ] {
+        let fx = Fx::new();
+        write_file(
+            &fx.project.join("skills.config.yaml"),
+            &format!("agents:\n  {rule}\n"),
+        );
+        let mut add_args: Vec<&str> =
+            vec!["add", &fx.repo_url, "--skill", "alpha", "-a", "codex", "-y"];
+        add_args.extend_from_slice(&flags);
+        let added = run_cli(&add_args, Some(&fx.project), None, None, None);
+        assert_eq!(
+            added.exit_code, 0,
+            "{rule}: {} {}",
+            added.stdout, added.stderr
+        );
+
+        fs::remove_dir_all(fx.project.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+        )))
+        .unwrap();
+
+        let updated = run_cli(&["update", "-p", "-y"], Some(&fx.project), None, None, None);
+        assert_eq!(
+            updated.exit_code, 0,
+            "{rule}: {} {}",
+            updated.stdout, updated.stderr
+        );
+        let restored = fx.project.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha{MAIN_SEPARATOR}SKILL.md"
+        ));
+        assert!(
+            fs::read_to_string(&restored).unwrap().contains("v1"),
+            "{rule}"
+        );
+        let lock: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(fx.project.join("skills-lock.json")).unwrap())
+                .unwrap();
+        assert!(lock["skills"].get("alpha").is_some(), "{rule}: {lock}");
+        assert!(
+            fs::symlink_metadata(fx.project.join(format!(
+                ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha"
+            )))
+            .is_err(),
+            "{rule}"
+        );
+    }
+}

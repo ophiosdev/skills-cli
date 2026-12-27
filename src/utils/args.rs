@@ -367,7 +367,7 @@ pub fn parse_cli_args(
     }
 }
 
-pub fn throw_first_error(errors: &[Diag]) -> Result<()> {
+pub(crate) fn throw_first_error(errors: &[Diag]) -> Result<()> {
     match errors.first() {
         Some(e) => Err(e.clone()),
         None => Ok(()),

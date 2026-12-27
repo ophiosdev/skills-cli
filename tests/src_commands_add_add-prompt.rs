@@ -404,7 +404,10 @@ fn select_agents_interactive_offers_antigravity_as_a_selectable_agent_in_global_
     );
     assert_stdout_contains(&result, "Universal (.agents/skills)");
     assert_stdout_contains(&result, "Codex");
-    assert_stdout_contains(&result, ".gemini/config/skills");
+    assert_stdout_contains(
+        &result,
+        &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"),
+    );
     assert!(f
         .home
         .join(format!(
@@ -700,5 +703,36 @@ fn choose_target_agents_passes_detected_agents_to_the_interactive_prompt() {
     assert!(
         !saved.contains(&"promptscript".to_string()),
         "saved={saved:?}"
+    );
+}
+
+#[test]
+fn skill_prompt_accepts_astral_characters_and_backspaces_whole_code_points() {
+    let f = Fixture::new();
+    make_skill(
+        &f.source.join(format!("skills{MAIN_SEPARATOR}other")),
+        "other",
+        "Other skill",
+    );
+    // Astral chars arrive as one UTF-8 sequence per keypress; C1 (NEL) and
+    // Zl (line separator) inputs are ignored; backspace removes a whole
+    // code point; Ctrl+C cancels.
+    let input = "😀𠮷\u{85}\u{2028}\u{7f}\u{7f}\u{3}";
+    let result = run_cli_with_input(
+        &["add", f.source.to_str().unwrap(), "--copy"],
+        input,
+        Some(&f.project),
+        Some(&f.env()),
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(result.stdout.contains("Search: 😀𠮷"), "{}", result.stdout);
+    assert!(!result.stdout.contains('\u{85}'), "{}", result.stdout);
+    assert!(!result.stdout.contains('\u{2028}'), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Search: 😀\n")
+            || result.stdout.contains("Search: 😀│")
+            || result.stdout.contains("Search: 😀 "),
+        "{}",
+        result.stdout
     );
 }

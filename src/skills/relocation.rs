@@ -36,7 +36,7 @@ fn normalize_skill_name(name: &str) -> String {
     out
 }
 
-fn normalize_skill_path(path: &str) -> String {
+pub(crate) fn normalize_skill_path(path: &str) -> String {
     let slashed = path.replace('\\', "/");
     let mut out = String::with_capacity(slashed.len());
     let mut prev_slash = false;

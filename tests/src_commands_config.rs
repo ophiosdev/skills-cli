@@ -401,3 +401,49 @@ fn well_known_index_size_enforces_64_mib_cap() {
         "4MiB"
     );
 }
+
+// upstream #3221: concurrent config edits serialize on the file lock and
+// preserve every key.
+#[test]
+fn concurrent_config_sets_preserve_every_key() {
+    let f = fixture();
+    let bin = cli_bin();
+    let home = f.home.clone();
+    let project = f.project.clone();
+    let sets: [(&str, &str); 4] = [
+        ("mode", "copy"),
+        ("lockfile", "false"),
+        ("fullDepth", "true"),
+        ("duplicates", "error"),
+    ];
+    std::thread::scope(|scope| {
+        for (key, value) in sets {
+            let bin = &bin;
+            let home = &home;
+            let project = &project;
+            scope.spawn(move || {
+                let output = std::process::Command::new(bin)
+                    .args(["config", "set", key, value])
+                    .current_dir(project)
+                    .env("HOME", home)
+                    .env("USERPROFILE", home)
+                    .env("XDG_CONFIG_HOME", home.join(".config"))
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .expect("spawn skills config set");
+                assert!(
+                    output.status.success(),
+                    "config set {key} {value} failed: {} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            });
+        }
+    });
+
+    let content = std::fs::read_to_string(f.project.join("skills.config.yaml")).unwrap();
+    assert!(content.contains("mode: copy"), "{content}");
+    assert!(content.contains("lockfile: false"), "{content}");
+    assert!(content.contains("fullDepth: true"), "{content}");
+    assert!(content.contains("duplicates: error"), "{content}");
+}

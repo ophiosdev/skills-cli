@@ -245,12 +245,23 @@ fn blob_refused_symlink_install_writes_no_canonical_copy() {
 fn refuses_a_project_copy_install_over_a_category() {
     let fx = fixture();
     let category = fx.root.join(format!(
-        ".hermes{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}research"
     ));
     make_category(&category);
+    let src = fx.root.join("src/research");
+    write_skill(&src, "research");
 
-    install_local(&fx, "research", false, InstallMode::Copy, false)
-        .expect_err("install must be refused");
+    install_skill_for_agent(
+        &Skill {
+            name: "research".into(),
+            description: "test".into(),
+            path: src.to_string_lossy().into_owned(),
+            ..Skill::default()
+        },
+        AgentType::AiderDesk,
+        &options(&fx, false, InstallMode::Copy),
+    )
+    .expect_err("install must be refused");
 
     expect_nested_kept(&category);
 }

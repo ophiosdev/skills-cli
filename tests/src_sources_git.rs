@@ -35,10 +35,10 @@
 //! clone test isolates `GIT_CONFIG_GLOBAL` to an empty file first (upstream
 //! `beforeEach` stubs every inherited `GIT_*` var away).
 use skills::sources::git::{
-    cleanup_temp_dir, clone_repo, get_git_tree_hash, get_head_commit, git_remote_host,
-    is_commit_sha, is_github_https_clone_url, is_github_sso_auth_error, is_missing_ref_error,
-    is_same_host_submodule_url, normalize_sparse_subpath, parse_github_repo_url, CloneOptions,
-    GitHubRepoUrl,
+    cleanup_temp_dir, clone_repo, fetch_submodules, get_git_tree_hash, get_head_commit,
+    git_remote_host, is_commit_sha, is_github_https_clone_url, is_github_sso_auth_error,
+    is_missing_ref_error, is_same_host_submodule_url, normalize_sparse_subpath,
+    parse_github_repo_url, CloneOptions, GitHubRepoUrl,
 };
 use skills::sources::git_env::git_env_for_other_repo;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
@@ -619,6 +619,103 @@ fn normalize_sparse_subpath_rejects_long_slash_runs_in_linear_time() {
     assert!(start.elapsed() < std::time::Duration::from_millis(100));
 }
 
+#[cfg(unix)]
+#[test]
+fn sparse_clone_keeps_sibling_symlinks_sparse_and_checks_out_symlink_subpaths() {
+    let remote = "https://example.invalid/skills.git";
+    let fx = clone_fx(
+        &[
+            ("apps/skills/demo/SKILL.md", "demo"),
+            ("apps/web/demo", "content"),
+        ],
+        &[],
+        &[],
+        Some(remote),
+        "https",
+        "ok",
+        &[],
+    );
+    let _env = &fx.env;
+    let source = fx.root.join("source");
+    // Record symlinks without requiring symlink creation privileges.
+    let target = git_ok(
+        &fx.root,
+        &source,
+        &["rev-parse", "HEAD:apps/skills/demo/SKILL.md"],
+    );
+    for link_path in ["apps/web/link", "apps/linked"] {
+        git_ok(
+            &fx.root,
+            &source,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "120000",
+                &target,
+                link_path,
+            ],
+        );
+    }
+    git_ok(
+        &fx.root,
+        &source,
+        &["commit", "-qm", "add sibling and ancestor symlinks"],
+    );
+    git_ok(
+        &fx.root,
+        &source,
+        &["config", "uploadpack.allowFilter", "true"],
+    );
+
+    let sparse = clone_repo(
+        remote,
+        None,
+        &CloneOptions {
+            subpath: Some("apps/skills/demo".to_string()),
+        },
+    )
+    .expect("sparse clone");
+    assert!(sparse.join("apps/skills/demo/SKILL.md").exists());
+    assert!(!sparse.join("apps/web/demo").exists());
+    assert_eq!(
+        git_ok(
+            &fx.root,
+            &sparse,
+            &["config", "--get", "core.sparseCheckout"]
+        ),
+        "true"
+    );
+
+    for full_subpath in ["apps/web", "apps/linked/demo"] {
+        let full = clone_repo(
+            remote,
+            None,
+            &CloneOptions {
+                subpath: Some(full_subpath.to_string()),
+            },
+        )
+        .expect("full clone for symlink subpath");
+        assert!(full.join("apps/web/demo").exists(), "{full_subpath}");
+        assert!(
+            full.join("apps/skills/demo/SKILL.md").exists(),
+            "{full_subpath}"
+        );
+        assert_eq!(
+            git_ok(&fx.root, &full, &["config", "--get", "core.sparseCheckout"]),
+            "false",
+            "{full_subpath}"
+        );
+        assert_eq!(
+            git_ok(&fx.root, &full, &["status", "--porcelain"]),
+            "",
+            "{full_subpath}"
+        );
+        let _ = cleanup_temp_dir(&full);
+    }
+    let _ = cleanup_temp_dir(&sparse);
+}
+
 // ---------------------------------------------------------------------
 // cloneRepo against real local repos
 // ---------------------------------------------------------------------
@@ -731,6 +828,7 @@ fn allows_the_file_protocol_for_submodules_only_on_explicit_opt_in() {
     for row in 0..3 {
         set_submodule_row(&env, row);
         let dir = clone_expect(&parent_url, None);
+        assert!(fetch_submodules(&dir, None, true), "row {row}");
         assert_eq!(
             std::fs::read_to_string(dir.join("vendor").join("secret.txt"))
                 .unwrap_or_else(|e| panic!("row {row}: submodule secret missing: {e}")),
@@ -751,6 +849,7 @@ fn keeps_submodules_network_only_without_the_exact_opt_in() {
     for row in 3..6 {
         set_submodule_row(&env, row);
         let dir = clone_expect(&parent_url, None);
+        fetch_submodules(&dir, None, true);
         assert!(
             !dir.join("vendor").join("secret.txt").exists(),
             "row {row}: file: submodule must stay blocked without exact opt-in"
@@ -779,6 +878,7 @@ fn excludes_the_file_protocol_from_submodules_after_the_ssh_fallback() {
     prepend_path(&env, &bin_dir);
 
     let dir = clone_expect("https://github.com/Giphy/giphy-codex-skills.git", None);
+    fetch_submodules(&dir, None, true);
     let skill_md = std::fs::read_to_string(dir.join("SKILL.md")).expect("read SKILL.md");
     assert!(skill_md.contains("name: parent"), "{skill_md:?}");
     assert!(!dir.join("vendor").join("secret.txt").exists());
@@ -799,6 +899,7 @@ fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
     // literal is asserted on CLI stderr in git-transport-allowlist.rs:
     // "Warning: failed to initialize Git submodules; installed skills may be incomplete."
     let dir = clone_expect(&parent_url, None);
+    assert!(!fetch_submodules(&dir, None, true));
     let skill_md = std::fs::read_to_string(dir.join("SKILL.md")).expect("read SKILL.md");
     assert!(skill_md.contains("name: parent"), "{skill_md:?}");
     assert!(!dir.join("vendor").join("secret.txt").exists());
@@ -1369,6 +1470,36 @@ fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
     let git_log = log_of(&git_log);
     assert!(!git_log.contains(" fetch "), "{git_log:?}");
     assert!(!git_log.contains("ARGV fetch"), "{git_log:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_the_sha_fetch_error_when_the_fallback_fails() {
+    let env = SavedEnv::capture_locked(ENV_KEYS);
+    let (_root, root) = setup_root();
+    isolate(&env, &root);
+    let (_dir, fixture_url, _head) = create_repo(
+        &root,
+        "source",
+        &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
+    );
+    let (bin_dir, git_log) = fake_git(&root, &[], &[], &[]);
+    prepend_path(&env, &bin_dir);
+
+    let bogus_sha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    let err = clone_repo(&fixture_url, Some(bogus_sha), &CloneOptions::default())
+        .expect_err("bogus SHA must fail");
+    assert_eq!(err.code, "SKILLS_GIT_CLONE_FAILED", "{err:?}");
+    assert!(
+        err.message.contains(&format!("not our ref {bogus_sha}")),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("Remote branch"), "{err:?}");
+    let git_log = log_of(&git_log);
+    assert!(
+        git_log.contains(&format!("fetch --depth 1 origin {bogus_sha}")),
+        "{git_log:?}"
+    );
 }
 
 #[cfg(unix)]

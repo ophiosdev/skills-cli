@@ -11,7 +11,7 @@
 //! accompanied (SKILL.md present, `vendor/secret.txt` absent).
 mod common;
 use common::{env_of, file_url, run_cli, write_file};
-use skills::sources::git::{cleanup_temp_dir, clone_repo, CloneOptions};
+use skills::sources::git::{cleanup_temp_dir, clone_repo, fetch_submodules, CloneOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -404,7 +404,11 @@ fn initializes_nested_same_host_submodules_and_blocks_nested_cross_host_submodul
     let warning_sink = Arc::clone(&warnings);
     let clone_dir = skills::diagnostics::with_warning_handler(
         move |diagnostic| warning_sink.lock().unwrap().push(diagnostic.clone()),
-        || clone_repo(&file_url(&parent), None, &CloneOptions::default()),
+        || -> skills::diagnostics::Result<PathBuf> {
+            let dir = clone_repo(&file_url(&parent), None, &CloneOptions::default())?;
+            assert!(fetch_submodules(&dir, None, true));
+            Ok(dir)
+        },
     )
     .unwrap();
     assert!(
@@ -473,6 +477,7 @@ fn explicit_global_submodule_policy_all_allows_cross_host_url() {
     );
     skills::config::cli::load_cli_config(&[], &Default::default()).unwrap();
     let clone_dir = clone_repo(&file_url(&parent), None, &CloneOptions::default()).unwrap();
+    assert!(fetch_submodules(&clone_dir, None, true));
     assert_eq!(
         std::fs::read_to_string(clone_dir.join("vendor/secret.txt")).unwrap(),
         "cross-host data"

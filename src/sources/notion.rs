@@ -279,18 +279,6 @@ fn timeout_of(options: &NtnApiOptions) -> u64 {
     options.timeout_ms.unwrap_or(NTN_TIMEOUT_MS)
 }
 
-pub fn run_ntn_api(args: &[String]) -> Result<Vec<serde_json::Value>> {
-    let output = run_ntn_raw(args, NTN_TIMEOUT_MS)?;
-    match serde_json::from_str::<serde_json::Value>(&output) {
-        Ok(serde_json::Value::Array(items)) => Ok(items),
-        Ok(other) => Ok(vec![other]),
-        Err(_) => Err(diag(
-            "SKILLS_NOTION_INVALID_JSON",
-            "ntn returned invalid JSON".to_string(),
-        )),
-    }
-}
-
 fn parse_pack(value: &serde_json::Value) -> Result<Option<NotionPack>> {
     let Some(obj) = value.as_object() else {
         return Err(diag(
@@ -612,7 +600,7 @@ fn fetch_skill_directory_internal(
     parse_directory(&value, "skill")
 }
 
-pub fn fetch_notion_skill_directory(page_id: &str) -> Result<PreparedNotionSkillSource> {
+pub(crate) fn fetch_notion_skill_directory(page_id: &str) -> Result<PreparedNotionSkillSource> {
     let options = NtnApiOptions::default();
     let directory = fetch_skill_directory_internal(page_id, &options)?;
     let downloaded = download_directory(&directory.url)?;

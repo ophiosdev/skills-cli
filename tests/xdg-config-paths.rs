@@ -67,12 +67,12 @@ fn assert_not_platform_specific(path: &str) {
 }
 
 #[test]
-fn opencode_uses_xdg_global_path() {
+fn opencode_uses_universal_global_path() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
     assert_global(
         AgentType::Opencode,
-        home.path().join(".config").join("opencode").join("skills"),
+        home.path().join(".agents").join("skills"),
     );
 }
 
@@ -107,13 +107,10 @@ fn kimi_uses_agents_global_path() {
 }
 
 #[test]
-fn amp_uses_xdg_global_path() {
+fn amp_uses_universal_global_path() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
-    assert_global(
-        AgentType::Amp,
-        home.path().join(".config").join("agents").join("skills"),
-    );
+    assert_global(AgentType::Amp, home.path().join(".agents").join("skills"));
 }
 
 #[test]
@@ -142,13 +139,10 @@ fn goose_uses_universal_project_path_and_keeps_legacy_discovery() {
 }
 
 #[test]
-fn goose_uses_xdg_global_path() {
+fn goose_uses_universal_global_path() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
-    assert_global(
-        AgentType::Goose,
-        home.path().join(".config").join("goose").join("skills"),
-    );
+    assert_global(AgentType::Goose, home.path().join(".agents").join("skills"));
 }
 
 #[test]
@@ -163,26 +157,19 @@ fn goose_global_path_is_not_platform_specific() {
 }
 
 #[test]
-fn antigravity_cli_uses_gemini_config_global_path() {
+fn antigravity_cli_uses_universal_global_path() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
     assert_global(
         AgentType::AntigravityCli,
-        home.path().join(".gemini").join("config").join("skills"),
+        home.path().join(".agents").join("skills"),
     );
 }
 
 #[test]
-fn antigravity_cli_shares_global_path_with_antigravity() {
+fn antigravity_cli_no_longer_shares_global_path_with_antigravity() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
-    let expected = home
-        .path()
-        .join(".gemini")
-        .join("config")
-        .join("skills")
-        .to_string_lossy()
-        .into_owned();
     let cli = get_agent(AgentType::AntigravityCli)
         .unwrap()
         .global_skills_dir
@@ -191,8 +178,19 @@ fn antigravity_cli_shares_global_path_with_antigravity() {
         .unwrap()
         .global_skills_dir
         .unwrap();
-    assert_eq!(Path::new(&cli), Path::new(&expected));
-    assert_eq!(Path::new(&app), Path::new(&expected));
+    assert_eq!(
+        Path::new(&cli),
+        home.path().join(".agents").join("skills").as_path()
+    );
+    assert_eq!(
+        Path::new(&app),
+        home.path()
+            .join(".gemini")
+            .join("config")
+            .join("skills")
+            .as_path()
+    );
+    assert_ne!(cli, app);
 }
 
 #[test]
@@ -230,12 +228,12 @@ fn falls_back_to_home_agents_for_skill_lock_path() {
 }
 
 #[test]
-fn cursor_uses_home_based_global_path() {
+fn cursor_uses_universal_global_path() {
     let home = tempfile::tempdir().unwrap();
     let _env = home_guard(home.path());
     assert_global(
         AgentType::Cursor,
-        home.path().join(".cursor").join("skills"),
+        home.path().join(".agents").join("skills"),
     );
 }
 

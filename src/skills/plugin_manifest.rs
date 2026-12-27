@@ -107,9 +107,17 @@ pub fn get_plugin_skill_paths(base_path: &Path) -> Vec<PathBuf> {
     search_dirs
 }
 
-/// Map absolute skill directory paths declared in plugin manifests to plugin names.
-pub fn get_plugin_groupings(base_path: &Path) -> HashMap<PathBuf, String> {
-    let mut groupings: HashMap<PathBuf, String> = HashMap::new();
+/// Add a plugin name to a skill's group list unless it is already there.
+pub fn append_plugin_name(names: &mut Vec<String>, plugin_name: &str) {
+    if !names.iter().any(|n| n == plugin_name) {
+        names.push(plugin_name.to_string());
+    }
+}
+
+/// Map absolute skill directory paths declared in plugin manifests to the
+/// names of every plugin listing them, in manifest order.
+pub fn get_plugin_groupings(base_path: &Path) -> HashMap<PathBuf, Vec<String>> {
+    let mut groupings: HashMap<PathBuf, Vec<String>> = HashMap::new();
     for_each_local_plugin(base_path, |plugin_base, plugin| {
         let Some(name_raw) = plugin.get("name").and_then(|v| v.as_str()) else {
             return;
@@ -134,7 +142,8 @@ pub fn get_plugin_groupings(base_path: &Path) -> HashMap<PathBuf, String> {
                     }
                     name = Some(sanitized);
                 }
-                groupings.insert(resolve_path(&skill_dir), name.clone().unwrap_or_default());
+                let names = groupings.entry(resolve_path(&skill_dir)).or_default();
+                append_plugin_name(names, &name.clone().unwrap_or_default());
             }
         }
     });

@@ -1,27 +1,29 @@
-//! Fetch -> install -> lock pipeline, port of `commands/add/pipeline`.
+//! Fetch -> install -> lock pipeline (shared install engine).
 //! Telemetry (`trackSourceInstall` and friends) is intentionally absent:
 //! tracking was removed from the port; lock/install behavior otherwise
 //! follows the upstream original.
 
-use crate::commands::add::targets::{
-    diagnostic_detail, err_line, is_json_mode, log_warn, out_line, spinner_clear, spinner_start,
-    spinner_stop, target_display_name, target_key, InstallTarget,
-};
+use crate::agents::definitions::{get_agent_skills_dir_map, get_all_subagent_skills_dirs};
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
 use crate::lock::global::{add_skills_to_lock, get_github_token, SkillLockEntry};
 use crate::lock::local::{
     add_skills_to_local_lock, compute_skill_file_hash, compute_skill_folder_hash,
-    LocalSkillLockEntry,
+    pin_local_skill_commits, read_local_lock_for_pinning, LocalSkillLockEntry,
 };
 use crate::skills::discovery::{
-    discover_skills, filter_skills, filter_skills_for_add, get_skill_display_name, is_skill_glob,
-    DiscoverSkillsOptions,
+    discover_skills, filter_skills, filter_skills_for_add, get_skill_display_name,
+    get_skill_search_dirs, is_skill_glob, is_subpath_safe, parse_skill_md, DiscoverSkillsOptions,
+    ParseSkillMdOptions,
 };
 use crate::skills::frontmatter::set_frontmatter_name;
 use crate::skills::hash::{
     collect_skill_folder_files, hash_skill_files, is_excluded_path, HashedFile,
 };
-use crate::skills::sanitize::{sanitize_name, strip_terminal_escapes};
+use crate::skills::sanitize::{sanitize_metadata, sanitize_name, strip_terminal_escapes};
+use crate::skills::targets::{
+    diagnostic_detail, err_line, is_json_mode, log_warn, out_line, spinner_clear, spinner_start,
+    spinner_stop, target_display_name, target_key, InstallTarget,
+};
 use crate::sources::blob::{
     fetch_repo_tree, fetch_tree_commit, find_skill_md_paths, get_skill_folder_hash_from_tree,
     skill_md_contents_match_tree, take_last_blob_fallback, to_skill_slug, try_blob_install,
@@ -29,12 +31,20 @@ use crate::sources::blob::{
     BLOB_ALLOWED_REPOS,
 };
 use crate::sources::download::{download_source, DownloadSourceOptions};
-use crate::sources::git::{cleanup_temp_dir, clone_repo, get_head_commit, CloneOptions};
-use crate::sources::parser::{get_owner_repo, is_repo_private, parse_owner_repo};
+use crate::sources::git::{
+    cleanup_temp_dir, clone_repo, fetch_submodules, get_head_commit, list_clone_links,
+    list_mapped_submodule_paths, CloneOptions,
+};
+use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
+use crate::sources::update_source::{
+    build_local_clone_source, build_local_update_source, LocalUpdateSourceEntry,
+};
 use crate::sources::wellknown::{
     compute_well_known_skill_digest, WellKnownSkill, WELL_KNOWN_PROVIDER,
 };
 use crate::types::{AgentType, InstallMode, ParsedSource as ParsedSourceT, Skill, SourceKind};
+use crate::utils::concurrency::{fetch_concurrency, group_values_preserving, map_concurrent};
+use crate::utils::paths::is_skill_within;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -88,6 +98,8 @@ pub struct SourceRequest {
     pub include_internal: bool,
     pub include_duplicate_names: bool,
     pub max_index_bytes: Option<u64>,
+    /// Locked SKILL.md paths to read directly instead of walking the repository.
+    pub skill_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -139,15 +151,13 @@ pub struct ResolveSkillsOptions {
     pub include_duplicate_names: bool,
     /// Shared clone dir for a fetchSources batch (same url+ref group).
     pub shared_temp_dir: Option<PathBuf>,
+    /// Locked SKILL.md paths to read directly instead of walking the repository.
+    pub skill_paths: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
-
-pub fn error_message(error: &str) -> String {
-    error.to_string()
-}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ParsedUrlParts {
@@ -162,7 +172,7 @@ pub struct ParsedUrlParts {
 
 /// Minimal URL splitter covering the shapes the pipeline inspects
 /// (`scheme://[user[:pass]@]host[:port]/path?query#hash`).
-pub fn parse_url_parts(raw: &str) -> Option<ParsedUrlParts> {
+pub(crate) fn parse_url_parts(raw: &str) -> Option<ParsedUrlParts> {
     let (scheme, rest) = raw.split_once("://")?;
     if scheme.is_empty()
         || !scheme
@@ -218,14 +228,10 @@ pub fn parse_url_parts(raw: &str) -> Option<ParsedUrlParts> {
     })
 }
 
-pub fn parse_url(raw: &str) -> Option<String> {
-    parse_url_parts(raw).map(|_| raw.to_string())
-}
-
 /// SKILLS_DOWNLOAD_URL transport seam (mirrors sources/download): rewrite
 /// scheme+authority only, preserving path/query. Lock identity keeps the
 /// original URL; only fetches use the rewritten one.
-pub fn rewrite_transport_url(url: &str) -> String {
+pub(crate) fn rewrite_transport_url(url: &str) -> String {
     let Ok(seam) = std::env::var("SKILLS_DOWNLOAD_URL") else {
         return url.to_string();
     };
@@ -249,15 +255,6 @@ pub fn rewrite_transport_url(url: &str) -> String {
         format!("{}{}", orig.pathname, orig.search)
     };
     format!("{seam_base}{path}")
-}
-
-pub fn is_source_private(source: &str) -> bool {
-    matches!(is_source_private_opt(source), Some(true))
-}
-
-pub fn is_source_private_opt(source: &str) -> Option<bool> {
-    let (owner, repo) = parse_owner_repo(source)?;
-    is_repo_private(&owner, &repo, true).ok().flatten()
 }
 
 pub fn is_github_com_source(parsed: &ParsedSourceT) -> bool {
@@ -290,7 +287,7 @@ pub fn get_lock_source(url: &str, normalized_source: Option<&str>) -> String {
     }
 }
 
-pub fn source_kind_str(kind: &SourceKind) -> &'static str {
+pub(crate) fn source_kind_str(kind: &SourceKind) -> &'static str {
     match kind {
         SourceKind::Github => "github",
         SourceKind::Gitlab => "gitlab",
@@ -309,7 +306,7 @@ pub fn get_project_lock_source_url(source_type: &str, url: &str) -> String {
     }
 }
 
-pub fn get_project_lock_source(parsed: &ParsedSourceT) -> String {
+pub(crate) fn get_project_lock_source(parsed: &ParsedSourceT) -> String {
     let source = get_lock_source(&parsed.url, get_owner_repo(parsed).as_deref());
     if source.is_empty() {
         parsed.url.clone()
@@ -320,7 +317,11 @@ pub fn get_project_lock_source(parsed: &ParsedSourceT) -> String {
 
 /// Path of a skill's SKILL.md within the download unpacked at `root_dir`,
 /// with `/` separators.
-pub fn download_skill_path(root_dir: &Path, skill_dir: &Path, skill_md_file: &str) -> String {
+pub(crate) fn download_skill_path(
+    root_dir: &Path,
+    skill_dir: &Path,
+    skill_md_file: &str,
+) -> String {
     let folder = relative_posix(root_dir, skill_dir);
     if folder.is_empty() || folder == "." {
         skill_md_file.to_string()
@@ -348,6 +349,75 @@ fn relative_posix(base: &Path, target: &Path) -> String {
     }
 }
 
+fn find_download_root<'a>(roots: &'a [DownloadRoot], skill: &Skill) -> Option<&'a DownloadRoot> {
+    let mut matching: Option<&DownloadRoot> = None;
+    for root in roots {
+        if is_inside_root(&root.root_dir, &skill.path)
+            && matching
+                .map(|m| root.root_dir.as_os_str().len() > m.root_dir.as_os_str().len())
+                .unwrap_or(true)
+        {
+            matching = Some(root);
+        }
+    }
+    matching
+}
+
+fn relative_skill_path(root: &Path, skill: &Skill) -> Option<String> {
+    let skill_md_file = skill.skill_md_file.as_deref().unwrap_or("SKILL.md");
+    if skill.path == root.to_string_lossy() {
+        return Some(skill_md_file.to_string());
+    }
+    let rest = Path::new(&skill.path).strip_prefix(root).ok()?;
+    let rel_path = rest
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    if rel_path.is_empty() {
+        return Some(skill_md_file.to_string());
+    }
+    Some(format!("{rel_path}/{skill_md_file}"))
+}
+
+fn get_skill_repo_path(resolved: &ResolvedSkills, skill: &Skill) -> Option<String> {
+    if let Some(blob_result) = &resolved.blob_result {
+        if let Some(blob) = blob_result.skills.iter().find(|b| {
+            b.name == skill.name
+                || skill
+                    .renamed_from
+                    .as_deref()
+                    .is_some_and(|source| source == b.name)
+        }) {
+            return Some(blob.repo_path.clone());
+        }
+    }
+    resolved
+        .temp_dir
+        .as_ref()
+        .and_then(|temp_dir| relative_skill_path(temp_dir, skill))
+}
+
+/// Source-relative SKILL.md path for matching a locked `skillPath` across
+/// repos, downloads, and local roots.
+pub(crate) fn get_skill_source_path(resolved: &ResolvedSkills, skill: &Skill) -> Option<String> {
+    if !resolved.downloads.is_empty() {
+        if let Some(root) = find_download_root(&resolved.downloads, skill) {
+            return Some(download_skill_path(
+                &root.root_dir,
+                Path::new(&skill.path),
+                skill.skill_md_file.as_deref().unwrap_or("SKILL.md"),
+            ));
+        }
+    }
+    get_skill_repo_path(resolved, skill).or_else(|| {
+        resolved
+            .root_dir
+            .as_ref()
+            .and_then(|root_dir| relative_skill_path(root_dir, skill))
+    })
+}
+
 fn is_inside_root(root_dir: &Path, skill_path: &str) -> bool {
     let rel = relative_posix(root_dir, Path::new(skill_path));
     !rel.starts_with("..") && !Path::new(&rel).is_absolute()
@@ -371,24 +441,16 @@ fn is_notion_pack_url_local(url: &str) -> bool {
 }
 
 /// Lock fields per downloaded skill (aligned with `skills` by index).
-pub fn download_lock_fields(
+pub(crate) fn download_lock_fields(
     roots: &[DownloadRoot],
     skills: &[Skill],
 ) -> Vec<Option<DownloadLockFields>> {
     let mut fields: Vec<Option<DownloadLockFields>> = vec![None; skills.len()];
     let mut unlockable: Vec<(String, Vec<String>)> = Vec::new();
     for (index, skill) in skills.iter().enumerate() {
-        let mut matching: Option<&DownloadRoot> = None;
-        for root in roots {
-            if is_inside_root(&root.root_dir, &skill.path)
-                && matching
-                    .map(|m| root.root_dir.as_os_str().len() > m.root_dir.as_os_str().len())
-                    .unwrap_or(true)
-            {
-                matching = Some(root);
-            }
-        }
-        let Some(root) = matching else { continue };
+        let Some(root) = find_download_root(roots, skill) else {
+            continue;
+        };
         if !is_lockable_download_url(&root.url) {
             match unlockable.iter_mut().find(|(u, _)| u == &root.url) {
                 Some((_, names)) => names.push(skill.name.clone()),
@@ -428,7 +490,7 @@ pub fn download_lock_fields(
 /// Exclusion flags with upstream set semantics: a pattern first tries a literal
 /// (exact/slug) name match across all skills; only when nothing matches
 /// literally is it treated as a glob.
-pub fn excluded_skill_flags(
+pub(crate) fn excluded_skill_flags(
     skills: &[Skill],
     patterns: &[String],
     slug_literal: bool,
@@ -485,11 +547,11 @@ pub fn excluded_skill_flags(
 static SHARED_TEMP_REFS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
 static PROCESS_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 
-pub fn note_exit_code(code: i32) {
+pub(crate) fn note_exit_code(code: i32) {
     PROCESS_EXIT_CODE.store(code, Ordering::SeqCst);
 }
 
-pub fn take_exit_code() -> i32 {
+pub(crate) fn take_exit_code() -> i32 {
     PROCESS_EXIT_CODE.swap(0, Ordering::SeqCst)
 }
 
@@ -516,6 +578,7 @@ fn release_temp_dir(temp_dir: Option<&Path>) {
 
 pub fn cleanup(temp_dir: Option<&Path>) {
     if let Some(dir) = temp_dir {
+        remove_shared_clone_state(dir);
         let _ = cleanup_temp_dir(dir);
     }
 }
@@ -551,7 +614,7 @@ thread_local! {
 }
 use std::cell::RefCell;
 
-pub fn set_create_missing_roots(roots: HashSet<AgentType>) {
+pub(crate) fn set_create_missing_roots(roots: HashSet<AgentType>) {
     CREATE_MISSING_ROOTS.with(|c| *c.borrow_mut() = roots);
     let frozen = std::env::args_os().any(|arg| arg == "--frozen-lockfile");
     let lock = if frozen {
@@ -562,11 +625,11 @@ pub fn set_create_missing_roots(roots: HashSet<AgentType>) {
     FROZEN_LOCK.with(|c| *c.borrow_mut() = lock);
 }
 
-pub fn set_skip_pairs(pairs: HashSet<(String, String)>) {
+pub(crate) fn set_skip_pairs(pairs: HashSet<(String, String)>) {
     SKIP_PAIRS.with(|c| *c.borrow_mut() = pairs);
 }
 
-pub fn clear_placement_side_channels() {
+pub(crate) fn clear_placement_side_channels() {
     CREATE_MISSING_ROOTS.with(|c| c.borrow_mut().clear());
     SKIP_PAIRS.with(|c| c.borrow_mut().clear());
     FROZEN_LOCK.with(|c| *c.borrow_mut() = None);
@@ -593,6 +656,40 @@ fn discover_in(
     parsed: &ParsedSourceT,
     options: &ResolveSkillsOptions,
 ) -> Result<Vec<Skill>> {
+    if !options.skill_paths.is_empty() {
+        let (exact, missing) = crate::skills::discovery::discover_skills_at_paths(
+            dir,
+            &options.skill_paths,
+            options.include_internal,
+        )?;
+        if missing.is_empty() {
+            return Ok(exact);
+        }
+        // A locked path is gone (moved or deleted). Walk the repo so moved
+        // skills can be relocated, preserving duplicate names for ambiguity
+        // detection and keeping exact matches.
+        let discovered = discover_skills(
+            dir,
+            parsed.subpath.as_deref(),
+            &DiscoverSkillsOptions {
+                include_internal: options.include_internal,
+                full_depth: true,
+                include_duplicate_names: true,
+                ..Default::default()
+            },
+        )?;
+        let exact_dirs: HashSet<PathBuf> = exact
+            .iter()
+            .map(|skill| crate::agents::definitions::resolve_path(Path::new(&skill.path)))
+            .collect();
+        let mut out = exact;
+        out.extend(discovered.into_iter().filter(|skill| {
+            !exact_dirs.contains(&crate::agents::definitions::resolve_path(Path::new(
+                &skill.path,
+            )))
+        }));
+        return Ok(out);
+    }
     let opts = DiscoverSkillsOptions {
         include_internal: options.include_internal,
         full_depth: options.full_depth,
@@ -610,6 +707,361 @@ fn discover_in(
     Ok(found)
 }
 
+// --- lazy submodule fetching for cloned sources (upstream #2935) ---
+
+#[derive(Default)]
+struct SharedCloneSubmoduleState {
+    fetched: HashSet<String>,
+    fetch_failed: bool,
+}
+
+static SHARED_CLONE_LOCKS: Mutex<Option<HashMap<PathBuf, std::sync::Arc<Mutex<()>>>>> =
+    Mutex::new(None);
+static SHARED_CLONE_SUBMODULE_STATE: Mutex<
+    Option<HashMap<PathBuf, std::sync::Arc<Mutex<SharedCloneSubmoduleState>>>>,
+> = Mutex::new(None);
+
+fn with_shared_clone_lock<T>(repo_dir: &Path, f: impl FnOnce() -> T) -> T {
+    let lock = {
+        let mut guard = SHARED_CLONE_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get_or_insert_with(HashMap::new)
+            .entry(repo_dir.to_path_buf())
+            .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+fn shared_clone_state(repo_dir: &Path) -> std::sync::Arc<Mutex<SharedCloneSubmoduleState>> {
+    let mut guard = SHARED_CLONE_SUBMODULE_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .entry(repo_dir.to_path_buf())
+        .or_insert_with(|| std::sync::Arc::new(Mutex::new(SharedCloneSubmoduleState::default())))
+        .clone()
+}
+
+fn remove_shared_clone_state(dir: &Path) {
+    let mut guard = SHARED_CLONE_SUBMODULE_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_mut() {
+        map.remove(dir);
+    }
+}
+
+fn fetch_into(
+    state: &mut SharedCloneSubmoduleState,
+    dir: &Path,
+    submodules: &[String],
+    paths: &[String],
+) -> bool {
+    let pending: Vec<String> = paths
+        .iter()
+        .filter(|p| !state.fetched.contains(*p))
+        .cloned()
+        .collect();
+    if state.fetch_failed || pending.is_empty() {
+        return !state.fetch_failed;
+    }
+    let all = state.fetched.is_empty() && pending.len() == submodules.len();
+    for path in &pending {
+        state.fetched.insert(path.clone());
+    }
+    if !fetch_submodules(dir, if all { None } else { Some(&pending) }, true) {
+        state.fetch_failed = true;
+        if !all {
+            fetch_submodules(dir, None, false);
+        }
+    }
+    !state.fetch_failed
+}
+
+/// Lexical relative path from `from_dir` to `to` (with `..` segments).
+fn relative_lexical(from_dir: &Path, to: &Path) -> PathBuf {
+    use std::path::Component;
+    let tokens = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| match c {
+                Component::RootDir => "/".to_string(),
+                Component::Prefix(pr) => pr.as_os_str().to_string_lossy().into_owned(),
+                Component::CurDir => ".".to_string(),
+                Component::ParentDir => "..".to_string(),
+                Component::Normal(s) => s.to_string_lossy().into_owned(),
+            })
+            .collect()
+    };
+    let from = tokens(from_dir);
+    let dest = tokens(to);
+    let mut common = 0;
+    while common < from.len() && common < dest.len() && from[common] == dest[common] {
+        common += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..from.len() {
+        out.push("..");
+    }
+    for seg in &dest[common..] {
+        out.push(seg);
+    }
+    out
+}
+
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    let rel = relative_lexical(dir, path);
+    !rel.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        && !rel.is_absolute()
+}
+
+enum RepoPathResolution {
+    Inside(PathBuf),
+    Submodule,
+}
+
+fn is_windows_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// Resolve a repo-relative path strictly within `real_repo` without probing
+/// symlink targets outside the clone. `Submodule` when resolution enters an
+/// unfetched submodule, `None` when a symlink escapes or cycles.
+fn resolve_repo_path(
+    real_repo: &Path,
+    rel_path: &str,
+    unfetched_submodules: &HashSet<String>,
+) -> Option<RepoPathResolution> {
+    use std::collections::VecDeque;
+    let mut queue: VecDeque<String> = rel_path
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(|s| s.to_string())
+        .collect();
+    let mut resolved: Vec<String> = Vec::new();
+    let mut symlink_hops = 0usize;
+    let mut missing = false;
+
+    while let Some(part) = queue.pop_front() {
+        if part == ".." {
+            if resolved.is_empty() {
+                return None;
+            }
+            resolved.pop();
+            continue;
+        }
+        resolved.push(part);
+        if unfetched_submodules.contains(&resolved.join("/")) {
+            return Some(RepoPathResolution::Submodule);
+        }
+        if missing {
+            continue;
+        }
+        let current_abs = resolved
+            .iter()
+            .fold(real_repo.to_path_buf(), |acc, seg| acc.join(seg));
+        let Ok(entry) = std::fs::symlink_metadata(&current_abs) else {
+            missing = true;
+            continue;
+        };
+        if entry.file_type().is_symlink() {
+            symlink_hops += 1;
+            if symlink_hops > 40 {
+                return None;
+            }
+            let Ok(target) = std::fs::read_link(&current_abs) else {
+                return None;
+            };
+            let target_str = target.to_string_lossy().into_owned();
+            if target.is_absolute() || is_windows_drive_path(&target_str) {
+                return None;
+            }
+            resolved.pop();
+            let target_segments: Vec<String> = target_str
+                .split(['\\', '/'])
+                .filter(|p| !p.is_empty() && *p != ".")
+                .map(|s| s.to_string())
+                .collect();
+            for seg in target_segments.iter().rev() {
+                queue.push_front(seg.clone());
+            }
+        }
+    }
+
+    Some(RepoPathResolution::Inside(
+        resolved
+            .iter()
+            .fold(real_repo.to_path_buf(), |acc, seg| acc.join(seg)),
+    ))
+}
+
+fn has_unfetched_submodule_link(
+    real_repo: &Path,
+    symlinks: &[String],
+    submodules: &[String],
+    fetched: &HashSet<String>,
+) -> bool {
+    let unfetched: HashSet<String> = submodules
+        .iter()
+        .filter(|p| !fetched.contains(*p))
+        .cloned()
+        .collect();
+    if unfetched.is_empty() || symlinks.is_empty() {
+        return false;
+    }
+    symlinks.iter().any(|path| {
+        matches!(
+            resolve_repo_path(real_repo, path, &unfetched),
+            Some(RepoPathResolution::Submodule)
+        )
+    })
+}
+
+fn searched_submodules(
+    repo_dir: &Path,
+    real_repo: &Path,
+    search_path: &Path,
+    submodules: &[String],
+) -> Vec<String> {
+    let submodule_set: HashSet<String> = submodules.iter().cloned().collect();
+    let mut search_dirs: Vec<(PathBuf, usize)> = Vec::new();
+    for sd in get_skill_search_dirs(search_path) {
+        if !is_inside(&sd.dir, repo_dir) {
+            continue;
+        }
+        let rel = relative_lexical(repo_dir, &sd.dir)
+            .to_string_lossy()
+            .into_owned();
+        match resolve_repo_path(real_repo, &rel, &submodule_set) {
+            Some(RepoPathResolution::Submodule) => return submodules.to_vec(),
+            Some(RepoPathResolution::Inside(path)) => search_dirs.push((path, sd.depth)),
+            None => {}
+        }
+    }
+    submodules
+        .iter()
+        .filter(|path| {
+            let submodule = real_repo.join(path);
+            search_dirs.iter().any(|(dir, depth)| {
+                is_inside(dir, &submodule)
+                    || (is_inside(&submodule, dir)
+                        && relative_lexical(dir, &submodule).components().count() <= *depth)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn submodules_in_skills(real_repo: &Path, submodules: &[String], skills: &[Skill]) -> Vec<String> {
+    let skill_dirs: Vec<PathBuf> = skills
+        .iter()
+        .map(|skill| {
+            std::fs::canonicalize(&skill.path).unwrap_or_else(|_| PathBuf::from(&skill.path))
+        })
+        .collect();
+    submodules
+        .iter()
+        .filter(|path| {
+            let joined = real_repo.join(path);
+            skill_dirs.iter().any(|dir| is_inside(&joined, dir))
+        })
+        .cloned()
+        .collect()
+}
+
+fn discover_clone(
+    dir: &Path,
+    parsed: &ParsedSourceT,
+    options: &ResolveSkillsOptions,
+) -> Result<Vec<Skill>> {
+    if let Some(sub) = &parsed.subpath {
+        if !is_subpath_safe(dir, sub) {
+            return discover_in(dir, parsed, options);
+        }
+    }
+    let Some((submodules, symlinks)) = list_clone_links(dir) else {
+        fetch_submodules(dir, None, true);
+        return discover_in(dir, parsed, options);
+    };
+    if submodules.is_empty() {
+        return discover_in(dir, parsed, options);
+    }
+
+    let mut local_state = SharedCloneSubmoduleState::default();
+    let shared_arc = if options.shared_temp_dir.is_some() {
+        Some(shared_clone_state(dir))
+    } else {
+        None
+    };
+    let mut shared_guard = shared_arc
+        .as_ref()
+        .map(|arc| arc.lock().unwrap_or_else(|e| e.into_inner()));
+    let state: &mut SharedCloneSubmoduleState = match shared_guard.as_mut() {
+        Some(guard) => guard,
+        None => &mut local_state,
+    };
+
+    if !options.full_depth {
+        let mapped: HashSet<String> = list_mapped_submodule_paths(dir).into_iter().collect();
+        if submodules.iter().all(|p| mapped.contains(p)) {
+            if let Ok(real_repo) = std::fs::canonicalize(dir) {
+                let search_path = match &parsed.subpath {
+                    Some(sub) => dir.join(sub),
+                    None => dir.to_path_buf(),
+                };
+                let searched_paths =
+                    searched_submodules(dir, &real_repo, &search_path, &submodules);
+                let fetched_searched = fetch_into(state, dir, &submodules, &searched_paths);
+                let fetched_snapshot = state.fetched.clone();
+                if fetched_searched
+                    && !has_unfetched_submodule_link(
+                        &real_repo,
+                        &symlinks,
+                        &submodules,
+                        &fetched_snapshot,
+                    )
+                {
+                    let warnings_rc =
+                        std::rc::Rc::new(std::cell::RefCell::new(Vec::<Diagnostic>::new()));
+                    let warnings_handler = {
+                        let rc = warnings_rc.clone();
+                        move |warning: &Diagnostic| {
+                            rc.borrow_mut().push(warning.clone());
+                        }
+                    };
+                    let searched =
+                        crate::diagnostics::with_warning_handler(warnings_handler, || {
+                            let opts = DiscoverSkillsOptions {
+                                include_internal: options.include_internal,
+                                full_depth: options.full_depth,
+                                include_duplicate_names: options.include_duplicate_names,
+                                known_skill_dirs: Vec::new(),
+                                skip_full_search: true,
+                            };
+                            discover_skills(dir, parsed.subpath.as_deref(), &opts)
+                        })?;
+                    if !searched.is_empty() && !missing_requested_skill(&searched, options) {
+                        let in_skills = submodules_in_skills(&real_repo, &submodules, &searched);
+                        if fetch_into(state, dir, &submodules, &in_skills) {
+                            for warning in warnings_rc.borrow().iter() {
+                                warn(warning);
+                            }
+                            return Ok(searched);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fetch_into(state, dir, &submodules, &submodules);
+    discover_in(dir, parsed, options)
+}
+
 fn blob_skill_to_skill(blob: &BlobSkill) -> Skill {
     let skill_md_file = blob
         .repo_path
@@ -623,6 +1075,7 @@ fn blob_skill_to_skill(blob: &BlobSkill) -> Skill {
         path: String::new(),
         raw_content: Some(blob.raw_content.clone()),
         plugin_name: None,
+        plugin_names: Vec::new(),
         metadata: blob.metadata.clone(),
         renamed_from: None,
         skill_md_file,
@@ -791,7 +1244,7 @@ fn try_blob_per_skill(
     })))
 }
 
-pub fn resolve_skills(
+pub(crate) fn resolve_skills(
     parsed: &ParsedSourceT,
     options: &ResolveSkillsOptions,
 ) -> Result<ResolvedSkills> {
@@ -841,8 +1294,13 @@ pub fn resolve_skills(
         }
         *commit = get_head_commit(&dir).ok().flatten();
         spinner_stop("Repository cloned");
+        spinner_start("Discovering skills…");
         *discovered_root = Some(dir.clone());
-        discover(&dir, parsed, options)
+        if options.shared_temp_dir.is_some() {
+            with_shared_clone_lock(&dir, || discover_clone(&dir, parsed, options))
+        } else {
+            discover_clone(&dir, parsed, options)
+        }
     };
 
     let result: Result<()> = (|| {
@@ -881,7 +1339,7 @@ pub fn resolve_skills(
                 });
                 discovered_root = Some(downloaded.root_dir);
             }
-            SourceKind::Github if !options.full_depth => {
+            SourceKind::Github if !options.full_depth && options.skill_paths.is_empty() => {
                 let owner_repo = get_owner_repo(parsed);
                 let owner = owner_repo
                     .as_deref()
@@ -1041,7 +1499,7 @@ pub fn resolve_skills(
 // Rename helpers
 // ---------------------------------------------------------------------------
 
-pub fn source_skill_name(skill: &Skill) -> String {
+pub(crate) fn source_skill_name(skill: &Skill) -> String {
     match &skill.renamed_from {
         Some(original) => original.clone(),
         None => get_skill_display_name(skill),
@@ -1049,21 +1507,8 @@ pub fn source_skill_name(skill: &Skill) -> String {
 }
 
 /// The lock's `skillName` for a renamed skill; empty for one installed as-is.
-pub fn locked_source_name(skill: &Skill) -> String {
+pub(crate) fn locked_source_name(skill: &Skill) -> String {
     skill.renamed_from.clone().unwrap_or_default()
-}
-
-pub fn validate_rename(name: &str, option: &str) -> Result<()> {
-    if !name.is_empty() && sanitize_name(name) == name {
-        return Ok(());
-    }
-    Err(Diagnostic::new(
-        "SKILLS_INVALID_OPTION_VALUE",
-        format!(
-            "{option} must be a skill name of lowercase letters, digits, \".\", \"_\" and \"-\" (e.g. {})",
-            sanitize_name(name)
-        ),
-    ))
 }
 
 pub fn rename_skill(skill: &Skill, name: &str) -> Skill {
@@ -1084,11 +1529,7 @@ pub fn rename_skill(skill: &Skill, name: &str) -> Skill {
     renamed
 }
 
-pub fn apply_rename(skill: &mut Skill, name: &str) {
-    *skill = rename_skill(skill, name);
-}
-
-pub fn rename_multiple_error(count: usize) -> Diagnostic {
+pub(crate) fn rename_multiple_error(count: usize) -> Diagnostic {
     Diagnostic::new(
         "SKILLS_RENAME_MULTIPLE_SKILLS",
         format!("--rename installs one skill under a new name, but {count} skills were selected."),
@@ -1409,30 +1850,8 @@ pub fn install_to_targets(
 fn skill_repo_paths_map(resolved: &ResolvedSkills, skills: &[Skill]) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
     for skill in skills {
-        let skill_md_file = skill.skill_md_file.as_deref().unwrap_or("SKILL.md");
-        if let Some(blob_result) = &resolved.blob_result {
-            if let Some(blob) = blob_result.skills.iter().find(|b| {
-                b.name == skill.name
-                    || skill
-                        .renamed_from
-                        .as_deref()
-                        .is_some_and(|source| source == b.name)
-            }) {
-                out.insert(skill.name.clone(), blob.repo_path.clone());
-                continue;
-            }
-        }
-        if let Some(temp_dir) = &resolved.temp_dir {
-            if skill.path == temp_dir.to_string_lossy() {
-                out.insert(skill.name.clone(), skill_md_file.to_string());
-            } else if let Ok(rest) = Path::new(&skill.path).strip_prefix(temp_dir) {
-                let rel = rest
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                out.insert(skill.name.clone(), format!("{rel}/{skill_md_file}"));
-            }
+        if let Some(repo_path) = get_skill_repo_path(resolved, skill) {
+            out.insert(skill.name.clone(), repo_path);
         }
     }
     out
@@ -1446,7 +1865,7 @@ pub fn get_skill_repo_paths(resolved: &ResolvedSkills, skills: &[Skill]) -> Vec<
         .collect()
 }
 
-pub fn project_lock_entry(
+pub(crate) fn project_lock_entry(
     parsed: &ParsedSourceT,
     skill_path: Option<&str>,
     computed_hash: &str,
@@ -1485,7 +1904,7 @@ fn well_known_lock_base(base_url: &str, skill: &WellKnownSkill) -> (String, Stri
     )
 }
 
-pub fn global_well_known_lock_entry(
+pub(crate) fn global_well_known_lock_entry(
     base_url: &str,
     skill: &WellKnownSkill,
     source_url: &str,
@@ -1502,7 +1921,7 @@ pub fn global_well_known_lock_entry(
     }
 }
 
-pub fn well_known_lock_entry(
+pub(crate) fn well_known_lock_entry(
     url: &str,
     skill: &WellKnownSkill,
     computed_hash: &str,
@@ -1518,7 +1937,7 @@ pub fn well_known_lock_entry(
     }
 }
 
-pub fn locked_subagents(results: &[TargetInstallResult], skill_name: &str) -> Vec<String> {
+pub(crate) fn locked_subagents(results: &[TargetInstallResult], skill_name: &str) -> Vec<String> {
     let subagent_agents = crate::agents::definitions::get_subagent_agents();
     let mut out: Vec<String> = Vec::new();
     for r in results {
@@ -1537,6 +1956,61 @@ pub fn locked_subagents(results: &[TargetInstallResult], skill_name: &str) -> Ve
 }
 
 /// The skills at least one target accepted, hashed as the lock files record them.
+/// Names already tracked in the global or project lock (upstream
+/// `lockedSkillNames`); reading also fails fast on an unreadable lock.
+pub(crate) fn locked_skill_names(global: bool, cwd: Option<&Path>) -> Result<Vec<String>> {
+    if global {
+        Ok(crate::lock::global::read_skill_lock()?
+            .skills
+            .keys()
+            .cloned()
+            .collect())
+    } else {
+        Ok(crate::lock::local::read_local_lock(cwd, false)?
+            .skills
+            .keys()
+            .cloned()
+            .collect())
+    }
+}
+
+/// Reject distinct names that sanitize to the same install folder, against
+/// the selected names and the locked names (upstream `checkInstallNames`).
+pub(crate) fn check_install_names(names: &[String], locked: &[String]) -> Result<()> {
+    let mut destinations: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let collision = |first: &str, second: &str, folder: &str| {
+        Diagnostic::new(
+            "SKILLS_INSTALL_NAME_COLLISION",
+            format!(
+                "\"{}\" and \"{}\" both install to \"{}\".",
+                sanitize_metadata(first),
+                sanitize_metadata(second),
+                sanitize_metadata(folder)
+            ),
+        )
+    };
+    for name in names {
+        let folder = sanitize_name(name);
+        if let Some(first) = destinations.get(&folder) {
+            if first != name {
+                return Err(collision(first, name, &folder));
+            }
+        }
+        destinations.insert(folder, name.clone());
+    }
+    // An unrelated collision in an older lock must not block this install.
+    for first in locked {
+        let folder = sanitize_name(first);
+        if let Some(second) = destinations.get(&folder) {
+            if first != second {
+                return Err(collision(first, second, &folder));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn collect_installed(skills: &[Skill], results: &[TargetInstallResult]) -> Vec<InstalledSkill> {
     let mut out = Vec::new();
     for skill in skills {
@@ -1589,7 +2063,7 @@ pub fn release_source(fetched: &FetchedSource) {
 /// Load a V2 (digest-pinned) well-known entry ourselves so the
 /// SKILLS_DOWNLOAD_URL transport seam applies to artifact fetches too
 /// (the provider's internal fetcher does not rewrite).
-pub fn load_well_known_v2_entry(
+pub(crate) fn load_well_known_v2_entry(
     entry: &crate::sources::wellknown::NormalizedWellKnownEntry,
 ) -> Result<WellKnownSkill> {
     use sha2::{Digest, Sha256};
@@ -2010,6 +2484,7 @@ pub fn fetch_source(request: &SourceRequest) -> Result<FetchedSource> {
                     full_depth: request.full_depth,
                     requested_skills: request.skills.clone(),
                     include_duplicate_names: request.include_duplicate_names,
+                    skill_paths: request.skill_paths.clone().unwrap_or_default(),
                     ..Default::default()
                 },
             ),
@@ -2023,6 +2498,7 @@ pub fn fetch_source(request: &SourceRequest) -> Result<FetchedSource> {
                 full_depth: request.full_depth,
                 requested_skills: request.skills.clone(),
                 include_duplicate_names: request.include_duplicate_names,
+                skill_paths: request.skill_paths.clone().unwrap_or_default(),
                 ..Default::default()
             },
         )
@@ -2145,13 +2621,14 @@ fn fetch_source_with_shared(request: &SourceRequest, shared: Option<PathBuf>) ->
             requested_skills: request.skills.clone(),
             include_duplicate_names: request.include_duplicate_names,
             shared_temp_dir: shared,
+            skill_paths: request.skill_paths.clone().unwrap_or_default(),
             ..Default::default()
         },
     );
     fetched_from_resolved(request, resolved)
 }
 
-pub fn install_fetched(
+pub(crate) fn install_fetched(
     fetched: &FetchedSource,
     skills: &[String],
     placement: &InstallPlacement,
@@ -2159,9 +2636,9 @@ pub fn install_fetched(
     install_fetched_select(fetched, skills, placement, None)
 }
 
-pub type SkillSelector<'a> = &'a dyn Fn(&[Skill]) -> Vec<Skill>;
+pub type SkillSelector<'a> = &'a dyn Fn(&[Skill], &ResolvedSkills) -> Vec<Skill>;
 
-pub fn install_fetched_select(
+pub(crate) fn install_fetched_select(
     fetched: &FetchedSource,
     skills: &[String],
     placement: &InstallPlacement,
@@ -2187,7 +2664,7 @@ pub fn install_fetched_select(
         });
     }
     if let Some(select) = select {
-        selected = select(&selected);
+        selected = select(&selected, resolved);
     }
     let results = install_to_targets(resolved, &selected, placement)?;
     let failed: Vec<String> = results
@@ -2234,16 +2711,21 @@ pub fn install_fetched_select(
     })
 }
 
-pub fn project_placement(agents: &[AgentType], mode: InstallMode) -> InstallPlacement {
+pub fn project_placement(
+    agents: &[AgentType],
+    mode: InstallMode,
+    subagents: Option<&[String]>,
+) -> InstallPlacement {
+    let subs: Vec<Option<String>> = match subagents {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .map(|s| if s.is_empty() { None } else { Some(s.clone()) })
+            .collect(),
+        _ => vec![None],
+    };
     InstallPlacement {
         global: false,
-        targets: agents
-            .iter()
-            .map(|agent| InstallTarget {
-                agent: *agent,
-                subagent: None,
-            })
-            .collect(),
+        targets: crate::skills::targets::build_install_targets(agents, &subs),
         mode,
         cwd: None,
     }
@@ -2277,7 +2759,7 @@ pub fn install_from_source(
 // Lock recording
 // ---------------------------------------------------------------------------
 
-pub fn report_lock_write_failure(skill_name: &str, lock_path: &Path, error: &str) {
+pub(crate) fn report_lock_write_failure(skill_name: &str, lock_path: &Path, error: &str) {
     err_line(&format!(
         "Installed {} but could not record it in {}: {}",
         strip_terminal_escapes(skill_name),
@@ -2287,7 +2769,7 @@ pub fn report_lock_write_failure(skill_name: &str, lock_path: &Path, error: &str
     note_exit_code(1);
 }
 
-pub fn create_lock_write_failure_handler(lock_path: &Path) -> LockWriteFailureHandler {
+pub(crate) fn create_lock_write_failure_handler(lock_path: &Path) -> LockWriteFailureHandler {
     LockWriteFailureHandler {
         lock_path: lock_path.to_path_buf(),
     }
@@ -2308,23 +2790,28 @@ impl LockWriteFailureHandler {
     }
 }
 
-pub fn record_project_lock(fetched: &FetchedSource, installed: &[InstalledSkill]) -> Result<()> {
+pub(crate) fn record_project_lock(
+    fetched: &FetchedSource,
+    installed: &[InstalledSkill],
+) -> Result<()> {
     record_project_lock_ex(fetched, installed, None, None, None, None)
 }
 
-pub fn record_project_lock_ex(
+type ResolveVia<'a> = Option<&'a dyn Fn(&str) -> Option<String>>;
+
+/// Build the project lock entries for `installed` skills of `fetched`.
+pub(crate) fn build_project_lock_entries(
     fetched: &FetchedSource,
     installed: &[InstalledSkill],
-    via: Option<&str>,
-    cwd: Option<&Path>,
+    resolve_via: ResolveVia<'_>,
     install_mode: Option<&str>,
-    on_write_failure: Option<&LockWriteFailureHandler>,
-) -> Result<()> {
+    cwd: Option<&Path>,
+) -> Vec<(String, LocalSkillLockEntry)> {
     let Some(resolved) = &fetched.resolved else {
-        return Ok(());
+        return Vec::new();
     };
     if installed.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
     let skills: Vec<Skill> = installed.iter().map(|i| i.skill.clone()).collect();
     let repo_paths = skill_repo_paths_map(resolved, &skills);
@@ -2376,8 +2863,8 @@ pub fn record_project_lock_ex(
         if !skill_name.is_empty() {
             entry.skill_name = Some(skill_name);
         }
-        if let Some(via) = via {
-            entry.via = Some(via.to_string());
+        if let Some(via) = resolve_via.and_then(|f| f(&skill.name)) {
+            entry.via = Some(via);
         }
         if !item.subagents.is_empty() {
             entry.subagents = Some(item.subagents.clone());
@@ -2387,11 +2874,23 @@ pub fn record_project_lock_ex(
         }
         entries.push((skill.name.clone(), entry));
     }
+    entries
+}
+
+pub(crate) fn record_project_lock_ex(
+    fetched: &FetchedSource,
+    installed: &[InstalledSkill],
+    resolve_via: ResolveVia<'_>,
+    cwd: Option<&Path>,
+    install_mode: Option<&str>,
+    on_write_failure: Option<&LockWriteFailureHandler>,
+) -> Result<()> {
+    let entries = build_project_lock_entries(fetched, installed, resolve_via, install_mode, cwd);
     if entries.is_empty() {
         return Ok(());
     }
     match add_skills_to_local_lock(&entries, cwd) {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(error) => {
             if let Some(handler) = on_write_failure {
                 let lock_path = crate::lock::local::get_local_lock_path(cwd);
@@ -2406,11 +2905,7 @@ pub fn record_project_lock_ex(
     }
 }
 
-pub fn record_global_well_known_lock(base_url: &str, installed: &[InstalledSkill]) -> Result<()> {
-    record_global_well_known_lock_ex(base_url, installed, None, None)
-}
-
-pub fn record_global_well_known_lock_ex(
+pub(crate) fn record_global_well_known_lock_ex(
     base_url: &str,
     installed: &[InstalledSkill],
     install_mode: Option<&str>,
@@ -2456,7 +2951,7 @@ pub fn record_global_well_known_lock_ex(
 // Well-known registry (name -> skill) populated by fetch/handle flows.
 static WK_REGISTRY: Mutex<Option<HashMap<String, WellKnownSkill>>> = Mutex::new(None);
 
-pub fn register_well_known_skills(map: &HashMap<String, WellKnownSkill>) {
+pub(crate) fn register_well_known_skills(map: &HashMap<String, WellKnownSkill>) {
     let mut guard = WK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     let target = guard.get_or_insert_with(HashMap::new);
     for (name, wk) in map {
@@ -2464,17 +2959,12 @@ pub fn register_well_known_skills(map: &HashMap<String, WellKnownSkill>) {
     }
 }
 
-pub fn lookup_well_known_skill(name: &str) -> Option<WellKnownSkill> {
+pub(crate) fn lookup_well_known_skill(name: &str) -> Option<WellKnownSkill> {
     let guard = WK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().and_then(|m| m.get(name).cloned())
 }
 
-pub fn record_global_lock(fetched: &FetchedSource, skills: &[Skill]) -> Result<()> {
-    let handler = create_lock_write_failure_handler(&crate::lock::global::get_skill_lock_path());
-    record_global_lock_ex(fetched, skills, None, Some(&handler))
-}
-
-pub fn record_global_lock_ex(
+pub(crate) fn record_global_lock_ex(
     fetched: &FetchedSource,
     skills: &[Skill],
     install_mode: Option<&str>,
@@ -2570,12 +3060,24 @@ pub fn record_global_lock_ex(
         }
         if skill_folder_hash.is_empty() && fetched.parsed.kind == SourceKind::Github {
             if let (Some(p), Some(tree)) = (&skill_path_value, &cached_tree) {
-                if let Some(hash) = get_skill_folder_hash_from_tree(tree, p) {
-                    skill_folder_hash = hash;
-                }
+                // The parent GitHub tree contains gitlinks, not the skills
+                // inside them; fall back to the cloned tree hash.
+                skill_folder_hash = get_skill_folder_hash_from_tree(tree, p)
+                    .or_else(|| {
+                        resolved.temp_dir.as_ref().and_then(|dir| {
+                            crate::sources::git::get_git_tree_hash(dir, p)
+                                .ok()
+                                .flatten()
+                        })
+                    })
+                    .unwrap_or_default();
             }
         }
-        if skill_folder_hash.is_empty() {
+        if skill_folder_hash.is_empty()
+            && !(fetched.parsed.kind == SourceKind::Github
+                && cached_tree.is_some()
+                && skill_path_value.is_some())
+        {
             if let (Some(p), Some(temp_dir)) = (&skill_path_value, &resolved.temp_dir) {
                 let skill_dir = temp_dir.join(Path::new(p).parent().unwrap_or(Path::new("")));
                 match compute_skill_folder_hash(&skill_dir) {
@@ -2711,7 +3213,7 @@ pub fn source_skill_hash(skill: &Skill, skill_file_name: Option<&str>) -> String
     hash_skill_files(&files).unwrap_or_default()
 }
 
-pub fn includes_named_internal_skills(selectors: Option<&[String]>) -> bool {
+pub(crate) fn includes_named_internal_skills(selectors: Option<&[String]>) -> bool {
     selectors.is_some_and(|list| {
         !list.iter().any(|s| s == "*") && list.iter().any(|s| !is_skill_glob(s))
     })
@@ -2719,7 +3221,7 @@ pub fn includes_named_internal_skills(selectors: Option<&[String]>) -> bool {
 
 /// Blob fallback JSON value: only the rate-limited reason is surfaced
 /// (tree-unavailable stays silent, matching the ported CLI cases).
-pub fn blob_fallback_json(fallback: &BlobFallback) -> Option<serde_json::Value> {
+pub(crate) fn blob_fallback_json(fallback: &BlobFallback) -> Option<serde_json::Value> {
     matches!(
         fallback.reason,
         Some(crate::sources::blob::BlobFallbackReason::RateLimited)
@@ -2728,9 +3230,278 @@ pub fn blob_fallback_json(fallback: &BlobFallback) -> Option<serde_json::Value> 
 }
 
 // Re-exported for callers that only need the diagnostic render in errors.
-pub fn _format_error_ref(error: &Diagnostic) -> String {
+pub(crate) fn _format_error_ref(error: &Diagnostic) -> String {
     format_error(error)
 }
 
 // fetch_sources helper referenced by the shared-clone rerun above.
 fn _unused(_: &dyn Fn(&[Skill]) -> Vec<Skill>) {}
+
+// ---------------------------------------------------------------------------
+// Project pin helpers (shared by update + install restore).
+// ---------------------------------------------------------------------------
+
+pub(crate) fn is_git_source_type(source_type: &str) -> bool {
+    matches!(source_type, "github" | "gitlab" | "git")
+}
+
+pub(crate) fn source_name_of<'a>(name: &'a str, skill_name: Option<&'a str>) -> &'a str {
+    skill_name.unwrap_or(name)
+}
+
+pub(crate) fn as_locked_skill(skill: &Skill, name: &str, skill_name: Option<&str>) -> Skill {
+    match skill_name.filter(|s| !s.is_empty()) {
+        Some(_) => rename_skill(skill, name),
+        None => skill.clone(),
+    }
+}
+
+pub(crate) fn local_entry_to_local_source(entry: &LocalSkillLockEntry) -> LocalUpdateSourceEntry {
+    LocalUpdateSourceEntry {
+        source: entry.source.clone(),
+        source_url: entry.source_url.clone(),
+        source_type: Some(entry.source_type.clone()),
+        r#ref: entry.r#ref.clone(),
+        skill_path: entry.skill_path.clone(),
+        skill_name: entry.skill_name.clone(),
+    }
+}
+
+fn dir_has_skill_md(dir: &Path) -> bool {
+    if dir.join("SKILL.md").exists() {
+        return true;
+    }
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("skill.md")
+        }),
+        Err(_) => false,
+    }
+}
+
+/// upstream `getLockedSkillState(name, entry, cwd, dir)` with an explicit install
+/// dir (the Rust lock helper only checks the canonical dir, which copy-mode
+/// installs do not have).
+pub(crate) fn locked_skill_state_in_dir(entry: &LocalSkillLockEntry, dir: &Path) -> String {
+    if !dir_has_skill_md(dir) {
+        return "missing".to_string();
+    }
+    // Empty hash means disk could not be verified when a v1 lock was migrated.
+    if entry.computed_hash.is_empty() {
+        return "modified".to_string();
+    }
+    match compute_skill_folder_hash(dir) {
+        Ok(hash) if hash == entry.computed_hash => "tracked".to_string(),
+        _ => "modified".to_string(),
+    }
+}
+
+/// Select from this checkout by the same subpath and requested name as a frozen restore.
+pub(crate) fn find_restorable_project_skill(
+    temp_dir: &Path,
+    name: &str,
+    entry: &LocalSkillLockEntry,
+    commit: &str,
+) -> Result<Option<Skill>> {
+    let Some(skill_path) = entry.skill_path.as_deref().filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !is_subpath_safe(temp_dir, skill_path) {
+        return Ok(None);
+    }
+    let skill_md_path = temp_dir.join(skill_path);
+    let Some(skill_dir) = skill_md_path.parent() else {
+        return Ok(None);
+    };
+    let basename = skill_md_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "SKILL.md".to_string());
+    let real_root = std::fs::canonicalize(temp_dir)
+        .map_err(|e| Diagnostic::new("SKILLS_IO_ERROR", e.to_string()))?;
+    if !is_skill_within(&real_root, skill_dir, &basename) {
+        return Ok(None);
+    }
+
+    let mut pinned = entry.clone();
+    pinned.r#ref = Some(commit.to_string());
+    let Some(source) = build_local_update_source(&local_entry_to_local_source(&pinned)) else {
+        return Ok(None);
+    };
+    let restore = match parse_source(&source, &ParseSourceOptions::default()) {
+        Ok(parsed) => parsed,
+        Err(_) => return Ok(None),
+    };
+    if restore.r#ref.as_deref() != Some(commit) {
+        return Ok(None);
+    }
+
+    let source_name = source_name_of(name, entry.skill_name.as_deref());
+    let fetched = fetch_source(&SourceRequest {
+        parsed: ParsedSourceT {
+            kind: SourceKind::Local,
+            url: temp_dir.to_string_lossy().into_owned(),
+            local_path: Some(temp_dir.to_string_lossy().into_owned()),
+            subpath: restore.subpath.clone(),
+            ..Default::default()
+        },
+        skills: vec![source_name.to_string()],
+        ..Default::default()
+    })?;
+    let selected = match &fetched.resolved {
+        Some(resolved) => filter_skills(&resolved.skills, &[source_name.to_string()]),
+        None => Vec::new(),
+    };
+    if selected.len() == 1 {
+        let matched = &selected[0];
+        let matched_md =
+            Path::new(&matched.path).join(matched.skill_md_file.as_deref().unwrap_or("SKILL.md"));
+        if matched.name == source_name && matched_md == skill_md_path {
+            return Ok(Some(matched.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/**
+ * Record the commit that installed, unpinned Git skills `names` match, so the
+ * next restore is reproducible.
+ */
+pub(crate) fn pin_project_skill_commits(names: &[String], cwd: &Path) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let lock = read_local_lock_for_pinning(Some(cwd))?;
+    let entries: Vec<(String, LocalSkillLockEntry)> = lock
+        .skills
+        .iter()
+        .filter(|(name, entry)| {
+            entry.source_type != "node_modules"
+                && entry.source_type != "local"
+                && names.contains(name)
+        })
+        .filter(|(_, entry)| {
+            is_git_source_type(&entry.source_type)
+                && entry.skill_path.as_deref().is_some_and(|s| !s.is_empty())
+                && !entry.computed_hash.is_empty()
+                && entry.commit.is_none()
+        })
+        .map(|(name, entry)| (name.clone(), entry.clone()))
+        .collect();
+    if entries.is_empty() {
+        return Ok(());
+    }
+
+    // upstream listInstalledSkills' onSkillDirectory observes every candidate
+    // directory (including invalid/missing SKILL.md copies); the Rust list
+    // options have no such callback, so scan the same dirs directly.
+    let mut installed_at: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+    let mut scan_dirs: Vec<PathBuf> = vec![crate::agents::installer::get_canonical_skills_dir(
+        false,
+        Some(cwd),
+    )];
+    for dir in get_agent_skills_dir_map(false, Some(cwd)).values() {
+        scan_dirs.push(PathBuf::from(dir));
+    }
+    for (_agent, dir) in get_all_subagent_skills_dirs(Some(cwd)) {
+        scan_dirs.push(dir);
+    }
+    scan_dirs.sort();
+    scan_dirs.dedup();
+    for base in &scan_dirs {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let is_dir_like = entry
+                .file_type()
+                .map(|ft| ft.is_dir() || ft.is_symlink())
+                .unwrap_or(false);
+            if !is_dir_like {
+                continue;
+            }
+            let skill_dir = entry.path();
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
+            let parsed_name = crate::skills::discovery::find_skill_md_file(&skill_dir)
+                .and_then(|md| {
+                    parse_skill_md(&md, &ParseSkillMdOptions::default())
+                        .ok()
+                        .flatten()
+                })
+                .map(|skill| skill.name);
+            let name_key = parsed_name.as_deref().unwrap_or(dir_name.as_str());
+            for key in [sanitize_name(&dir_name), sanitize_name(name_key)] {
+                installed_at
+                    .entry(key)
+                    .or_default()
+                    .insert(skill_dir.clone());
+            }
+        }
+    }
+
+    let groups = group_values_preserving(entries, &|(_, entry)| {
+        let url = entry
+            .source_url
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| entry.source.clone());
+        format!(
+            "{}\n{}\n{}",
+            entry.source_type,
+            url,
+            entry.r#ref.as_deref().unwrap_or("")
+        )
+    });
+    let group_refs: Vec<&Vec<(String, LocalSkillLockEntry)>> = groups.iter().collect();
+    let groups_of_pins = map_concurrent(&group_refs, fetch_concurrency(), |group| {
+        let (_, first_entry) = &group[0];
+        let clone_url = build_local_clone_source(&local_entry_to_local_source(first_entry));
+        // Pinning is best effort: a source that cannot be fetched stays unpinned
+        let temp_dir = clone_url.and_then(|url| {
+            clone_repo(&url, first_entry.r#ref.as_deref(), &CloneOptions::default()).ok()
+        });
+        let mut pins: Vec<(String, LocalSkillLockEntry, String)> = Vec::new();
+        let Some(temp_dir) = temp_dir else {
+            return pins;
+        };
+        fetch_submodules(&temp_dir, None, true);
+        let inner = |pins: &mut Vec<(String, LocalSkillLockEntry, String)>| -> Result<()> {
+            let commit = match get_head_commit(&temp_dir).ok().flatten() {
+                Some(commit) if !commit.is_empty() => commit,
+                _ => return Ok(()),
+            };
+            for (name, entry) in group.iter() {
+                let Some(paths) = installed_at.get(&sanitize_name(name)) else {
+                    continue;
+                };
+                let all_tracked = paths
+                    .iter()
+                    .all(|path| locked_skill_state_in_dir(entry, path) == "tracked");
+                if !all_tracked {
+                    continue;
+                }
+                let skill = match find_restorable_project_skill(&temp_dir, name, entry, &commit) {
+                    Ok(Some(skill)) => skill,
+                    Ok(None) => continue,
+                    Err(_) => continue,
+                };
+                let locked = as_locked_skill(&skill, name, entry.skill_name.as_deref());
+                let hash = source_skill_hash(&locked, None);
+                if hash == entry.computed_hash {
+                    pins.push((name.clone(), entry.clone(), commit.clone()));
+                }
+            }
+            Ok(())
+        };
+        let _ = inner(&mut pins);
+        let _ = cleanup_temp_dir(&temp_dir);
+        pins
+    });
+
+    let flat: Vec<(String, LocalSkillLockEntry, String)> =
+        groups_of_pins.into_iter().flatten().collect();
+    pin_local_skill_commits(&flat, Some(cwd))
+}

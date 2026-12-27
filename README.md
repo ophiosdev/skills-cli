@@ -1,14 +1,13 @@
 # skills
 
-The CLI for the open agent skills ecosystem — implemented in Rust.
+CLI for the open agent skills ecosystem. Discover reusable agent instructions at [skills.sh](https://skills.sh).
 
-Agent skills are reusable instructions that teach coding agents how to perform tasks,
-from reviewing code to working with a library. Discover skills at [skills.sh](https://skills.sh).
-
-Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [75 more](docs/agents.md) — 79 agents total.
+<!-- agent-list:start -->
+Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [74 more](docs/agents.md).
+<!-- agent-list:end -->
 
 > **Rust edition.** This is a native Rust port of the TypeScript `skills` CLI
-> feature-par with the original:
+> feature-parity with the original:
 >
 > - **Single binary.** One static executable (~8.5 MB). No Node.js runtime,
 >   no `node_modules`, nothing to install besides `git` (and `git-lfs` for
@@ -24,9 +23,6 @@ Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [75 more](doc
 > - **CLI only.** There is intentionally no library API — this binary is the
 >   product.
 
-## Install
-
-Download a prebuilt binary from this repository's GitHub Releases page:
 
 ## Install
 
@@ -62,109 +58,98 @@ mise exec -- cargo build --release
 Runtime requirements: `git` and `git-lfs` on PATH (used for cloning skill
 repositories, same as the TypeScript CLI).
 
-## Install a Skill
+## Quick Start
 
-Run this from your project:
+Install to the current project by default; pass `-g` for user-wide installs:
 
 ```bash
+# Add skills from a repo (interactive)
 skills add vercel-labs/agent-skills
-```
 
-Choose the skills and coding agents to install to. Skills are installed to the current
-project by default; add `-g` to make them available across projects.
-
-```bash
-# Choose one skill and agent
+# Target one skill and agent
 skills add vercel-labs/agent-skills --skill web-design-guidelines -a claude-code
 
-# Browse available skills
+# Search skills.sh
 skills find
-```
 
-See `skills add --help` for source formats, private repositories, and all options.
-
-## Other Commands
-
-| Command                       | Description                      |
-| ----------------------------- | -------------------------------- |
-| `skills find [query]`         | Search for skills                |
-| `skills install`              | Restore skills from the lock     |
-| `skills sync`                 | Sync skills from npm packages    |
-| `skills list`                 | List installed skills            |
-| `skills use <source>@<skill>` | Use one skill without installing |
-| `skills check`                | Check for available updates      |
-| `skills update [skills...]`   | Update installed skills          |
-| `skills remove [skills...]`   | Remove installed skills          |
-| `skills init [name]`          | Create a skill template          |
-
-Run `skills --help` for examples and options.
-
-## Use a Skill Without Installing
-
-Generate a prompt for a skill, or launch a supported coding agent with it:
-
-```bash
+# Run one skill without installing (omit --agent to print the prompt)
 skills use vercel-labs/agent-skills@web-design-guidelines --agent claude-code
-```
 
-Omit `--agent` to print the prompt instead.
-
-## Sync Skills From npm Packages
-
-Some npm packages bundle instructions for your agent alongside their code. Sync links them into your project so they update with the dependency, and also installs skill packs declared in `package.json`:
-
-```bash
-npm install -D skills agent-browser
+# Sync skills bundled in npm dependencies and package.json
 skills sync -y
-```
 
-## Restore Project Skills
-
-Project installs are recorded in `skills-lock.json`. Commit it, then restore the skills on another machine or in CI:
-
-```bash
+# Restore project skills from skills-lock.json
 skills install
+
+# Scaffold a new SKILL.md
+skills init my-skill
 ```
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| [`skills add <source>`](docs/commands.md#skills-add) | Install skills from git repos, URLs, or local paths |
+| [`skills find [query]`](docs/commands.md#skills-find) | Search for skills |
+| [`skills install`](docs/commands.md#skills-install) | Restore skills from `skills-lock.json` |
+| [`skills sync`](docs/commands.md#skills-sync) | Sync skills from npm packages and `package.json` |
+| [`skills list`](docs/commands.md#skills-list) | List installed skills |
+| [`skills use <source>@<skill>`](docs/commands.md#skills-use) | Run one skill without installing |
+| [`skills check`](docs/commands.md#skills-check) | Check for updates and local changes |
+| [`skills update [skills...]`](docs/commands.md#skills-update) | Update installed skills |
+| [`skills remove [skills...]`](docs/commands.md#skills-remove) | Remove installed skills |
+| [`skills init [name]`](docs/commands.md#skills-init) | Create a `SKILL.md` template |
+| [`skills config`](docs/commands.md#skills-config) | View, edit, and validate YAML config |
+
+Run `skills --help` or read the [CLI reference](docs/commands.md) for all flags and source formats.
 
 ## Lock File Content Hash
 
-`skills-lock.json` (version 2) records a `computedHash` for each project skill. The hash covers the files the CLI installs into `.agents/skills/<name>`, so `list`, `check`, and `install --frozen-lockfile` can compare it with what is on disk. Tools that check skills themselves can compute the same value:
+`skills-lock.json` (version 2) stores a `computedHash` for each project skill over the files installed into `.agents/skills/<name>`. `list`, `check`, and `install --frozen-lockfile` compare it against disk. External tools can reproduce it:
 
-1. Collect every file in the skill folder. Leave out `metadata.json` files and the `.git`, `__pycache__`, and `__pypackages__` folders, because the installer does not copy them. A symlink counts as the file or folder it points to. Leave out a symlink that is broken, loops, points into a `.git` folder, or points outside the limit. For a skill from a Git source (`github`, `gitlab`, or `git`), the limit is the root of the repository. For a skill from a local path, the limit is the skill folder.
-2. Give each file a path relative to the skill folder, with `/` as the separator.
-3. For a text file (a file that contains no NUL byte), replace each CRLF with LF. Do not change binary files.
-4. Sort the files by the UTF-8 bytes of their paths. Do not use a locale-aware sort.
-5. For each file in that order, feed `path`, a NUL byte, the content length in bytes as decimal ASCII, a NUL byte, and the content into one SHA-256. The content length is counted after step 3.
-6. The hash is the lowercase hex digest.
+1. Collect every file in the skill folder, skipping `metadata.json`, `.git`, `__pycache__`, and `__pypackages__`. Follow symlinks to files or folders; skip broken symlinks, loops, symlinks into `.git`, and symlinks outside the limit (repo root for `github`, `gitlab`, and `git` sources; skill folder for local paths).
+2. Normalize each file path relative to the skill folder with `/` separators.
+3. Replace CRLF with LF in text files (files without a NUL byte). Leave binary files unchanged.
+4. Sort files by raw UTF-8 path bytes (no locale-aware sort).
+5. Feed `path`, NUL, decimal ASCII byte length (after step 3), NUL, and file content for each file into one SHA-256 digest.
+6. Format the digest as lowercase hex.
 
 Test vectors:
 
-| Files                                   | `computedHash`                                                     |
-| --------------------------------------- | ------------------------------------------------------------------ |
-| none                                    | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
-| `SKILL.md` = `# hi\n`                   | `93c36952d8843b33e68ae970ebabcc03e1687c9bb0dd1ecaf357060318952f55` |
+| Files | `computedHash` |
+| --- | --- |
+| none | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `SKILL.md` = `# hi\n` | `93c36952d8843b33e68ae970ebabcc03e1687c9bb0dd1ecaf357060318952f55` |
 | `SKILL.md` = `a\n`, `docs/b.md` = `b\n` | `b22c4d22aa319d2924312fa18fcbfedc88fa89c74dbd8f298c683e1caf7b7f24` |
 
 The last vector equals `printf 'SKILL.md\0002\000a\ndocs/b.md\0002\000b\n' | sha256sum`.
 
-For a Git source, the entry also records the `commit` the skill came from. `skills install` (with or without `--frozen-lockfile`) and `skills sync --frozen-lockfile` fetch that commit, not the latest commit on `ref`, so a restore still matches `computedHash` after the source repository changes. `skills update` moves `commit` forward, and it adds a `commit` to an older entry that has none. The server must allow fetching a commit by its SHA. GitHub and GitLab allow this.
+Git entries also store `commit`. `skills install` (with or without `--frozen-lockfile`) and `skills sync --frozen-lockfile` fetch that commit instead of the latest commit on `ref`, keeping `computedHash` stable after upstream changes. `skills update` advances `commit` and backfills it on older entries. The Git host must support fetching commits by SHA (GitHub and GitLab do).
 
-A skill installed with `--rename` is hashed as it is installed: its `SKILL.md` has the new `name` in the frontmatter, so the hash differs from the upstream folder's hash.
+Skills installed with `--rename` hash the installed copy (whose `SKILL.md` frontmatter holds the new `name`), so the hash differs from upstream.
 
-A version 1 lock is upgraded when it is read, without network access. An installed skill whose files still match its version 1 hash gets a new hash computed from those files. Any other entry gets an empty hash, because there is nothing trusted to check it against. `skills install` fetches those skills again and records new hashes, and `--frozen-lockfile` fails until that is done.
+Reading a v1 lock upgrades it offline: installed skills matching their v1 hash receive a computed v2 hash; other entries receive an empty hash until `skills install` refetches them (`--frozen-lockfile` fails until then).
 
-## Supported Agents
+## Documentation
 
-The CLI detects installed agents and lets you choose where skills are installed.
-See [all supported agents, installation paths, and compatibility](docs/agents.md).
+- [CLI reference](docs/commands.md): source formats, flags, sync, restore, and config
+- [Supported agents](docs/agents.md): agent IDs, skill directories, and feature matrix
+- [Creating skills](docs/creating-skills.md): `SKILL.md` frontmatter, discovery paths, and plugin manifests
+- [Troubleshooting and configuration](docs/troubleshooting.md): common fixes, env vars, and submodules
 
-## Creating Skills
+## Telemetry
 
-```bash
-skills init my-skill
-```
+`skills` collects no telemetry. Security-audit requests run for confirmed-public GitHub repositories only; set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to disable them. See [security-audit details](docs/troubleshooting.md#security-audit).
 
-Edit the generated `SKILL.md` with instructions for your agent.
+## Related Links
+
+- [Skills Directory](https://skills.sh)
+- [Agent Skills Specification](https://agentskills.io)
+- [Vercel Agent Skills](https://github.com/vercel-labs/agent-skills)
+
+## License
+
+[MIT License](LICENSE).
 
 ## Differences From the TypeScript Implementation
 
@@ -196,7 +181,3 @@ drive-by dismissals, no brush-offs.
 
 Good contributions of any size, from typo fixes to new agent definitions to
 new features, are merged on their merits ✨.
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).

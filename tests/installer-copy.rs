@@ -4,10 +4,10 @@ use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, install_well_known_skill_for_agent,
     should_skip_project_agent_dir, InstallOptions,
 };
-use skills::commands::add::pipeline::{
+use skills::skills::pipeline::{
     collect_installed, install_to_targets, InstallPlacement, ResolvedSkills,
 };
-use skills::commands::add::targets::InstallTarget;
+use skills::skills::targets::InstallTarget;
 use skills::sources::blob::{BlobSkill, SkillSnapshotFile};
 use skills::sources::wellknown::{WellKnownFileContent, WellKnownSkill, WellKnownSkillEntry};
 use skills::types::{AgentType, InstallMode, Skill};
@@ -108,7 +108,7 @@ fn skips_a_project_agent_whose_directory_is_missing() {
 
     let result = install_skill_for_agent(
         &skill("copy-skip-skill", &skill_dir),
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         &opts(&project, false),
     )
     .expect("install succeeds");
@@ -116,28 +116,28 @@ fn skips_a_project_agent_whose_directory_is_missing() {
     assert_eq!(
         result,
         project.join(format!(
-            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-skip-skill"
+            ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-skip-skill"
         ))
     );
     assert!(should_skip_project_agent_dir(
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         false,
         &project,
         false
     ));
-    assert!(fs::symlink_metadata(project.join(".kiro")).is_err());
+    assert!(fs::symlink_metadata(project.join(".aider-desk")).is_err());
 }
 
 #[test]
 fn copies_into_a_project_agent_directory_that_already_exists() {
     let root = tempfile::tempdir().expect("temp root");
     let project = root.path().join("project");
-    fs::create_dir_all(project.join(".kiro")).expect("mkdir .kiro");
+    fs::create_dir_all(project.join(".aider-desk")).expect("mkdir .aider-desk");
     let skill_dir = make_skill_source(root.path(), "copy-existing-skill");
 
     let result = install_skill_for_agent(
         &skill("copy-existing-skill", &skill_dir),
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         &opts(&project, false),
     )
     .expect("install succeeds");
@@ -145,17 +145,17 @@ fn copies_into_a_project_agent_directory_that_already_exists() {
     assert_eq!(
         result,
         project.join(format!(
-            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-existing-skill"
+            ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-existing-skill"
         ))
     );
     assert!(!should_skip_project_agent_dir(
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         false,
         &project,
         false
     ));
     let content = fs::read_to_string(project.join(format!(
-        ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-existing-skill{MAIN_SEPARATOR}SKILL.md"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-existing-skill{MAIN_SEPARATOR}SKILL.md"
     )))
     .expect("read installed SKILL.md");
     assert!(content.contains("name: copy-existing-skill"));
@@ -170,7 +170,7 @@ fn creates_the_directory_for_an_explicitly_selected_agent() {
 
     let result = install_skill_for_agent(
         &skill("copy-explicit-skill", &skill_dir),
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         &opts(&project, true),
     )
     .expect("install succeeds");
@@ -178,17 +178,17 @@ fn creates_the_directory_for_an_explicitly_selected_agent() {
     assert_eq!(
         result,
         project.join(format!(
-            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-explicit-skill"
+            ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-explicit-skill"
         ))
     );
     assert!(!should_skip_project_agent_dir(
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         false,
         &project,
         true
     ));
     let content = fs::read_to_string(project.join(format!(
-        ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-explicit-skill{MAIN_SEPARATOR}SKILL.md"
+        ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-explicit-skill{MAIN_SEPARATOR}SKILL.md"
     )))
     .expect("read installed SKILL.md");
     assert!(content.contains("name: copy-explicit-skill"));
@@ -207,22 +207,22 @@ fn skips_a_missing_project_agent_directory_for_blob_installs_too() {
         }],
         ..BlobSkill::default()
     };
-    let result = install_blob_skill_for_agent(&blob, AgentType::KiroCli, &opts(&project, false))
+    let result = install_blob_skill_for_agent(&blob, AgentType::AiderDesk, &opts(&project, false))
         .expect("install succeeds");
 
     assert_eq!(
         result,
         project.join(format!(
-            ".kiro{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-blob-skill"
+            ".aider-desk{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copy-blob-skill"
         ))
     );
     assert!(should_skip_project_agent_dir(
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         false,
         &project,
         false
     ));
-    assert!(fs::symlink_metadata(project.join(".kiro")).is_err());
+    assert!(fs::symlink_metadata(project.join(".aider-desk")).is_err());
 }
 
 #[test]
@@ -251,15 +251,15 @@ fn skips_a_missing_project_agent_directory_for_well_known_installs_and_hashes_a_
         ..WellKnownSkill::default()
     };
 
-    install_well_known_skill_for_agent(&well_known, AgentType::KiroCli, &opts(&project, false))
+    install_well_known_skill_for_agent(&well_known, AgentType::AiderDesk, &opts(&project, false))
         .expect("install succeeds");
     assert!(should_skip_project_agent_dir(
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         false,
         &project,
         false
     ));
-    assert!(fs::symlink_metadata(project.join(".kiro")).is_err());
+    assert!(fs::symlink_metadata(project.join(".aider-desk")).is_err());
 
     let skill = Skill {
         name: well_known.name.clone(),
@@ -276,7 +276,7 @@ fn skips_a_missing_project_agent_directory_for_well_known_installs_and_hashes_a_
             cwd: Some(project.clone()),
             targets: vec![
                 InstallTarget {
-                    agent: AgentType::KiroCli,
+                    agent: AgentType::AiderDesk,
                     subagent: None,
                 },
                 InstallTarget {
@@ -290,7 +290,7 @@ fn skips_a_missing_project_agent_directory_for_well_known_installs_and_hashes_a_
     .expect("install to targets succeeds");
 
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0].agent, AgentType::KiroCli);
+    assert_eq!(results[0].agent, AgentType::AiderDesk);
     assert!(results[0].skipped);
     assert_eq!(
         results[0].skip_reason.as_deref(),

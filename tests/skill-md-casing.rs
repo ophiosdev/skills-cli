@@ -2,9 +2,9 @@ use skills::agents::installer::{
     install_skill_for_agent, list_installed_skills, set_installed_skill_name, InstallOptions,
     ListInstalledOptions,
 };
-use skills::commands::add::pipeline::{get_skill_repo_paths, source_skill_hash, ResolvedSkills};
 use skills::lock::local::LocalSkillLockEntry;
 use skills::skills::discovery::{discover_skills, find_skill_md_file, has_skill_md};
+use skills::skills::pipeline::{get_skill_repo_paths, source_skill_hash, ResolvedSkills};
 use skills::types::{AgentType, InstallMode};
 use std::fs;
 const LOWERCASE_SKILL: &str =
@@ -127,7 +127,7 @@ fn secondary_lowercase_entrypoint_changes_hash_on_case_sensitive_filesystems() {
     }
     let found = discover_skills(&repo, None, &Default::default()).unwrap();
     assert_eq!(found.len(), 1);
-    let renamed = skills::commands::add::pipeline::rename_skill(&found[0], "renamed-logs");
+    let renamed = skills::skills::pipeline::rename_skill(&found[0], "renamed-logs");
     let locked_hash = source_skill_hash(&renamed, None);
     let project = d.path().join("project");
     fs::create_dir_all(&project).unwrap();

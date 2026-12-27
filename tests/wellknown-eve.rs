@@ -36,7 +36,13 @@ const NOTE: &str = "Reference fixture\n";
 use common::{Resp, TestServer};
 
 fn eve_server() -> TestServer {
-    TestServer::start(|req| {
+    eve_server_with_content(std::sync::Arc::new(std::sync::Mutex::new(
+        CONTENT.to_string(),
+    )))
+}
+
+fn eve_server_with_content(content: std::sync::Arc<std::sync::Mutex<String>>) -> TestServer {
+    TestServer::start(move |req| {
         let p = &req.path;
         if p.ends_with("/.well-known/skills/index.json") {
             Resp::json(
@@ -48,7 +54,14 @@ fn eve_server() -> TestServer {
                 }]}),
             )
         } else if p.ends_with("/.well-known/skills/remote-eve/SKILL.md") {
-            Resp::text(200, CONTENT)
+            Resp::bytes(
+                200,
+                content
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .into_bytes(),
+            )
         } else if p.ends_with("/.well-known/skills/remote-eve/references/note.md") {
             Resp::text(200, NOTE)
         } else {
@@ -550,4 +563,85 @@ fn strips_terminal_commands_from_subagent_display_labels() {
     assert_eq!(body, CONTENT);
     let lock_text = std::fs::read_to_string(f.project.join("skills-lock.json")).unwrap();
     assert!(!lock_text.contains("injected-title"), "lock={lock_text}");
+}
+
+#[test]
+fn keeps_locked_subagents_across_a_restricted_restore_and_the_next_update() {
+    let f = Fixture::new();
+    let content = std::sync::Arc::new(std::sync::Mutex::new(CONTENT.to_string()));
+    let server = eve_server_with_content(content.clone());
+    let added = run(
+        &f,
+        &[
+            "add",
+            &server.base,
+            "--agent=eve",
+            "--subagent=research",
+            "--copy",
+            "-y",
+        ],
+    );
+    assert_ok_both(&added);
+    assert_eq!(lock_subagents(&f.project), ["research"]);
+    std::fs::remove_dir_all(f.project.join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
+    )))
+    .unwrap();
+    write_file(
+        &f.project.join("skills.config.yaml"),
+        "agents:\n  include: [codex]\n",
+    );
+
+    for version in ["v2", "v3"] {
+        let remote = format!("{CONTENT}{version}");
+        *content.lock().unwrap_or_else(|e| e.into_inner()) = remote.clone();
+        let updated = run(&f, &["update", "-p", "-y"]);
+        assert_ok_both(&updated);
+        let canonical_body = std::fs::read_to_string(f.project.join(format!(
+            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}remote-eve{MAIN_SEPARATOR}SKILL.md"
+        )))
+        .unwrap();
+        assert_eq!(canonical_body, remote);
+        assert!(!location(&f.project, Some("research")).exists());
+        assert_eq!(lock_subagents(&f.project), ["research"]);
+    }
+}
+
+#[test]
+fn refreshes_only_existing_subagents_when_eve_is_excluded() {
+    let f = Fixture::new();
+    let content = std::sync::Arc::new(std::sync::Mutex::new(CONTENT.to_string()));
+    let server = eve_server_with_content(content.clone());
+    let added = run(
+        &f,
+        &[
+            "add",
+            &server.base,
+            "--agent=codex",
+            "--agent=eve",
+            "--subagent=research",
+            "--subagent=writing",
+            "-y",
+        ],
+    );
+    assert_ok_both(&added);
+    std::fs::remove_dir_all(f.project.join(format!(
+        "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}writing"
+    )))
+    .unwrap();
+    let remote = format!("{CONTENT}v2\n");
+    *content.lock().unwrap_or_else(|e| e.into_inner()) = remote.clone();
+    write_file(
+        &f.project.join("skills.config.yaml"),
+        "agents:\n  exclude: [eve]\n",
+    );
+
+    let updated = run(&f, &["update", "-p", "-y"]);
+    assert_ok_both(&updated);
+    assert_eq!(
+        std::fs::read_to_string(location(&f.project, Some("research"))).unwrap(),
+        remote
+    );
+    assert!(!location(&f.project, Some("writing")).exists());
+    assert_eq!(lock_subagents(&f.project), ["research", "writing"]);
 }

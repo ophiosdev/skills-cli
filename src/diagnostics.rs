@@ -16,6 +16,7 @@ use std::rc::Rc;
 pub struct Diagnostic {
     pub code: String,
     pub message: String,
+    pub fix: Option<String>,
 }
 
 impl Diagnostic {
@@ -23,7 +24,13 @@ impl Diagnostic {
         Self {
             code: code.into(),
             message: message.into(),
+            fix: None,
         }
+    }
+
+    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix = Some(fix.into());
+        self
     }
 }
 impl fmt::Display for Diagnostic {
@@ -50,11 +57,15 @@ pub fn format_error(error: &Diagnostic) -> String {
 /// Constant fixes from the catalog, plus the one fix derivable from the
 /// rendered message (`SKILLS_REMOVE_GLOBALLY_TRACKED`).
 fn fix_for(error: &Diagnostic) -> Option<String> {
+    if let Some(fix) = &error.fix {
+        return Some(fix.clone());
+    }
     let constant = match error.code.as_str() {
         "SKILLS_UNKNOWN_COMMAND" => "Run skills --help for usage.",
         "SKILLS_REMOVE_UNTRACKED_SKIPPED" => "Remove them by name, e.g. skills remove <name>",
         "SKILLS_REMOVE_UNMANAGED_DIR_KEPT" => "Delete it by hand if you no longer need it",
         "SKILLS_RENAME_MULTIPLE_SKILLS" => "Pick one skill with --skill <name> or <source>@<skill>.",
+        "SKILLS_INSTALL_NAME_COLLISION" => "Rename one of the conflicting skills with --rename or the API rename option.",
         "SKILLS_WELLKNOWN_INDEX_RATE_LIMITED" => "Wait for the rate limit to reset, then retry.",
         "SKILLS_WELLKNOWN_INDEX_TOO_LARGE" => "Set wellKnown.maxIndexSize to a larger value (for example `skills config set wellKnown.maxIndexSize 8MiB`).",
         "SKILLS_DOWNLOAD_NOT_LOCKED" => "To let `skills update` fetch it again, serve it from a URL without them.",
@@ -64,6 +75,7 @@ fn fix_for(error: &Diagnostic) -> Option<String> {
         "SKILLS_DUPLICATE_SKILL_NAME" => "Select another skill, or install with duplicates: 'first'.",
         "SKILLS_SKILL_CONTAINS_SYMLINKS" => "Remove the symlinks from the source, or install with symlinks: 'follow'.",
         "SKILLS_NO_TARGET_AGENTS" => "Name agents that config.agents allows, or widen config.agents.include.",
+        "SKILLS_INVALID_PACKAGE_JSON" => "Fix package.json or reinstall the package; previously synced skills are kept until it can be read",
         "SKILLS_CONFIG_PARSE_ERROR" => "Fix the YAML syntax error or run `skills config validate` to inspect the file.",
         "SKILLS_CONFIG_FILE_EXISTS" => "Edit it with `skills config edit` or pass `--force` to overwrite.",
         "SKILLS_SUBMODULE_OTHER_HOST" => "Run `skills config set -g git.submodules all` if you trust this repository",
@@ -158,6 +170,7 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_NO_MATCHING_SKILLS",
     "SKILLS_NO_VALID_SKILLS",
     "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
+    "SKILLS_INSTALL_NAME_COLLISION",
     "SKILLS_RENAME_MULTIPLE_SKILLS",
     "SKILLS_AMBIGUOUS_SKILL_SELECTOR",
     "SKILLS_CONFLICTING_SKILL_SELECTORS",
@@ -186,6 +199,8 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_UNSAFE_SKILL_NAME",
     "SKILLS_CATEGORY_DIR_CONFLICT",
     "SKILLS_AUDIT_FLAGGED",
+    "SKILLS_AUDIT_BLOCKED",
+    "SKILLS_CONFIG_LOCK_BUSY",
     "SKILLS_AUDIT_SKIPPED",
     "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR",
     "SKILLS_BROKEN_SYMLINK",
@@ -197,7 +212,7 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_SYMLINK_OUTSIDE_SKILL",
     "SKILLS_SYMLINK_CYCLE",
     "SKILLS_SKILL_MD_NOT_COPYABLE",
-    "SKILLS_INVALID_ROOT_PACKAGE_JSON",
+    "SKILLS_INVALID_PACKAGE_JSON",
     "SKILLS_PACKAGE_SKILLS_NOT_ARRAY",
     "SKILLS_PACKAGE_SKILLS_INVALID_ENTRY",
     "SKILLS_PACKAGE_SKILLS_NOT_GIT_SOURCE",

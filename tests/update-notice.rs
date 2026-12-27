@@ -23,10 +23,10 @@
 //! or non-Tree-SHA pins, excluded names), so the function can return
 //! `Some(0)` before any request, plus invalid-lock fixtures -> `None`.
 //! All env mutation is serialized on `ENV_LOCK` and restored on drop.
-use skills::commands::update::notice::{
+use skills::utils::ci::is_ci;
+use skills::utils::update_notice::{
     count_outdated_skills, get_update_notice, should_check_for_updates, UpdateNoticeOptions,
 };
-use skills::utils::ci::is_ci;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};

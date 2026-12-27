@@ -101,6 +101,18 @@ pub(crate) fn read_lock_json(path: &Path, invalid_code: &str) -> Result<Option<V
             "expected an object with \"version\" and \"skills\"",
         ));
     }
+    if let Some(skills) = parsed.get("skills").and_then(|v| v.as_object()) {
+        if let Some(bad) = skills.iter().find(|(_, entry)| !entry.is_object()) {
+            return Err(invalid_lock_diagnostic(
+                invalid_code,
+                path,
+                &format!(
+                    "skill entry \"{}\" is not an object",
+                    crate::skills::sanitize::sanitize_metadata(bad.0)
+                ),
+            ));
+        }
+    }
     Ok(Some(parsed))
 }
 
@@ -250,86 +262,227 @@ pub fn write_file_atomic(path: &Path, content: &str) -> Result<()> {
     }
 }
 
-fn break_stale_lock(mutex_path: &Path, stale_modified: SystemTime) {
-    let claimed_path = PathBuf::from(format!(
-        "{}.{}.{}.stale",
-        mutex_path.display(),
-        std::process::id(),
-        random_suffix()
-    ));
-    if std::fs::rename(mutex_path, &claimed_path).is_err() {
-        return;
+fn is_lock_contention_error(error: &std::io::Error) -> bool {
+    // Windows reports EPERM/EBUSY instead of EEXIST while a previous holder
+    // deletes the file.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(5 | 16 | 32 | 303))
+        || error.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return true;
     }
-    if let Ok(moved) = std::fs::metadata(&claimed_path) {
-        if let Ok(moved_modified) = moved.modified() {
-            if moved_modified != stale_modified {
-                // Best-effort restore if the lock was refreshed after the claim.
-                let _ = std::fs::hard_link(&claimed_path, mutex_path);
+    error.kind() == std::io::ErrorKind::AlreadyExists
+}
+
+fn modified_age(metadata: &std::fs::Metadata) -> Option<Duration> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+}
+
+fn metadata_ino(metadata: &std::fs::Metadata) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(metadata.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+#[derive(PartialEq)]
+enum RecoverLockOutcome {
+    Acquired,
+    Unavailable,
+    Busy,
+}
+
+/// Serialize stale-lock recovery and ownership-checked release via a
+/// companion `<mutexPath>.recover` file so two waiters never race to touch
+/// `mutexPath` and a slow holder never unlinks a replacement lock.
+fn with_recover_lock(recover_path: &Path, wait: bool, f: impl FnOnce()) -> RecoverLockOutcome {
+    let deadline = Instant::now() + Duration::from_millis(2_000);
+    loop {
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(recover_path);
+        match opened {
+            Ok(handle) => {
+                drop(handle);
+                break;
+            }
+            Err(error) => {
+                if !is_lock_contention_error(&error) {
+                    return RecoverLockOutcome::Unavailable;
+                }
+                let recover_stat = std::fs::symlink_metadata(recover_path).ok();
+                if recover_stat.as_ref().is_some_and(|s| !s.is_file()) {
+                    return RecoverLockOutcome::Unavailable;
+                }
+                if Instant::now() >= deadline {
+                    return RecoverLockOutcome::Busy;
+                }
+                let stale_recover = recover_stat.as_ref().is_some_and(|stat| {
+                    modified_age(stat).is_some_and(|age| age > Duration::from_millis(5_000))
+                });
+                if stale_recover
+                    && std::fs::remove_file(recover_path).is_ok()
+                    && Instant::now() < deadline
+                {
+                    continue;
+                }
+                if !wait || Instant::now() >= deadline {
+                    return RecoverLockOutcome::Busy;
+                }
+                let jitter = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| (d.subsec_nanos() % 10) as u64)
+                    .unwrap_or(0);
+                std::thread::sleep(Duration::from_millis(5 + jitter));
             }
         }
     }
-    // Best-effort cleanup of the claimed stale lock; callers retry acquisition.
-    let _ = std::fs::remove_file(&claimed_path);
+
+    f();
+    let _ = std::fs::remove_file(recover_path);
+    RecoverLockOutcome::Acquired
 }
 
-struct MutexGuard(PathBuf);
+/// Remove a stale mutex while holding `<mutexPath>.recover`, re-checking
+/// after acquisition. Returns whether the stale lock was removed.
+fn break_stale_lock(
+    mutex_path: &Path,
+    recover_path: &Path,
+    stale_modified: SystemTime,
+    stale_ino: Option<u64>,
+) -> bool {
+    let mut removed = false;
+    let _ = with_recover_lock(recover_path, false, || {
+        if let Ok(current) = std::fs::symlink_metadata(mutex_path) {
+            let stale =
+                modified_age(&current).is_some_and(|age| age > Duration::from_millis(5_000));
+            let same_modified = current.modified().ok() == Some(stale_modified);
+            let same_ino = match stale_ino {
+                Some(ino) => metadata_ino(&current) == Some(ino),
+                None => true,
+            };
+            if current.is_file() && stale && same_modified && same_ino {
+                removed = std::fs::remove_file(mutex_path).is_ok();
+            }
+        }
+    });
+    removed
+}
+
+struct MutexGuard {
+    mutex_path: PathBuf,
+    recover_path: PathBuf,
+    token: String,
+}
+
+impl MutexGuard {
+    fn release_owned(&self) {
+        if std::fs::read_to_string(&self.mutex_path).ok().as_deref() == Some(self.token.as_str()) {
+            let _ = std::fs::remove_file(&self.mutex_path);
+        }
+    }
+}
+
 impl Drop for MutexGuard {
     fn drop(&mut self) {
         // Best-effort unlock in Drop: must never panic, even unwinding.
-        let _ = std::fs::remove_file(&self.0);
+        let outcome = with_recover_lock(&self.recover_path, true, || {
+            self.release_owned();
+        });
+        // If `<mutex>.recover` cannot be created (e.g. a directory occupies
+        // that path), clean up our own mutex token directly; no stale-breaker
+        // can run either.
+        if outcome == RecoverLockOutcome::Unavailable {
+            self.release_owned();
+        }
     }
 }
 
 pub fn with_file_lock<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_file_lock_as(path, busy_diagnostic, f)
+}
+
+/// Cross-process file mutex via exclusive `<path>.lock` (not reentrant);
+/// `busy` builds the timeout diagnostic from the mutex path.
+pub fn with_file_lock_as<T>(
+    path: &Path,
+    busy: impl Fn(&Path) -> Diagnostic,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(path)
     };
     let mutex_path = PathBuf::from(format!("{}.lock", absolute.display()));
+    let recover_path = PathBuf::from(format!("{}.recover", mutex_path.display()));
     let deadline = Instant::now() + Duration::from_millis(10_000);
+    let token = format!("{}:{}", std::process::id(), random_suffix());
 
     loop {
-        match std::fs::OpenOptions::new()
+        let opened = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&mutex_path)
-        {
-            Ok(_handle) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Ok(metadata) = std::fs::metadata(&mutex_path) {
-                    if let Ok(modified) = metadata.modified() {
-                        if modified
-                            .elapsed()
-                            .map(|age| age > Duration::from_millis(5_000))
-                            .unwrap_or(false)
-                        {
-                            break_stale_lock(&mutex_path, modified);
+            .open(&mutex_path);
+        match opened {
+            Ok(mut handle) => {
+                use std::io::Write;
+                if let Err(write_error) = handle.write_all(token.as_bytes()) {
+                    drop(handle);
+                    let _ = std::fs::remove_file(&mutex_path);
+                    return Err(io_diagnostic(&write_error));
+                }
+                drop(handle);
+                break;
+            }
+            Err(error) if is_lock_contention_error(&error) => {
+                let lock_stat = std::fs::symlink_metadata(&mutex_path).ok();
+                if lock_stat.as_ref().is_some_and(|s| !s.is_file()) {
+                    return Err(busy(&mutex_path));
+                }
+                if Instant::now() >= deadline {
+                    return Err(busy(&mutex_path));
+                }
+                if let Some(metadata) = &lock_stat {
+                    let stale = modified_age(metadata)
+                        .is_some_and(|age| age > Duration::from_millis(5_000));
+                    if stale {
+                        let stale_modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+                        let stale_ino = metadata_ino(metadata);
+                        let removed =
+                            break_stale_lock(&mutex_path, &recover_path, stale_modified, stale_ino);
+                        if removed && Instant::now() < deadline {
                             continue;
                         }
                     }
                 }
                 if Instant::now() >= deadline {
-                    return Err(busy_diagnostic(&mutex_path));
+                    return Err(busy(&mutex_path));
                 }
                 let jitter = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .map(|d| (d.subsec_nanos() % 15) as u64)
+                    .map(|d| (d.subsec_nanos() % 10) as u64)
                     .unwrap_or(0);
-                std::thread::sleep(Duration::from_millis(10 + jitter));
-            }
-            #[cfg(windows)]
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                // Previous holder may still be deleting the mutex.
-                if Instant::now() >= deadline {
-                    return Err(busy_diagnostic(&mutex_path));
-                }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(5 + jitter));
             }
             Err(error) => return Err(io_diagnostic(&error)),
         }
     }
 
-    let _guard = MutexGuard(mutex_path);
+    let _guard = MutexGuard {
+        mutex_path,
+        recover_path,
+        token,
+    };
     f()
 }

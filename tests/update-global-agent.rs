@@ -147,8 +147,8 @@ fn updates_installed_files_without_unsupported_targets(detected: &str) {
         "{output}"
     );
     let notices = skipping_notices(&output);
-    assert_eq!(notices.len(), 1, "{output}");
     if detected == "eve and codex" {
+        assert_eq!(notices.len(), 1, "{output}");
         assert!(
             notices[0]
                 .split(|c: char| !c.is_alphanumeric())
@@ -156,6 +156,8 @@ fn updates_installed_files_without_unsupported_targets(detected: &str) {
             "{}",
             notices[0]
         );
+    } else {
+        assert!(!output.contains("no global skills directory"), "{output}");
     }
     assert!(fs::read_to_string(&installed).unwrap().contains("# v2"));
     assert!(!fs::symlink_metadata(&fx.external_grok_skill)

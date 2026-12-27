@@ -1,9 +1,9 @@
 mod common;
 use common::*;
-use skills::commands::add::pipeline::{
+use skills::lock::local::{compute_skill_file_hash, compute_skill_folder_hash, read_local_lock};
+use skills::skills::pipeline::{
     fetch_source, install_from_source, project_placement, SourceRequest,
 };
-use skills::lock::local::{compute_skill_file_hash, compute_skill_folder_hash, read_local_lock};
 use skills::sources::parser::{parse_source, ParseSourceOptions};
 use skills::types::{AgentType, InstallMode};
 use std::collections::HashMap;
@@ -312,7 +312,7 @@ fn run_row(row: Row) {
                 skills: vec!["example".to_string()],
                 ..SourceRequest::default()
             })?;
-            let mut placement = project_placement(&[AgentType::Codex], InstallMode::Symlink);
+            let mut placement = project_placement(&[AgentType::Codex], InstallMode::Symlink, None);
             placement.cwd = Some(fx.project.clone());
             install_from_source(&fetched, &["example".to_string()], &placement)
         })();

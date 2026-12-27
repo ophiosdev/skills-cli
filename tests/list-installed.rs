@@ -203,8 +203,8 @@ fn write_named_skill(dir: &Path, name: &str) {
 
 fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
     let fx = fixture();
-    // claude-code: .claude/skills project and global; augment: .augment/skills both.
-    let (claude_base, augment_base) = if global {
+    // claude-code: .claude/skills project and global; trae: .trae/skills both.
+    let (claude_base, trae_base) = if global {
         (fx.home.clone(), fx.home.clone())
     } else {
         (fx.project.clone(), fx.project.clone())
@@ -216,10 +216,10 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
         "claude-code-filter-test",
     );
     write_named_skill(
-        &augment_base.join(format!(
-            ".augment{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}augment-filter-test"
+        &trae_base.join(format!(
+            ".trae{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}trae-filter-test"
         )),
-        "augment-filter-test",
+        "trae-filter-test",
     );
     // codex is universal: .agents/skills in both scopes.
     let codex_base = if global {
@@ -256,9 +256,9 @@ fn respects_agent_filters_for_undetected_agent_directories(global: bool) {
     assert_eq!(
         sorted_names(&all),
         vec![
-            "augment-filter-test",
             "claude-code-filter-test",
-            "codex-filter-test"
+            "codex-filter-test",
+            "trae-filter-test"
         ]
     );
 }
@@ -356,6 +356,7 @@ fn does_not_repeatedly_parse_the_same_real_skill_md_reached_through_multiple_age
     );
     let claude_skills = fx.project.join(format!(".claude{MAIN_SEPARATOR}skills"));
     let windsurf_skills = fx.project.join(format!(".windsurf{MAIN_SEPARATOR}skills"));
+    fs::create_dir_all(fx.home.join(".codeium/windsurf")).expect("mkdir home .windsurf");
     fs::create_dir_all(&claude_skills).expect("mkdir claude skills");
     fs::create_dir_all(&windsurf_skills).expect("mkdir windsurf skills");
     symlink(&canonical_dir, claude_skills.join(skill_name)).expect("symlink claude skill");
@@ -382,6 +383,7 @@ fn deduplicates_scans_when_agent_skill_directories_link_to_the_same_physical_dir
     let canonical_skills = fx.project.join(format!(".agents{MAIN_SEPARATOR}skills"));
     fs::create_dir_all(fx.project.join(".claude")).expect("mkdir .claude");
     fs::create_dir_all(fx.project.join(".windsurf")).expect("mkdir .windsurf");
+    fs::create_dir_all(fx.home.join(".codeium/windsurf")).expect("mkdir home .windsurf");
     symlink(
         &canonical_skills,
         fx.project.join(format!(".claude{MAIN_SEPARATOR}skills")),

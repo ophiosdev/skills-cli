@@ -1,6 +1,7 @@
 use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::discovery::{is_internal_skill, CONTAINER_SKIP_DIRS};
 use crate::skills::frontmatter::parse_frontmatter;
+use crate::skills::frontmatter_fast::parse_frontmatter_async;
 use crate::skills::hash::{hash_skill_files, is_excluded_path, HashedFile};
 use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::github_host::get_github_host;
@@ -305,16 +306,7 @@ fn run_gh_api(endpoint: &str, host: &str) -> Option<Vec<u8>> {
 
 type ApiTarget<T> = (String, Box<dyn Fn(&[u8]) -> Option<T>>);
 
-fn fetch_with_available_auth<T>(targets: &[ApiTarget<T>], host: &str) -> Option<T> {
-    if let Some(token) = crate::lock::global::get_github_token() {
-        for (endpoint, parse) in targets {
-            if let ApiOutcome::Value(value) =
-                fetch_github_api_once(endpoint, Some(&token), host, parse.as_ref())
-            {
-                return Some(value);
-            }
-        }
-    }
+fn fetch_github_api_via_gh_cli<T>(targets: &[ApiTarget<T>], host: &str) -> Option<T> {
     if GH_CLI_UNAVAILABLE.load(Ordering::Relaxed) {
         return None;
     }
@@ -329,6 +321,19 @@ fn fetch_with_available_auth<T>(targets: &[ApiTarget<T>], host: &str) -> Option<
         }
     }
     None
+}
+
+fn fetch_with_available_auth<T>(targets: &[ApiTarget<T>], host: &str) -> Option<T> {
+    if let Some(token) = crate::lock::global::get_github_token() {
+        for (endpoint, parse) in targets {
+            if let ApiOutcome::Value(value) =
+                fetch_github_api_once(endpoint, Some(&token), host, parse.as_ref())
+            {
+                return Some(value);
+            }
+        }
+    }
+    fetch_github_api_via_gh_cli(targets, host)
 }
 
 /// upstream `fetchFirstGitHubApi`: anonymous first, token/`gh` retry only on a
@@ -359,6 +364,290 @@ fn fetch_first_github_api<T>(
         }
     }
     unanswered
+}
+
+/// Frontmatter fields of a SKILL.md read from a repo tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeSkillFrontmatter {
+    pub name: String,
+    pub metadata: Value,
+}
+
+/// A candidate SKILL.md entry from a fetched GitHub repo tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeSkillCandidate {
+    pub path: String,
+    pub blob_sha: String,
+}
+
+/// Tight cap on REST `git/blobs/{sha}` fallback reads for private repos and GHE hosts.
+pub const MAX_TREE_SKILL_API_FALLBACKS: usize = 8;
+
+fn is_git_blob_sha(s: &str) -> bool {
+    s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn base64_decode_tolerant(s: &str) -> Vec<u8> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| val(*b).is_some()).collect();
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(4) {
+        let mut vals = [0u32; 4];
+        for (i, &b) in chunk.iter().enumerate() {
+            vals[i] = val(b).unwrap_or(0);
+        }
+        if chunk.len() >= 2 {
+            out.push(((vals[0] << 2) | (vals[1] >> 4)) as u8);
+        }
+        if chunk.len() >= 3 {
+            out.push((((vals[1] & 0xF) << 4) | (vals[2] >> 2)) as u8);
+        }
+        if chunk.len() >= 4 {
+            out.push((((vals[2] & 0x3) << 6) | vals[3]) as u8);
+        }
+    }
+    out
+}
+
+fn parse_blob_content(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let content = value.get("content")?.as_str()?;
+    match value.get("encoding").and_then(Value::as_str) {
+        Some("base64") => {
+            Some(String::from_utf8_lossy(&base64_decode_tolerant(content)).into_owned())
+        }
+        _ => Some(content.to_string()),
+    }
+}
+
+fn parse_tree_skill_frontmatter(content: &str) -> Option<TreeSkillFrontmatter> {
+    let parsed = parse_frontmatter_async(content).ok()?;
+    let data = &parsed.data;
+    let name = data.get("name")?.as_str()?;
+    let description = data.get("description")?.as_str()?;
+    let name = sanitize_metadata(name);
+    let description = sanitize_metadata(description);
+    if name.is_empty() || description.is_empty() {
+        return None;
+    }
+    Some(TreeSkillFrontmatter {
+        name,
+        metadata: data.get("metadata").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// Read a SKILL.md's frontmatter by its blob SHA from a fetched tree, using
+/// the same lazy authentication as `fetch_repo_tree`.
+pub fn fetch_tree_skill_frontmatter(
+    owner_repo: &str,
+    blob_sha: &str,
+) -> Option<TreeSkillFrontmatter> {
+    if !is_git_blob_sha(blob_sha) {
+        return None;
+    }
+    let targets: Vec<ApiTarget<String>> = vec![(
+        format!("repos/{owner_repo}/git/blobs/{blob_sha}"),
+        Box::new(parse_blob_content),
+    )];
+    let host = get_github_host();
+    let content = fetch_first_github_api(owner_repo, &targets, &host, None)?;
+    parse_tree_skill_frontmatter(&content)
+}
+
+enum RawFrontmatterOutcome {
+    Ok(Option<TreeSkillFrontmatter>),
+    Stale,
+    Unavailable,
+}
+
+fn fetch_raw_tree_skill_candidate(
+    owner_repo: &str,
+    branch: &str,
+    skill_path: &str,
+    blob_sha: &str,
+) -> RawFrontmatterOutcome {
+    // Always anonymous: never send Authorization to raw.githubusercontent.com.
+    let Some(content) = fetch_raw_content(owner_repo, branch, skill_path) else {
+        return RawFrontmatterOutcome::Unavailable;
+    };
+    if git_blob_sha(&content) != blob_sha.to_lowercase() {
+        return RawFrontmatterOutcome::Stale;
+    }
+    RawFrontmatterOutcome::Ok(parse_tree_skill_frontmatter(&content))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BlobApiAuthMode {
+    Unauth,
+    Token,
+    Gh,
+}
+
+fn probe_blob_api(
+    owner_repo: &str,
+    blob_sha: &str,
+    host: &str,
+) -> Option<(String, BlobApiAuthMode, Option<String>)> {
+    let endpoint = format!("repos/{owner_repo}/git/blobs/{blob_sha}");
+    let try_auth = || -> Option<(String, BlobApiAuthMode, Option<String>)> {
+        if let Some(token) = crate::lock::global::get_github_token() {
+            match fetch_github_api_once(&endpoint, Some(&token), host, &parse_blob_content) {
+                ApiOutcome::Value(content) => {
+                    return Some((content, BlobApiAuthMode::Token, Some(token)));
+                }
+                ApiOutcome::RateLimited => return None,
+                _ => {}
+            }
+        }
+        let targets: Vec<ApiTarget<String>> =
+            vec![(endpoint.clone(), Box::new(parse_blob_content))];
+        fetch_github_api_via_gh_cli(&targets, host)
+            .map(|content| (content, BlobApiAuthMode::Gh, None))
+    };
+
+    if is_rate_limited_this_session() {
+        return try_auth();
+    }
+    match fetch_github_api_once(&endpoint, None, host, &parse_blob_content) {
+        ApiOutcome::Value(content) => Some((content, BlobApiAuthMode::Unauth, None)),
+        ApiOutcome::RateLimited => {
+            RATE_LIMITED_THIS_SESSION.store(true, Ordering::Relaxed);
+            try_auth()
+        }
+        ApiOutcome::AuthRetryable => try_auth(),
+        ApiOutcome::Failed => None,
+    }
+}
+
+/// Read frontmatter for pending SKILL.md candidates from a fetched GitHub
+/// repo tree. On `github.com`, probes `raw.githubusercontent.com`
+/// anonymously first (zero REST quota, blob-SHA verified); private repos and
+/// GHE hosts fall back to `git/blobs/{sha}` under a tight cap, stopping on
+/// rate-limit or auth failures.
+pub fn fetch_tree_skill_frontmatters(
+    owner_repo: &str,
+    branch: &str,
+    candidates: &[TreeSkillCandidate],
+) -> Vec<Option<TreeSkillFrontmatter>> {
+    let mut results: Vec<Option<TreeSkillFrontmatter>> = vec![None; candidates.len()];
+    if !crate::sources::parser::is_github_full_name(owner_repo) || candidates.is_empty() {
+        return results;
+    }
+    let valid: Vec<(usize, &TreeSkillCandidate)> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| is_git_blob_sha(&c.blob_sha))
+        .collect();
+    if valid.is_empty() {
+        return results;
+    }
+    let host = get_github_host();
+
+    if host == "github.com" {
+        let first = valid[0].1;
+        let first_outcome =
+            fetch_raw_tree_skill_candidate(owner_repo, branch, &first.path, &first.blob_sha);
+        let first_unavailable = matches!(first_outcome, RawFrontmatterOutcome::Unavailable);
+        if !first_unavailable {
+            if let RawFrontmatterOutcome::Ok(frontmatter) = first_outcome {
+                results[valid[0].0] = frontmatter;
+            }
+            let rest: Vec<&TreeSkillCandidate> = valid[1..].iter().map(|(_, c)| *c).collect();
+            if !rest.is_empty() {
+                let outcomes = crate::utils::concurrency::map_concurrent(
+                    &rest,
+                    crate::utils::concurrency::http_concurrency(),
+                    |candidate| {
+                        fetch_raw_tree_skill_candidate(
+                            owner_repo,
+                            branch,
+                            &candidate.path,
+                            &candidate.blob_sha,
+                        )
+                    },
+                );
+                for (i, outcome) in outcomes.into_iter().enumerate() {
+                    if let RawFrontmatterOutcome::Ok(frontmatter) = outcome {
+                        results[valid[i + 1].0] = frontmatter;
+                    }
+                }
+            }
+            return results;
+        }
+    }
+
+    // Private repo on github.com (anonymous raw unavailable) or GHE host.
+    let api_candidates = &valid[..valid.len().min(MAX_TREE_SKILL_API_FALLBACKS)];
+    let Some((first_content, mode, token)) =
+        probe_blob_api(owner_repo, &api_candidates[0].1.blob_sha, &host)
+    else {
+        return results;
+    };
+    results[api_candidates[0].0] = parse_tree_skill_frontmatter(&first_content);
+    let rest = &api_candidates[1..];
+    if rest.is_empty() {
+        return results;
+    }
+
+    if mode == BlobApiAuthMode::Gh {
+        for (index, candidate) in rest {
+            let targets: Vec<ApiTarget<String>> = vec![(
+                format!("repos/{owner_repo}/git/blobs/{}", candidate.blob_sha),
+                Box::new(parse_blob_content),
+            )];
+            let Some(content) = fetch_github_api_via_gh_cli(&targets, &host) else {
+                break;
+            };
+            results[*index] = parse_tree_skill_frontmatter(&content);
+        }
+        return results;
+    }
+
+    let stopped = AtomicBool::new(false);
+    let rest_items: Vec<(usize, String)> = rest
+        .iter()
+        .map(|(index, candidate)| (*index, candidate.blob_sha.clone()))
+        .collect();
+    let outcomes = crate::utils::concurrency::map_concurrent(
+        &rest_items,
+        crate::utils::concurrency::http_concurrency(),
+        |(index, blob_sha)| {
+            if stopped.load(Ordering::SeqCst) {
+                return (*index, None);
+            }
+            let endpoint = format!("repos/{owner_repo}/git/blobs/{blob_sha}");
+            let outcome =
+                fetch_github_api_once(&endpoint, token.as_deref(), &host, &parse_blob_content);
+            match outcome {
+                ApiOutcome::Value(content) => (*index, parse_tree_skill_frontmatter(&content)),
+                ApiOutcome::RateLimited => {
+                    if mode == BlobApiAuthMode::Unauth {
+                        RATE_LIMITED_THIS_SESSION.store(true, Ordering::Relaxed);
+                    }
+                    stopped.store(true, Ordering::SeqCst);
+                    (*index, None)
+                }
+                ApiOutcome::AuthRetryable => {
+                    stopped.store(true, Ordering::SeqCst);
+                    (*index, None)
+                }
+                ApiOutcome::Failed => (*index, None),
+            }
+        },
+    );
+    for (index, frontmatter) in outcomes {
+        results[index] = frontmatter;
+    }
+    results
 }
 
 fn tree_fetch_failed() -> Diagnostic {
@@ -716,8 +1005,27 @@ pub fn skill_md_contents_match_tree(owner_repo: &str, tree: &RepoTree, paths: &[
     })
 }
 
+fn encode_github_ref(r: &str) -> String {
+    r.split('/')
+        .map(crate::utils::url::encode_uri_component)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn encode_github_path(path: &str) -> String {
+    encode_github_ref(path)
+}
+
 fn fetch_raw_content(owner_repo: &str, branch: &str, file_path: &str) -> Option<String> {
-    let url = format!("{}/{owner_repo}/{branch}/{file_path}", raw_base());
+    if !crate::sources::parser::is_github_full_name(owner_repo) {
+        return None;
+    }
+    let url = format!(
+        "{}/{owner_repo}/{}/{}",
+        raw_base(),
+        encode_github_ref(branch),
+        encode_github_path(file_path)
+    );
     let response = http_get(&url, &[])?;
     if (200..300).contains(&response.status) {
         Some(String::from_utf8_lossy(&response.body).into_owned())

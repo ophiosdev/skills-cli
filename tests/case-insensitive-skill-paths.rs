@@ -1,7 +1,7 @@
-use skills::commands::update::relocation::{
+use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
+use skills::skills::relocation::{
     resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
 };
-use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use skills::sources::blob::{get_skill_folder_hash_from_tree, RepoTree, TreeEntry};
 use std::collections::HashMap;
 use std::fs;

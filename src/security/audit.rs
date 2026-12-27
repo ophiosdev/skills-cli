@@ -319,7 +319,7 @@ fn encode_source_path(source: &str) -> String {
         .join("/")
 }
 
-fn source_audit_base_url(source: &str) -> String {
+pub fn source_audit_base_url(source: &str) -> String {
     format!("https://skills.sh/{}", encode_source_path(source))
 }
 
@@ -454,12 +454,22 @@ pub fn is_audit_enabled() -> bool {
     !crate::security::audit_policy::is_audit_env_opted_out()
 }
 
+pub fn is_critical_audit(audit: Option<&PartnerAudit>) -> bool {
+    let Some(audit) = audit else { return false };
+    audit.risk == "critical"
+        || audit
+            .risk_level
+            .as_deref()
+            .is_some_and(|level| level.to_lowercase() == "critical")
+}
+
 pub fn is_flagged_audit(audit: Option<&PartnerAudit>) -> bool {
     let Some(audit) = audit else { return false };
     audit.status.as_deref() == Some("warn")
         || audit.status.as_deref() == Some("fail")
         || audit.alerts.unwrap_or(0) > 0
         || FLAGGED_RISKS.contains(&audit.risk.as_str())
+        || is_critical_audit(Some(audit))
 }
 
 pub fn skill_audit_url(source: &str, slug: &str) -> String {
@@ -483,6 +493,35 @@ pub fn has_flagged_audits(data: Option<&AuditResponse>, slugs: &[String]) -> boo
     slugs
         .iter()
         .any(|slug| data.skills.get(slug).is_some_and(skill_has_flagged_audit))
+}
+
+pub fn has_critical_audits(data: Option<&AuditResponse>, slugs: &[String]) -> bool {
+    let Some(data) = data else { return false };
+    slugs.iter().any(|slug| {
+        data.skills
+            .get(slug)
+            .is_some_and(|skill| all_audits(skill).iter().any(|a| is_critical_audit(Some(a))))
+    })
+}
+
+pub fn has_critical_findings(findings: &[AuditFinding]) -> bool {
+    findings
+        .iter()
+        .any(|finding| finding.severity.to_lowercase() == "critical")
+}
+
+/// `SKILLS_AUDIT_BLOCKED` diagnostic (upstream catalog entry).
+pub fn audit_blocked_diagnostic(skills: &[String], url: &str) -> Diagnostic {
+    Diagnostic::new(
+        "SKILLS_AUDIT_BLOCKED",
+        format!(
+            "Blocked due to critical security audit findings on skills.sh: {}",
+            skills.join(", ")
+        ),
+    )
+    .with_fix(format!(
+        "Review the findings at {url}. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway."
+    ))
 }
 
 pub fn extract_skill_findings(
@@ -516,7 +555,9 @@ pub fn extract_skill_findings(
                 sanitized
             }
         };
-        let severity = {
+        let severity = if partner.risk == "critical" {
+            "critical".to_string()
+        } else {
             let raw = partner
                 .risk_level
                 .clone()
@@ -1003,16 +1044,52 @@ pub fn report_flagged_audit(flagged_audit: &FlaggedSkillAudit) {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| flagged_audit.slug.clone());
     let lines = format_flagged_findings(&[(display_name, flagged_audit.findings.clone())]);
-    if !lines.is_empty() {
+    if lines.is_empty() {
+        return;
+    }
+    if crate::ui::prompts::is_in_clack_flow() {
+        crate::ui::prompts::clack_warn_detail(&lines.join("\n"));
+    } else {
         eprintln!("{}", lines.join("\n"));
     }
 }
 
-pub fn confirm_flagged_skill(flagged_audit: Option<&FlaggedSkillAudit>) -> Result<bool> {
+/// Prompt on a flagged audit in interactive runs; in non-interactive runs
+/// report it and block only when findings are critical and `--yes` was not
+/// explicitly given (upstream `confirmFlaggedSkill`). `message` is a template
+/// whose first `{}` is replaced with the sanitized skill display name.
+pub fn confirm_flagged_skill(
+    flagged_audit: Option<&FlaggedSkillAudit>,
+    prompt: bool,
+    explicit_yes: bool,
+    message: &str,
+    on_decline: &dyn Fn(&str),
+) -> Result<bool> {
     let Some(flagged_audit) = flagged_audit else {
         return Ok(true);
     };
+    let skill_name = sanitize_metadata(
+        &flagged_audit
+            .skill
+            .as_ref()
+            .map(audit_skill_display_name)
+            .unwrap_or_else(|| flagged_audit.slug.clone()),
+    );
+
+    if prompt {
+        report_flagged_audit(flagged_audit);
+        let message = message.replacen("{}", &skill_name, 1);
+        let confirmed = crate::ui::prompts::prompt_confirm(&message, false);
+        if confirmed == Some(true) {
+            return Ok(true);
+        }
+        on_decline(&skill_name);
+        return Ok(false);
+    }
+
     report_flagged_audit(flagged_audit);
-    // No prompt seam in the stub signature: upstream clack confirm defaults false.
-    Ok(false)
+    if !explicit_yes && has_critical_findings(&flagged_audit.findings) {
+        return Err(audit_blocked_diagnostic(&[skill_name], &flagged_audit.url));
+    }
+    Ok(true)
 }

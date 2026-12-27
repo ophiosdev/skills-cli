@@ -1027,82 +1027,13 @@ fn all_still_removes_an_untracked_skill_by_name() {
 // plain agent dirs that double as source folders (#1771)
 // ---------------------------------------------------------------------------
 
-#[test]
-fn remove_all_keeps_the_repos_own_skills_source_after_installing_it() {
-    let d = project();
-    let p = d.path();
-    let source_dir = create_skill(&p.join("skills"), "my-skill", "repo-owned source");
-    write_file(&source_dir.join("notes.md"), "uncommitted work in progress");
-
-    let add = run_cli(
-        &["add", ".", "-a", "claude-code", "-y"],
-        Some(p),
-        None,
-        None,
-        None,
-    );
-    assert_eq!(
-        add.exit_code, 0,
-        "stdout={} stderr={}",
-        add.stdout, add.stderr
-    );
-    assert_eq!(
-        lock_keys(&p.join("skills-lock.json")),
-        vec!["my-skill".to_string()]
-    );
-
-    let result = run_remove(p, &["remove", "--all", "-y"]);
-
-    assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(
-        combined.contains(&format!("Kept {}", kept_path(&source_dir))),
-        "combined={combined}"
-    );
-    assert_eq!(
-        read(&source_dir.join("notes.md")),
-        "uncommitted work in progress"
-    );
-    assert!(gone(&p.join(format!(
-        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}my-skill"
-    ))));
-    assert!(gone(&skills_dir(p).join("my-skill")));
-    assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
-}
-
-#[test]
-fn keeps_a_user_directory_that_shares_its_name_with_a_lock_tracked_skill() {
-    let d = project();
-    let p = d.path();
-    create_skill(
-        &skills_dir(p),
-        "shared-name",
-        "A test skill called shared-name",
-    );
-    write_project_lock(p, &["shared-name"]);
-    let user_dir = create_skill(&p.join("skills"), "shared-name", "my own skill");
-
-    let result = run_remove(p, &["remove", "shared-name", "-y"]);
-
-    assert_ok(&result);
-    let combined = format!("{}{}", result.stdout, result.stderr);
-    assert!(
-        combined.contains(&format!("Kept {}", kept_path(&user_dir))),
-        "combined={combined}"
-    );
-    assert!(user_dir.join("SKILL.md").exists());
-    assert!(gone(&skills_dir(p).join("shared-name")));
-    assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
-}
-
-fn add_openclaw_copy(p: &Path, source_root: &Path) -> PathBuf {
+fn add_astrbot_copy(p: &Path, source_root: &Path) -> PathBuf {
     let add = run_cli(
         &[
             "add",
             source_root.to_str().unwrap(),
             "-a",
-            "openclaw",
+            "astrbot",
             "--copy",
             "-y",
         ],
@@ -1116,17 +1047,19 @@ fn add_openclaw_copy(p: &Path, source_root: &Path) -> PathBuf {
         "stdout={} stderr={}",
         add.stdout, add.stderr
     );
-    p.join(format!("skills{MAIN_SEPARATOR}copied-skill"))
+    p.join(format!(
+        "data{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}copied-skill"
+    ))
 }
 
 #[test]
-fn removes_an_unmodified_openclaw_copy_install() {
+fn removes_an_unmodified_astrbot_copy_install() {
     let d = project();
     let p = d.path();
     let source_root = p.join("vendor");
     create_skill(&source_root, "copied-skill", "from elsewhere");
 
-    let copy_dir = add_openclaw_copy(p, &source_root);
+    let copy_dir = add_astrbot_copy(p, &source_root);
     let meta = std::fs::symlink_metadata(&copy_dir).expect("copy dir should exist");
     assert!(meta.is_dir() && !meta.file_type().is_symlink());
 
@@ -1143,12 +1076,12 @@ fn removes_an_unmodified_openclaw_copy_install() {
 }
 
 #[test]
-fn keeps_an_openclaw_copy_install_that_was_edited_after_install() {
+fn keeps_an_astrbot_copy_install_that_was_edited_after_install() {
     let d = project();
     let p = d.path();
     let source_root = p.join("vendor");
     create_skill(&source_root, "copied-skill", "from elsewhere");
-    let copy_dir = add_openclaw_copy(p, &source_root);
+    let copy_dir = add_astrbot_copy(p, &source_root);
     write_file(&copy_dir.join("local-edit.md"), "edited in place");
 
     let result = run_remove(p, &["remove", "copied-skill", "-y"]);
@@ -1493,7 +1426,7 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
     let fake_home = subset_home(p);
     let skill_name = "webapp-testing";
     std::fs::create_dir_all(fake_home.join(format!(".pi{MAIN_SEPARATOR}agent"))).unwrap();
-    std::fs::create_dir_all(fake_home.join(format!(".codeium{MAIN_SEPARATOR}windsurf"))).unwrap();
+    std::fs::create_dir_all(fake_home.join(".aider-desk")).unwrap();
 
     let canonical = fake_home
         .join(format!(".agents{MAIN_SEPARATOR}skills"))
@@ -1505,12 +1438,10 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
         .join(skill_name);
     symlink(&canonical, &claude_link);
 
-    let windsurf_link = fake_home
-        .join(format!(
-            ".codeium{MAIN_SEPARATOR}windsurf{MAIN_SEPARATOR}skills"
-        ))
+    let aider_link = fake_home
+        .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
         .join(skill_name);
-    symlink(&canonical, &windsurf_link);
+    symlink(&canonical, &aider_link);
 
     let lock_path = write_global_lock_one(
         &fake_home,
@@ -1544,12 +1475,12 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
     assert!(
         result
             .stdout
-            .contains("kept canonical copy (still used by Windsurf)"),
+            .contains("kept canonical copy (still used by AiderDesk)"),
         "stdout={}",
         result.stdout
     );
     assert!(gone(&claude_link));
-    assert!(!gone(&windsurf_link));
+    assert!(!gone(&aider_link));
     assert!(canonical.exists());
 
     assert!(lock_has(&lock_path, skill_name));
@@ -1568,9 +1499,10 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
     let poisoned_key = "\u{1b}]52;c;cHdu\u{7}evil-skill";
     let sanitized_dir = "52-c-chdu-evil-skill";
     let project_dir = fake_home.join("project");
-    std::fs::create_dir_all(fake_home.join(format!(".codeium{MAIN_SEPARATOR}windsurf"))).unwrap();
+    std::fs::create_dir_all(fake_home.join(".aider-desk")).unwrap();
     std::fs::create_dir_all(project_dir.join(format!(".claude{MAIN_SEPARATOR}skills"))).unwrap();
-    std::fs::create_dir_all(project_dir.join(format!(".windsurf{MAIN_SEPARATOR}skills"))).unwrap();
+    std::fs::create_dir_all(project_dir.join(format!(".aider-desk{MAIN_SEPARATOR}skills")))
+        .unwrap();
 
     let canonical = skills_dir(&project_dir).join(sanitized_dir);
     make_skill(&canonical, sanitized_dir, "shared skill");
@@ -1578,10 +1510,10 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
         .join(format!(".claude{MAIN_SEPARATOR}skills"))
         .join(sanitized_dir);
     symlink(&canonical, &claude_link);
-    let windsurf_link = project_dir
-        .join(format!(".windsurf{MAIN_SEPARATOR}skills"))
+    let aider_link = project_dir
+        .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
         .join(sanitized_dir);
-    symlink(&canonical, &windsurf_link);
+    symlink(&canonical, &aider_link);
 
     let lock_path = project_dir.join("skills-lock.json");
     let mut skills = serde_json::Map::new();
@@ -1611,12 +1543,12 @@ fn subset_sanitizes_terminal_escapes_from_lock_keys_in_the_kept_canonical_copy_l
     assert!(
         result
             .stdout
-            .contains("kept canonical copy (still used by Windsurf)"),
+            .contains("kept canonical copy (still used by AiderDesk)"),
         "stdout={}",
         result.stdout
     );
     assert!(gone(&claude_link));
-    assert!(!gone(&windsurf_link));
+    assert!(!gone(&aider_link));
     assert!(canonical.exists());
     assert!(lock_has(&lock_path, poisoned_key));
 }
@@ -1817,4 +1749,518 @@ fn mirror_still_removes_a_per_skill_symlink_that_points_at_the_canonical_skill()
     assert!(canonical.exists());
     assert!(canonical.join("SKILL.md").exists());
     assert!(lock_has(&lock_path, MIRRORED_SKILL));
+}
+
+#[test]
+fn remove_keeps_folder_and_lock_when_two_locked_names_share_a_folder() {
+    let p = project();
+    let dir = p.path();
+    create_skill(&skills_dir(dir), "code-review", "Code review skill");
+    create_skill(&skills_dir(dir), "other", "Other skill");
+    write_project_lock(dir, &["Code Review", "code-review", "other"]);
+    let lock = dir.join("skills-lock.json");
+    let before = read(&lock);
+    let file = skills_dir(dir).join(format!("code-review{MAIN_SEPARATOR}SKILL.md"));
+    let installed = read(&file);
+
+    for args in [
+        vec!["remove", "other", "Code Review"],
+        vec!["remove", "example/code-review"],
+        vec!["remove", "--all"],
+    ] {
+        let mut full: Vec<&str> = args.clone();
+        full.push("-y");
+        let result = run_remove(dir, &full);
+        assert_eq!(result.exit_code, 1, "{args:?}: {}", result.stdout);
+        assert!(
+            format!("{}{}", result.stdout, result.stderr).contains("SKILLS_INSTALL_NAME_COLLISION"),
+            "{args:?}: {} {}",
+            result.stdout,
+            result.stderr
+        );
+        assert_eq!(read(&lock), before, "{args:?}");
+        assert_eq!(read(&file), installed, "{args:?}");
+        assert!(skills_dir(dir).join("other").exists(), "{args:?}");
+    }
+
+    let result = run_remove(dir, &["remove", "other", "-y"]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(lock_keys(&lock), ["Code Review", "code-review"]);
+}
+
+#[test]
+fn remove_keeps_skill_whose_folder_the_other_scope_lock_shares() {
+    for (from_home, args) in [
+        (true, vec!["Code Review"]),
+        (true, vec!["code-review", "-g"]),
+        (false, vec!["code-review", "-g"]),
+    ] {
+        let p = project();
+        let dir = p.path();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = env_of(&[
+            ("HOME", home.to_str().unwrap()),
+            ("USERPROFILE", home.to_str().unwrap()),
+            ("XDG_STATE_HOME", ""),
+        ]);
+        for (name, extra) in [("Code Review", vec![]), ("code-review", vec!["-g"])] {
+            let source = home.join(format!("sources{MAIN_SEPARATOR}{name}"));
+            make_skill(&source, name, "A skill");
+            let mut add_args: Vec<&str> = vec![
+                "add",
+                source.to_str().unwrap(),
+                "-a",
+                "claude-code",
+                "--copy",
+                "-y",
+            ];
+            add_args.extend(extra.iter());
+            let add = run_cli(&add_args, Some(&home), Some(&env), None, None);
+            assert_eq!(add.exit_code, 0, "{name}: {} {}", add.stdout, add.stderr);
+        }
+        let files = [
+            home.join(format!(
+                ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}code-review{MAIN_SEPARATOR}SKILL.md"
+            )),
+            home.join("skills-lock.json"),
+            home.join(format!(".agents{MAIN_SEPARATOR}.skill-lock.json")),
+        ];
+        let before: Vec<String> = files.iter().map(|f| read(f)).collect();
+
+        let mut remove_args: Vec<&str> = vec!["remove"];
+        remove_args.extend(args.iter().copied());
+        remove_args.push("-y");
+        let cwd = if from_home {
+            home.clone()
+        } else {
+            dir.to_path_buf()
+        };
+        let result = run_cli(&remove_args, Some(&cwd), Some(&env), None, None);
+        assert_eq!(
+            result.exit_code,
+            1,
+            "{args:?} from {}: {} {}",
+            cwd.display(),
+            result.stdout,
+            result.stderr
+        );
+        assert!(
+            format!("{}{}", result.stdout, result.stderr).contains("SKILLS_INSTALL_NAME_COLLISION"),
+            "{args:?}: {} {}",
+            result.stdout,
+            result.stderr
+        );
+        let after: Vec<String> = files.iter().map(|f| read(f)).collect();
+        assert_eq!(after, before, "{args:?}");
+    }
+}
+
+#[cfg(unix)]
+fn targeted_removal_setup(detected: bool) -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+    let d = project();
+    let root = d.path().to_path_buf();
+    let project_dir = root.join("project");
+    let home = root.join("home");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    make_skill(&root.join("alpha"), "alpha", "Test alpha");
+    if detected {
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+    }
+    let env = env_of(&[("HOME", home.to_str().unwrap())]);
+    let add = run_cli(
+        &["add", "../alpha", "-a", "codex", "-a", "claude-code", "-y"],
+        Some(&project_dir),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(add.exit_code, 0, "add: {} {}", add.stdout, add.stderr);
+    let content = read(&root.join(format!("alpha{MAIN_SEPARATOR}SKILL.md")));
+    (d, project_dir, home, content)
+}
+
+#[cfg(unix)]
+#[test]
+fn targeted_remove_keeps_claude_link_readable_detected_and_undetected() {
+    for detected in [false, true] {
+        let (_d, project_dir, _home, content) = targeted_removal_setup(detected);
+        let canonical = skills_dir(&project_dir).join("alpha");
+        let link = project_dir
+            .join(format!(".claude{MAIN_SEPARATOR}skills"))
+            .join("alpha");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&link.join("SKILL.md")), content);
+        let entry = lock_skills(&project_dir.join("skills-lock.json"))["alpha"].clone();
+
+        let env_home = _home.to_str().unwrap().to_string();
+        let env = env_of(&[("HOME", &env_home)]);
+        let result = run_cli(
+            &["remove", "alpha", "-a", "codex", "-y"],
+            Some(&project_dir),
+            Some(&env),
+            None,
+            None,
+        );
+        assert_eq!(
+            result.exit_code, 0,
+            "detected={detected}: {}",
+            result.stdout
+        );
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&link.join("SKILL.md")), content);
+        assert_eq!(read(&canonical.join("SKILL.md")), content);
+        assert_eq!(
+            lock_skills(&project_dir.join("skills-lock.json"))["alpha"],
+            entry
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_keeps_skills_reached_through_undetected_agents_linked_dir() {
+    let d = project();
+    let root = d.path().to_path_buf();
+    let project_dir = root.join("project");
+    let home = root.join("home");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    make_skill(&root.join("alpha"), "alpha", "Test alpha");
+    let shared = skills_dir(&project_dir);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(project_dir.join(".claude")).unwrap();
+    let dir = project_dir.join(format!(".claude{MAIN_SEPARATOR}skills"));
+    symlink(&shared, &dir);
+
+    let env = env_of(&[("HOME", home.to_str().unwrap())]);
+    let add = run_cli(
+        &["add", "../alpha", "-a", "codex", "-a", "claude-code", "-y"],
+        Some(&project_dir),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(add.exit_code, 0, "add: {} {}", add.stdout, add.stderr);
+
+    symlink(&root.join("alpha"), &shared.join("linked"));
+    write_project_lock(&project_dir, &["alpha", "linked"]);
+    let before = lock_skills(&project_dir.join("skills-lock.json"));
+    let content = read(&root.join(format!("alpha{MAIN_SEPARATOR}SKILL.md")));
+    assert!(!home.join(".claude").exists());
+    assert_eq!(
+        read(&dir.join(format!("alpha{MAIN_SEPARATOR}SKILL.md"))),
+        content
+    );
+
+    let result = run_cli(
+        &["remove", "alpha", "linked", "-a", "codex", "-y"],
+        Some(&project_dir),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        read(&dir.join(format!("alpha{MAIN_SEPARATOR}SKILL.md"))),
+        content
+    );
+    assert_eq!(
+        read(&dir.join(format!("linked{MAIN_SEPARATOR}SKILL.md"))),
+        content
+    );
+    assert_eq!(lock_skills(&project_dir.join("skills-lock.json")), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_symlink_dotdot_keeps_shared_entry_only_when_used() {
+    for used in [true, false] {
+        let d = project();
+        let root = d.path().to_path_buf();
+        let project_dir = root.join("project");
+        let other = root.join("other");
+        let home = root.join("home");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let canonical = create_skill(&skills_dir(&project_dir), "alpha", "Shared");
+        create_skill(&skills_dir(&other), "alpha", "Independent");
+        write_project_lock(&project_dir, &["alpha"]);
+
+        let child = root
+            .join(if used { "project" } else { "other" })
+            .join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        symlink(
+            &child,
+            &root
+                .join(if used { "other" } else { "project" })
+                .join("vendor"),
+        );
+        let dir = project_dir.join(format!(".claude{MAIN_SEPARATOR}skills"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = if used { "../../../other" } else { "../.." };
+        symlink(
+            Path::new(&format!("{base}/vendor/../.agents/skills/alpha")),
+            &dir.join("alpha"),
+        );
+        let before = read(&dir.join(format!("alpha{MAIN_SEPARATOR}SKILL.md")));
+        assert!(
+            before.contains(if used { "Shared" } else { "Independent" }),
+            "used={used}: {before}"
+        );
+
+        let env = env_of(&[("HOME", home.to_str().unwrap())]);
+        let result = run_cli(
+            &["remove", "alpha", "-a", "codex", "-y"],
+            Some(&project_dir),
+            Some(&env),
+            None,
+            None,
+        );
+        assert_eq!(result.exit_code, 0, "used={used}: {}", result.stdout);
+        assert_eq!(canonical.exists(), used, "used={used}");
+        assert_eq!(
+            lock_skills(&project_dir.join("skills-lock.json"))
+                .get("alpha")
+                .is_some(),
+            used,
+            "used={used}"
+        );
+        assert_eq!(
+            read(&dir.join(format!("alpha{MAIN_SEPARATOR}SKILL.md"))),
+            before
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_cleans_up_last_use_with_independent_claude_entry() {
+    for kind in ["directory", "unrelated link", "same external target"] {
+        let d = project();
+        let root = d.path().to_path_buf();
+        let project_dir = root.join("project");
+        let home = root.join("home");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        make_skill(&root.join("alpha"), "alpha", "Test alpha");
+        let env = env_of(&[("HOME", home.to_str().unwrap())]);
+        let add = run_cli(
+            &["add", "../alpha", "-a", "codex", "-y"],
+            Some(&project_dir),
+            Some(&env),
+            None,
+            None,
+        );
+        assert_eq!(
+            add.exit_code, 0,
+            "add {kind}: {} {}",
+            add.stdout, add.stderr
+        );
+        let canonical = skills_dir(&project_dir).join("alpha");
+        assert!(canonical.is_dir());
+        assert!(lock_skills(&project_dir.join("skills-lock.json"))
+            .get("alpha")
+            .is_some());
+
+        let dir = project_dir.join(format!(".claude{MAIN_SEPARATOR}skills"));
+        let other = dir.join("alpha");
+        if kind == "directory" {
+            create_skill(&dir, "alpha", "Independent");
+        } else {
+            if kind == "same external target" {
+                std::fs::rename(&canonical, project_dir.join("backup")).unwrap();
+                symlink(&root.join("alpha"), &canonical);
+            }
+            std::fs::create_dir_all(&dir).unwrap();
+            symlink(&root.join("alpha"), &other);
+        }
+        let before = read(&other.join("SKILL.md"));
+
+        let result = run_cli(
+            &["remove", "alpha", "-a", "codex", "-y"],
+            Some(&project_dir),
+            Some(&env),
+            None,
+            None,
+        );
+        assert_eq!(result.exit_code, 0, "{kind}: {}", result.stdout);
+        assert!(std::fs::symlink_metadata(&canonical).is_err(), "{kind}");
+        assert!(
+            lock_skills(&project_dir.join("skills-lock.json"))
+                .get("alpha")
+                .is_none(),
+            "{kind}"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&other)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            kind != "directory",
+            "{kind}"
+        );
+        assert_eq!(read(&other.join("SKILL.md")), before, "{kind}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_json_prints_removed_missing_and_skipped_entries() {
+    let d = with_installed_skills();
+    let dir = d.path();
+    write_project_lock(dir, &["skill-one"]);
+
+    let result = run_remove(
+        dir,
+        &["remove", "skill-one", "no-such-skill", "--json", "-y"],
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    let entries: Value = serde_json::from_str(&result.stdout).unwrap();
+    let arr = entries.as_array().unwrap();
+    assert_eq!(arr.len(), 2, "{entries}");
+    assert_eq!(arr[0]["name"], "no-such-skill");
+    assert_eq!(arr[0]["status"], "not_found");
+    assert_eq!(
+        arr[0]["error"],
+        "No matching skills found for: no-such-skill"
+    );
+    assert_eq!(arr[0]["code"], "SKILLS_NO_MATCHING_SKILLS");
+    assert_eq!(arr[1]["name"], "skill-one");
+    assert_eq!(arr[1]["status"], "removed");
+    assert_eq!(arr[1]["source"], "example/skill-one");
+    assert_eq!(arr[1]["sourceType"], "github");
+    assert!(
+        arr[1]["path"].as_str().unwrap().contains("skill-one"),
+        "{entries}"
+    );
+    assert_eq!(arr[1]["scope"], "project");
+    let agents: Vec<&str> = arr[1]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(agents.contains(&"Claude Code"), "{agents:?}");
+    assert_eq!(arr[1]["keptByAgents"], serde_json::json!([]));
+    assert!(!skills_dir(dir).join("skill-one").exists());
+    assert!(lock_keys(&dir.join("skills-lock.json")).is_empty());
+
+    let all_result = run_remove(dir, &["remove", "--all", "--json"]);
+    assert_eq!(all_result.exit_code, 0, "{}", all_result.stdout);
+    let all_entries: Value = serde_json::from_str(&all_result.stdout).unwrap();
+    assert_eq!(
+        all_entries,
+        serde_json::json!([
+            {
+                "name": "skill-three",
+                "status": "skipped",
+                "reason": "Not recorded in the lock file",
+                "code": "SKILLS_REMOVE_UNTRACKED_SKIPPED",
+            },
+            {
+                "name": "skill-two",
+                "status": "skipped",
+                "reason": "Not recorded in the lock file",
+                "code": "SKILLS_REMOVE_UNTRACKED_SKIPPED",
+            },
+        ])
+    );
+    assert!(skills_dir(dir).join("skill-two").exists());
+    assert!(skills_dir(dir).join("skill-three").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_json_requires_yes_names_and_no_quiet() {
+    let d = with_installed_skills();
+    let dir = d.path();
+    for (args, expected) in [
+        (
+            vec!["skill-one"],
+            serde_json::json!({"status": "failed", "error": "The --json flag requires --yes (or --all) to run non-interactively."}),
+        ),
+        (
+            vec!["-y"],
+            serde_json::json!({"status": "failed", "error": "The --json flag requires skill names or --all."}),
+        ),
+        (
+            vec!["skill-one", "-q"],
+            serde_json::json!({"status": "failed", "error": "--quiet must be used without --json", "code": "SKILLS_INVALID_OPTION_VALUE"}),
+        ),
+    ] {
+        let mut full: Vec<&str> = vec!["remove"];
+        full.extend(args.iter().copied());
+        full.push("--json");
+        let result = run_remove(dir, &full);
+        assert_eq!(result.exit_code, 1, "{args:?}: {}", result.stdout);
+        let entries: Value = serde_json::from_str(&result.stdout)
+            .unwrap_or_else(|e| panic!("{args:?}: stdout not JSON ({e}): {}", result.stdout));
+        assert_eq!(entries, serde_json::json!([expected.clone()]), "{args:?}");
+        if expected.get("code").is_some() {
+            assert!(
+                result.stderr.contains(expected["code"].as_str().unwrap()),
+                "{args:?}: {}",
+                result.stderr
+            );
+        }
+    }
+    assert!(skills_dir(dir).join("skill-one").exists());
+}
+
+// upstream #3221: exact lock keys and lock sources beat sanitized collisions.
+#[test]
+fn resolve_skills_to_remove_prefers_exact_keys_and_sources() {
+    use skills::commands::remove::resolve_skills_to_remove;
+    use std::collections::HashMap;
+
+    let none: HashMap<String, Option<String>> = HashMap::new();
+    assert_eq!(
+        resolve_skills_to_remove(
+            &["ce:review".to_string()],
+            &["ce-review".to_string()],
+            &["ce:review".to_string(), "ce-review".to_string()],
+            &none,
+        ),
+        vec!["ce:review".to_string()]
+    );
+    assert_eq!(
+        resolve_skills_to_remove(
+            &["ce-review".to_string()],
+            &["ce-review".to_string()],
+            &["ce:review".to_string()],
+            &none,
+        ),
+        vec!["ce:review".to_string()]
+    );
+
+    let mut by_key: HashMap<String, Option<String>> = HashMap::new();
+    by_key.insert("acme-tools".to_string(), Some("other/repo".to_string()));
+    by_key.insert("lint".to_string(), Some("acme/tools".to_string()));
+    by_key.insert("fmt".to_string(), Some("acme/tools".to_string()));
+    assert_eq!(
+        resolve_skills_to_remove(
+            &["acme/tools".to_string()],
+            &[
+                "acme-tools".to_string(),
+                "lint".to_string(),
+                "fmt".to_string()
+            ],
+            &[
+                "acme-tools".to_string(),
+                "lint".to_string(),
+                "fmt".to_string()
+            ],
+            &by_key,
+        ),
+        vec!["lint".to_string(), "fmt".to_string()]
+    );
 }

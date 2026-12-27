@@ -2,28 +2,27 @@ use crate::commands::add::output::{
     apply_results_gitignore, finish_add_install, log_auto_selected_skills, render_install_summary,
     result_rows, show_skill_list, start_update_notice, SummaryItem,
 };
-use crate::commands::add::pipeline::{
+use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
+use crate::diagnostics::{format_error, Diagnostic, Result};
+use crate::skills::discovery::{
+    filter_skills_for_add, get_skill_display_name, should_install_internal_skills,
+};
+use crate::skills::pipeline::{
     self, blob_fallback_json, clear_placement_side_channels, locked_subagents,
     rename_multiple_error, rename_skill, set_create_missing_roots, set_skip_pairs,
     source_skill_name, take_exit_code, DownloadRoot, InstalledSkill, ResolveSkillsOptions,
 };
-use crate::commands::add::targets::{
+use crate::skills::targets::{
     self, choose_target_agents, clack_intro, clack_outro, confirm_proceed_with, diagnostic_detail,
     error_outro, finalize_target_agents, is_agent_allowed_id, log_info, log_message, log_step,
     log_warn, out_line, parse_agents_config, print_diagnostic, print_security_note,
     prompt_multiselect, resolve_install_mode, set_json_mode, spinner_clear, spinner_start,
     spinner_stop, validate_requested_agents, ChooseTargetAgentsOptions, PromptItem,
 };
-use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
-use crate::commands::args::{
-    bool_spec, parse_cli_args, spec, value_bool, value_last, value_list, value_opt_bool,
-    OptionSpec, ParseCliArgsOptions,
-};
-use crate::diagnostics::{format_error, Diagnostic, Result};
-use crate::skills::discovery::{
-    filter_skills_for_add, get_skill_display_name, should_install_internal_skills,
-};
 use crate::types::{AgentType, Skill, SkillsConfig, SourceKind};
+use crate::utils::args::{
+    parse_cli_args, value_bool, value_last, value_list, value_opt_bool, ParseCliArgsOptions,
+};
 use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -45,6 +44,8 @@ pub struct AddOptions {
     pub subagent: Option<Vec<String>>,
     pub json: Option<bool>,
     pub rename: Option<String>,
+    /// Internal override for callers passing implicit `yes: true` (find prompt).
+    pub explicit_yes: Option<bool>,
     pub quiet: Option<bool>,
     pub bypass_audit: Option<bool>,
     pub audit: Option<bool>,
@@ -302,6 +303,9 @@ impl AddRunner {
 pub fn run_add(args: &[String], options: &AddOptions) -> Result<i32> {
     if options.quiet == Some(true) && !crate::ui::prompts::is_quiet() {
         return crate::ui::prompts::with_quiet_output(|| run_add(args, options));
+    }
+    if !crate::ui::prompts::is_in_clack_flow() {
+        return crate::ui::prompts::with_clack_warnings(|| run_add(args, options));
     }
     let mut runner = AddRunner {
         options: options.clone(),
@@ -564,15 +568,36 @@ fn run_add_inner(runner: &mut AddRunner, args: &[String]) -> i32 {
             let is_clone =
                 crate::diagnostics::GIT_CLONE_DIAGNOSTIC_CODES.contains(&error.code.as_str());
             if is_clone {
+                let fragment_hint = if error.code == "SKILLS_GIT_CLONE_FAILED"
+                    && crate::sources::git::is_missing_ref_error(&error.message)
+                    && crate::sources::parser::has_github_root_fragment_ref(&source)
+                {
+                    "The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part."
+                } else {
+                    ""
+                };
                 targets::log_error(&crate::ui::color::PC.red("Failed to clone repository"));
-                for line in format_error(&error).lines() {
-                    diagnostic_detail(&crate::ui::color::PC.dim(line));
+                let mut detail_lines: Vec<String> = format_error(&error)
+                    .lines()
+                    .map(|line| crate::ui::color::PC.dim(line))
+                    .collect();
+                if !fragment_hint.is_empty() {
+                    detail_lines.push(crate::ui::color::PC.dim(fragment_hint));
                 }
+                diagnostic_detail(&detail_lines.join("\n"));
                 runner.show_tip();
                 clack_outro(&crate::ui::color::PC.red("Installation failed"));
                 runner.finish(
                     1,
-                    Some(format!("Failed to clone repository\n{}", error.message)),
+                    Some(format!(
+                        "Failed to clone repository\n{}{}",
+                        error.message,
+                        if fragment_hint.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n{fragment_hint}")
+                        }
+                    )),
                 )
             } else {
                 print_diagnostic(&error);
@@ -609,10 +634,10 @@ fn run_add_main(
         let prepared_page = notion_page_id;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             if let Some(page_id) = prepared_page {
-                crate::commands::notion_test::prepare_notion_skill_source(&page_id)
+                crate::sources::notion::prepare_notion_skill_source(&page_id)
                     .map(|p| (p.root_dir, Some(p.temp_dir), p.downloads, None))
             } else {
-                crate::commands::notion_test::prepare_notion_pack_source()
+                crate::sources::notion::prepare_notion_pack_source()
                     .map(|p| (PathBuf::new(), None, p.downloads, Some(p.pack_count)))
             }
         }));
@@ -872,6 +897,7 @@ fn run_add_main(
                 description: s.description.clone(),
                 extra: None,
                 plugin_name: s.plugin_name.clone(),
+                plugin_names: s.plugin_names.clone(),
             })
             .collect::<Vec<_>>();
         show_skill_list(&entries, "Use --skill <name> to install specific skills");
@@ -945,31 +971,40 @@ fn run_add_main(
             .collect();
         log_auto_selected_skills(&entries);
     } else {
-        let mut sorted = selected_skills.clone();
-        sorted.sort_by(|a, b| {
-            let a_none = a.plugin_name.is_none();
-            let b_none = b.plugin_name.is_none();
-            a_none
-                .cmp(&b_none)
+        // One entry per skill and plugin group; every entry shares the same skill value.
+        let mut entries: Vec<(usize, Option<String>)> = Vec::new();
+        for (idx, skill) in selected_skills.iter().enumerate() {
+            if skill.plugin_names.is_empty() {
+                entries.push((idx, None));
+            } else {
+                for group in &skill.plugin_names {
+                    entries.push((idx, Some(group.clone())));
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            a.1.is_none()
+                .cmp(&b.1.is_none())
                 .then_with(|| {
-                    a.plugin_name
-                        .as_deref()
+                    a.1.as_deref()
                         .unwrap_or("")
-                        .cmp(b.plugin_name.as_deref().unwrap_or(""))
+                        .cmp(b.1.as_deref().unwrap_or(""))
                 })
-                .then_with(|| get_skill_display_name(a).cmp(&get_skill_display_name(b)))
+                .then_with(|| {
+                    get_skill_display_name(&selected_skills[a.0])
+                        .cmp(&get_skill_display_name(&selected_skills[b.0]))
+                })
         });
-        let has_groups = sorted.iter().any(|s| s.plugin_name.is_some());
-        let items: Vec<PromptItem> = sorted
+        let has_groups = entries.iter().any(|(_, g)| g.is_some());
+        let items: Vec<PromptItem> = entries
             .iter()
-            .enumerate()
-            .map(|(i, skill)| PromptItem {
-                value: i.to_string(),
-                label: get_skill_display_name(skill),
+            .map(|(idx, group)| PromptItem {
+                value: idx.to_string(),
+                label: get_skill_display_name(&selected_skills[*idx]),
                 hint: None,
-                detail: Some(skill.description.clone()),
+                detail: Some(selected_skills[*idx].description.clone()),
                 group: if has_groups {
-                    Some(match &skill.plugin_name {
+                    Some(match group {
                         Some(p) => crate::ui::format::kebab_to_title(p),
                         None => "Other".to_string(),
                     })
@@ -984,10 +1019,12 @@ fn run_add_main(
             "Select skills to install"
         };
         let picked = prompt_multiselect(message, &items, &[], None, true);
+        let mut seen_picked: std::collections::HashSet<usize> = std::collections::HashSet::new();
         selected_skills = picked
             .iter()
             .filter_map(|v| v.parse::<usize>().ok())
-            .filter_map(|i| sorted.get(i).cloned())
+            .filter(|i| seen_picked.insert(*i))
+            .filter_map(|i| selected_skills.get(i).cloned())
             .collect();
     }
 
@@ -1072,8 +1109,14 @@ fn run_add_main(
     let install_targets = finalized.install_targets;
 
     let cwd = std::env::current_dir().unwrap_or_default();
-    if write_lockfile && !install_globally {
-        crate::lock::local::read_local_lock(Some(&cwd), false).map_err(FlowError::Diag)?;
+    {
+        let names: Vec<String> = selected_skills.iter().map(get_skill_display_name).collect();
+        let locked = if write_lockfile {
+            pipeline::locked_skill_names(install_globally, Some(&cwd)).map_err(FlowError::Diag)?
+        } else {
+            Vec::new()
+        };
+        pipeline::check_install_names(&names, &locked).map_err(FlowError::Diag)?;
     }
 
     let update_notice = if json_mode {
@@ -1116,9 +1159,20 @@ fn run_add_main(
         true,
     );
 
+    let mut critical_skills: Vec<Skill> = Vec::new();
     if let Some(data) = &audit_data {
         if let Some(repo) = &audit_repo {
             has_flagged_risk = crate::security::audit::has_flagged_audits(Some(data), &audit_slugs);
+            critical_skills = selected_skills
+                .iter()
+                .filter(|skill| {
+                    crate::security::audit::has_critical_audits(
+                        Some(data),
+                        &[source_skill_name(skill)],
+                    )
+                })
+                .cloned()
+                .collect();
             let pairs: Vec<(String, String)> = selected_skills
                 .iter()
                 .map(|s| (source_skill_name(s), get_skill_display_name(s)))
@@ -1127,6 +1181,34 @@ fn run_add_main(
             if !lines.is_empty() {
                 print_security_note(&lines.join("\n"), "Security Risk Assessments");
             }
+        }
+    }
+
+    // Critical findings block non-interactive runs without explicit -y.
+    let explicit_yes = runner
+        .options
+        .explicit_yes
+        .unwrap_or_else(|| runner.options.yes == Some(true));
+    let can_prompt = runner.options.yes != Some(true) && std::io::stdin().is_terminal();
+    if !critical_skills.is_empty() && audit_repo.is_some() && !can_prompt && !explicit_yes {
+        if let Some(repo) = audit_repo.as_ref() {
+            let url = if critical_skills.len() == 1 {
+                crate::security::audit::skill_audit_url(
+                    repo,
+                    &source_skill_name(&critical_skills[0]),
+                )
+            } else {
+                crate::security::audit::source_audit_base_url(repo)
+            };
+            let names: Vec<String> = critical_skills
+                .iter()
+                .map(|skill| {
+                    crate::skills::sanitize::sanitize_metadata(&get_skill_display_name(skill))
+                })
+                .collect();
+            return Err(FlowError::Diag(
+                crate::security::audit::audit_blocked_diagnostic(&names, &url),
+            ));
         }
     }
 
@@ -1317,8 +1399,8 @@ fn run_add_main(
                 "path": written.canonical_path.clone().unwrap_or_else(|| written.path.clone()),
                 "scope": if install_globally { "global" } else { "project" },
                 "agents": skill_results.iter().filter(|r| !r.skipped).map(|r| {
-                    crate::commands::add::targets::target_display_name(
-                        &crate::commands::add::targets::InstallTarget {
+                    crate::skills::targets::target_display_name(
+                        &crate::skills::targets::InstallTarget {
                             agent: r.agent,
                             subagent: r.subagent.clone(),
                         },
@@ -1426,6 +1508,8 @@ pub fn prompt_for_find_skills(options: Option<&AddOptions>, target_agents: Optio
             skill: Some(vec!["find-skills".to_string()]),
             global: Some(true),
             yes: Some(true),
+            explicit_yes: Some(false),
+            bypass_audit: options.and_then(|o| o.bypass_audit),
             agent: Some(agents_for.iter().map(|a| a.as_str().to_string()).collect()),
             ..Default::default()
         };
@@ -1443,44 +1527,8 @@ pub fn prompt_for_find_skills(options: Option<&AddOptions>, target_agents: Optio
     };
     let _ = run();
 }
-pub(crate) fn add_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("global", Some("g")),
-        bool_spec("project", Some("p")),
-        bool_spec("yes", Some("y")),
-        bool_spec("list", Some("l")),
-        bool_spec("all", None),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-        spec("skill", "list", Some("s"), Some("a skill name"), false),
-        spec(
-            "exclude",
-            "list",
-            None,
-            Some("a skill name or pattern"),
-            false,
-        ),
-        spec("metadata", "string", None, Some("a JSON value"), false),
-        bool_spec("full-depth", None),
-        bool_spec("no-full-depth", None),
-        bool_spec("include-internal", None),
-        bool_spec("no-include-internal", None),
-        bool_spec("no-lockfile", None),
-        bool_spec("no-config", None),
-        bool_spec("json", None),
-        bool_spec("quiet", Some("q")),
-        bool_spec("copy", None),
-        bool_spec("symlink", None),
-        spec("subagent", "list", None, Some("a subagent name"), false),
-        spec("rename", "string", None, Some("a skill name"), false),
-        bool_spec("bypass-audit", None),
-        bool_spec("audit", None),
-        bool_spec("gitignore", None),
-        bool_spec("no-gitignore", None),
-    ]
-}
-
 pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
-    let specs = add_specs();
+    let specs = crate::commands::specs::add_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let values = &parsed.values;
     let mut errors = parsed.errors;
@@ -1537,6 +1585,7 @@ pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
         subagent: value_list(values, "subagent"),
         json: value_opt_bool(values, "json"),
         rename: None,
+        explicit_yes: None,
         quiet: value_opt_bool(values, "quiet"),
         bypass_audit: value_opt_bool(values, "bypass-audit"),
         audit: tri("audit", "bypass-audit"),

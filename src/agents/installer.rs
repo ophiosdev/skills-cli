@@ -115,7 +115,7 @@ fn resolve_path(path: &Path) -> PathBuf {
     }
 }
 
-fn is_path_safe(base: &Path, target: &Path) -> bool {
+pub(crate) fn is_path_safe(base: &Path, target: &Path) -> bool {
     let nb = resolve_path(base);
     let nt = resolve_path(target);
     nt == nb || nt.starts_with(&nb)

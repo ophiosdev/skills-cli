@@ -179,7 +179,9 @@ fn does_not_create_self_loop_when_canonical_and_agent_paths_match() {
 fn skips_agent_installs_that_would_overwrite_the_source_directory() {
     let skill_name = "source-overlap-skill";
     let (_root, project) = project_fixture();
-    let skill_dir = project.join("skills").join(skill_name);
+    let skill_dir = project.join(format!(
+        ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}{skill_name}"
+    ));
     fs::create_dir_all(&skill_dir).expect("mkdir skill");
     fs::write(
         skill_dir.join("SKILL.md"),
@@ -188,9 +190,15 @@ fn skips_agent_installs_that_would_overwrite_the_source_directory() {
     .expect("write SKILL.md");
     fs::write(skill_dir.join("extra.txt"), "preserve me\n").expect("write extra");
 
-    let agent_dir = project.join("skills").join(skill_name);
+    let agent_dir = skill_dir.clone();
     assert!(paths_overlap(&skill_dir, &agent_dir));
-    let result = install_ok(skill_name, &skill_dir, AgentType::Openclaw, &project, false);
+    let result = install_ok(
+        skill_name,
+        &skill_dir,
+        AgentType::ClaudeCode,
+        &project,
+        false,
+    );
 
     assert_eq!(result, agent_dir);
     let md = fs::symlink_metadata(&skill_dir).expect("lstat source");
@@ -456,30 +464,30 @@ fn creates_project_local_claude_code_symlinks_for_blob_installs_when_claude_dir_
 
 #[test]
 fn creates_a_blob_symlink_when_the_caller_allows_the_missing_agent_root() {
-    let skill_name = "explicit-kiro-blob-skill";
+    let skill_name = "explicit-aider-blob-skill";
     let (_root, project) = project_fixture();
 
-    let result = install_blob_ok(skill_name, AgentType::KiroCli, &project, true);
+    let result = install_blob_ok(skill_name, AgentType::AiderDesk, &project, true);
 
     assert_eq!(
         result,
         project
-            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
             .join(skill_name)
     );
     assert!(fs::symlink_metadata(
         project
-            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
             .join(skill_name)
     )
-    .expect("lstat kiro skill")
+    .expect("lstat aider skill")
     .file_type()
     .is_symlink());
 }
 
 #[test]
 fn skips_a_well_known_symlink_when_the_agent_project_directory_does_not_exist() {
-    let skill_name = "missing-kiro-well-known-skill";
+    let skill_name = "missing-aider-well-known-skill";
     let (_root, project) = project_fixture();
 
     let content = format!("---\nname: {skill_name}\ndescription: test\n---\n");
@@ -502,16 +510,19 @@ fn skips_a_well_known_symlink_when_the_agent_project_directory_does_not_exist() 
         ..WellKnownSkill::default()
     };
 
-    let result =
-        install_well_known_skill_for_agent(&well_known, AgentType::KiroCli, &opts(&project, false))
-            .expect("install succeeds");
+    let result = install_well_known_skill_for_agent(
+        &well_known,
+        AgentType::AiderDesk,
+        &opts(&project, false),
+    )
+    .expect("install succeeds");
 
     let canonical_skill = project
         .join(format!(".agents{MAIN_SEPARATOR}skills"))
         .join(skill_name);
     assert_eq!(result, canonical_skill);
     assert!(should_skip_project_agent_dir(
-        AgentType::KiroCli,
+        AgentType::AiderDesk,
         false,
         &project,
         false
@@ -526,22 +537,25 @@ fn skips_a_well_known_symlink_when_the_agent_project_directory_does_not_exist() 
     project_entries.sort();
     assert_eq!(project_entries, vec![".agents".to_string()]);
 
-    let explicit =
-        install_well_known_skill_for_agent(&well_known, AgentType::KiroCli, &opts(&project, true))
-            .expect("explicit install succeeds");
+    let explicit = install_well_known_skill_for_agent(
+        &well_known,
+        AgentType::AiderDesk,
+        &opts(&project, true),
+    )
+    .expect("explicit install succeeds");
 
     assert_eq!(
         explicit,
         project
-            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
             .join(skill_name)
     );
     assert!(fs::symlink_metadata(
         project
-            .join(format!(".kiro{MAIN_SEPARATOR}skills"))
+            .join(format!(".aider-desk{MAIN_SEPARATOR}skills"))
             .join(skill_name)
     )
-    .expect("lstat kiro skill")
+    .expect("lstat aider skill")
     .file_type()
     .is_symlink());
 }

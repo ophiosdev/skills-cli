@@ -9,11 +9,11 @@ fn uses_zcode_global_and_project_directories() {
     assert_eq!(agent.display_name, "ZCode");
     assert_eq!(
         Path::new(&agent.skills_dir),
-        Path::new(&format!(".zcode{MAIN_SEPARATOR}skills"))
+        Path::new(&format!(".agents{MAIN_SEPARATOR}skills"))
     );
     assert_eq!(
         agent.global_skills_dir.as_deref().map(Path::new),
-        Some(home.join(".zcode").join("skills")).as_deref()
+        Some(home.join(".agents").join("skills")).as_deref()
     );
 }
 
