@@ -404,7 +404,10 @@ fn select_agents_interactive_offers_antigravity_as_a_selectable_agent_in_global_
     );
     assert_stdout_contains(&result, "Universal (.agents/skills)");
     assert_stdout_contains(&result, "Codex");
-    assert_stdout_contains(&result, ".gemini/config/skills");
+    assert_stdout_contains(
+        &result,
+        &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"),
+    );
     assert!(f
         .home
         .join(format!(

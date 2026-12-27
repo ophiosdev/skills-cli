@@ -385,7 +385,10 @@ fn interactive_global_add_lets_detected_claude_and_codex_pick_antigravity() {
     // Offered output contains antigravity (label + global hint rendered
     // by the search toggle) and it was picked.
     assert_stdout_contains(&result, "Antigravity");
-    assert_stdout_contains(&result, ".gemini/config/skills");
+    assert_stdout_contains(
+        &result,
+        &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"),
+    );
     assert_stdout_contains(&result, "Installation method");
     assert!(f.global_canonical_skill_md().exists());
     assert!(f.gemini_skill().join("SKILL.md").exists());
@@ -436,7 +439,10 @@ fn interactive_global_add_declines_detected_eve_and_picks_antigravity() {
     );
     assert_scope_prompt_before_agent_prompt(&result);
     assert_stdout_contains(&result, "Antigravity");
-    assert_stdout_contains(&result, ".gemini/config/skills");
+    assert_stdout_contains(
+        &result,
+        &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"),
+    );
     assert!(f.global_canonical_skill_md().exists());
     assert!(f.gemini_skill().join("SKILL.md").exists());
     assert_eq!(
@@ -483,7 +489,10 @@ fn interactive_global_add_from_well_known_source_picks_antigravity() {
     assert_ok_both(&result);
     assert_scope_prompt_before_agent_prompt(&result);
     assert_stdout_contains(&result, "Antigravity");
-    assert_stdout_contains(&result, ".gemini/config/skills");
+    assert_stdout_contains(
+        &result,
+        &format!(".gemini{MAIN_SEPARATOR}config{MAIN_SEPARATOR}skills"),
+    );
     assert!(f.gemini_skill().join("SKILL.md").exists());
     assert_eq!(
         fs::read_to_string(f.gemini_skill().join("SKILL.md")).unwrap(),

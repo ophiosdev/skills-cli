@@ -244,7 +244,12 @@ fn resolves_hermes_home_posix_cases() {
                 ("HERMES_HOME", Some("%P%/work".into())),
                 ("P", Some("other".into())),
             ],
-            PathBuf::from("%P%/work"),
+            // Percent-var expansion is Windows-only (posix keeps it literal).
+            if cfg!(windows) {
+                PathBuf::from("other/work")
+            } else {
+                PathBuf::from("%P%/work")
+            },
         ),
     ];
     for (pairs, expected_home) in cases {
