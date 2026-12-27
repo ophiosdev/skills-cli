@@ -200,11 +200,24 @@ fn resolves_hermes_home_posix_cases() {
     let home = temp.path().join("home");
     std::fs::create_dir(&home).unwrap();
     let strip_dot = |s: String| s.strip_prefix("./").map(str::to_string).unwrap_or(s);
-    let cases: Vec<(Vec<(&'static str, Option<String>)>, PathBuf)> = vec![
-        (vec![], home.join(".hermes")),
+    // Windows default branch: LOCALAPPDATA (cleared by the guard) else
+    // ~/AppData/Local; POSIX default branch: ~/.hermes.
+    let default_hermes_home = if cfg!(windows) {
+        home.join("AppData").join("Local").join("hermes")
+    } else {
+        home.join(".hermes")
+    };
+    let suffixed_hermes_home = if cfg!(windows) {
+        home.join("AppData").join("Local").join("hermes-work")
+    } else {
+        home.join(".hermes-work")
+    };
+    type EnvCase = (Vec<(&'static str, Option<String>)>, PathBuf);
+    let cases: Vec<EnvCase> = vec![
+        (vec![], default_hermes_home),
         (
             vec![("HERMES_DATA_DIR_SUFFIX", Some("-work".into()))],
-            home.join(".hermes-work"),
+            suffixed_hermes_home,
         ),
         (
             vec![
@@ -407,13 +420,15 @@ fn prefers_universal_skills_paths_and_keeps_legacy_dirs_discoverable() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let saved: Vec<(&str, Option<std::ffi::OsString>)> = ["HOME", "USERPROFILE", "GROK_HOME"]
-        .iter()
-        .map(|k| (*k, std::env::var_os(k)))
-        .collect();
+    let saved: Vec<(&str, Option<std::ffi::OsString>)> =
+        ["HOME", "USERPROFILE", "GROK_HOME", "XDG_CONFIG_HOME"]
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
     std::env::set_var("HOME", &home);
     std::env::set_var("USERPROFILE", &home);
     std::env::remove_var("GROK_HOME");
+    std::env::remove_var("XDG_CONFIG_HOME");
 
     let global_of = |ty: AgentType| -> PathBuf {
         PathBuf::from(get_agent(ty).unwrap().global_skills_dir.unwrap())
@@ -439,7 +454,13 @@ fn prefers_universal_skills_paths_and_keeps_legacy_dirs_discoverable() {
     // XDG-backed universal fallback uses ~/.config across platforms.
     let universal_dir = global_of(AgentType::Universal);
     assert_eq!(universal_dir, home.join(".config/agents/skills"));
-    let universal_str = universal_dir.to_string_lossy();
+    // Compare relative to the fixture home: temp roots themselves sit
+    // under ~/Library (macOS) or AppData (Windows).
+    let universal_str = universal_dir
+        .strip_prefix(&home)
+        .unwrap_or(universal_dir.as_path())
+        .to_string_lossy()
+        .into_owned();
     assert!(!universal_str.contains("Library"));
     assert!(!universal_str.contains("Preferences"));
     assert!(!universal_str.contains("AppData"));

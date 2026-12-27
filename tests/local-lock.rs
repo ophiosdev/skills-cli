@@ -703,9 +703,20 @@ fn independent_lock_additions_produce_valid_merge_friendly_json() {
 
 // upstream #3221: stale-lock recovery serialization + token-checked release.
 fn set_mtime_old(path: &Path) {
-    let file = std::fs::OpenOptions::new().read(true).open(path).unwrap();
-    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-        .unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    // Windows needs write access to set times; directories cannot be
+    // opened for writing there, so fall back to read-only and treat
+    // directory mtimes as best-effort (non-file lock paths ignore age).
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(old))
+        .or_else(|_| std::fs::File::open(path).and_then(|f| f.set_modified(old)));
+    if path.is_dir() {
+        let _ = result;
+    } else {
+        result.unwrap();
+    }
 }
 
 #[test]

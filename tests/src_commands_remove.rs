@@ -2008,7 +2008,7 @@ fn remove_symlink_dotdot_keeps_shared_entry_only_when_used() {
         std::fs::create_dir_all(&dir).unwrap();
         let base = if used { "../../../other" } else { "../.." };
         symlink(
-            &Path::new(&format!("{base}/vendor/../.agents/skills/alpha")).to_path_buf(),
+            Path::new(&format!("{base}/vendor/../.agents/skills/alpha")),
             &dir.join("alpha"),
         );
         let before = read(&dir.join(format!("alpha{MAIN_SEPARATOR}SKILL.md")));

@@ -3,7 +3,7 @@ use common::*;
 use skills::skills::discovery::discover_skills;
 use skills::skills::plugin_manifest::get_plugin_groupings;
 use std::fs;
-use std::path::MAIN_SEPARATOR;
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 #[test]
 fn maps_skill_paths_to_plugin_names() {
     let d = tempfile::tempdir().unwrap();
@@ -128,7 +128,7 @@ fn preserves_all_plugin_groups_and_merges_same_name_duplicates() {
             "Duplicate xlsx in another plugin",
         ),
     ] {
-        let p = root.join(dir.replace('/', &MAIN_SEPARATOR.to_string()));
+        let p = root.join(dir.replace('/', MAIN_SEPARATOR_STR));
         fs::create_dir_all(&p).unwrap();
         fs::write(
             p.join("SKILL.md"),
@@ -196,7 +196,7 @@ fn add_list_shows_skill_under_every_plugin_group() {
         ("skills/docx", "docx"),
         ("skills/standalone", "standalone"),
     ] {
-        let p = repo.join(dir.replace('/', &MAIN_SEPARATOR.to_string()));
+        let p = repo.join(dir.replace('/', MAIN_SEPARATOR_STR));
         fs::create_dir_all(&p).unwrap();
         fs::write(
             p.join("SKILL.md"),

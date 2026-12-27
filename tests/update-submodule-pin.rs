@@ -43,7 +43,6 @@ fn skill_content(version: &str) -> String {
 
 struct Fixture {
     _root: tempfile::TempDir,
-    root: PathBuf,
     home: PathBuf,
     project: PathBuf,
     catalog: PathBuf,
@@ -150,7 +149,6 @@ fn updates_to_catalog_pin_rather_than_submodule_tip() {
         fs::create_dir_all(dir).unwrap();
     }
     let fx = Fixture {
-        root: root_path.clone(),
         home: home.clone(),
         project: project.clone(),
         catalog: catalog.clone(),
