@@ -14,7 +14,7 @@ flowchart TD
     D --> FLT["Filter inventory: drop TS-perf,<br/>TS-security, repo-settings<br/>changes"]
     FLT --> S["Sync schema/config.json<br/>top-level mirror +<br/>key check vs Rust schema"]
     S --> E["Check out pinned tag in snapshot<br/>clone + build Rust release"]
-    E --> F["Run alignment harness<br/>offline lane, 22 cases<br/>twin dirs: exits, output,<br/>trees, lockfiles"]
+    E --> F["Run alignment harness<br/>offline lane, 27 cases<br/>twin dirs: exits, output,<br/>trees, lockfiles"]
     F --> G{"Any unexplained<br/>diffs?"}
     G -->|"yes"| H["Triage diffs + read linked PRs:<br/>implement Rust changes<br/>port new upstream tests<br/>allowlist deliberate divergences"]
     H --> F
@@ -129,8 +129,9 @@ Lanes:
 
 - **Offline (default, in harness):** version, help texts, init,
   add-local variants, list/JSON, install restore/dry-run, remove,
-  sync fixture, sync lock-only, update-local, config round-trip,
-  error cases, malformed lock.
+  migrate legacy (dry-run/JSON/apply), sync fixture, sync lock-only,
+  update-local, update --json, config round-trip, error cases,
+  malformed lock.
 - **Network (future, not in harness):** GitHub clone adds, `find`,
   flagged-audit live cases. Add as separate opt-in cases only when
   they can be made non-flaky (stub servers preferred over live network).

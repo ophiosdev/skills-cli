@@ -255,6 +255,11 @@ const SETUPS = {
   malformed(ctx) {
     fs.writeFileSync(path.join(ctx.proj, "skills-lock.json"), "{invalid json");
   },
+  legacy(ctx) {
+    // Universal agents' legacy dirs (windsurf/augment -> .agents/skills).
+    writeSkill(path.join(ctx.proj, ".windsurf", "skills", "alpha"), "alpha");
+    writeSkill(path.join(ctx.proj, ".augment", "skills", "beta"), "beta");
+  },
 };
 
 // ---------- cases ----------
@@ -303,6 +308,16 @@ const CASES = [
     setup: "fixture",
     steps: [["add", path.join("..", "fixture"), "-y"], ["remove", "--all"], ["list"]],
   },
+  {
+    name: "migrate-legacy",
+    setup: "legacy",
+    steps: [
+      { args: ["migrate", "--dry-run", "--all", "--json"], json: true },
+      ["migrate", "--dry-run", "--all"],
+      ["migrate", "--all", "-y"],
+      ["list"],
+    ],
+  },
   { name: "sync-fixture", setup: "syncpkg", steps: [["sync", "-y"]] },
   { name: "sync-gitignore-bracket-parity", setup: "syncpkgGitignoreBrackets", steps: [["sync", "-y"]] },
   { name: "sync-lock-only", setup: "lockonly", steps: [["sync"]] },
@@ -314,6 +329,15 @@ const CASES = [
       { mutate: (ctx) => writeSkill(path.join(ctx.root, "fixture", "skills", "alpha"), "alpha") },
       ["update", "alpha"],
       ["update"],
+    ],
+  },
+  {
+    name: "update-json",
+    setup: "fixture",
+    steps: [
+      ["add", path.join("..", "fixture"), "--skill", "alpha", "-y"],
+      { args: ["update", "--json", "-y"], json: true },
+      { args: ["update", "--json", "-y", "alpha"], json: true },
     ],
   },
   {
