@@ -1,15 +1,15 @@
 //! CLI entry: routing, banner, help (mirrors `src/cli`).
 use crate::agents::detect::is_running_in_agent;
 use crate::commands::add::add::{parse_add_options, run_add};
-use crate::commands::args::{verify_cli_args, ParseCliArgsOptions};
 use crate::commands::completions::run_completions;
-use crate::commands::config::{config_specs, run_config};
+use crate::commands::config::run_config;
 use crate::commands::find::{parse_find_options, run_find};
 use crate::commands::init::{parse_init_options, run_init};
 use crate::commands::install::{parse_install_options, run_install_from_lock};
 use crate::commands::list::{parse_list_options, run_list};
 use crate::commands::migrate::run_migrate;
 use crate::commands::remove::{parse_remove_options, remove_command};
+use crate::commands::specs::config_specs;
 use crate::commands::sync::{parse_sync_options, run_sync};
 use crate::commands::update::update::{parse_update_options, run_update};
 use crate::commands::use_::{parse_use_options, run_use, use_help};
@@ -17,6 +17,7 @@ use crate::config::cli::{load_cli_config, LoadCliConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result as DiagResult};
 use crate::types::SkillsConfig;
 use crate::ui::color::{color_enabled, BOLD, DIM, GRAYS, RESET, TEXT};
+use crate::utils::args::{verify_cli_args, ParseCliArgsOptions};
 use std::path::PathBuf;
 
 /// Logo lines (`LOGO_LINES` in `cli`).

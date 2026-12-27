@@ -1,5 +1,4 @@
 pub mod add;
-pub mod args;
 pub mod completions;
 pub mod config;
 pub mod find;
@@ -7,8 +6,8 @@ pub mod init;
 pub mod install;
 pub mod list;
 pub mod migrate;
-pub mod notion_test;
 pub mod remove;
+pub(crate) mod specs;
 pub mod sync;
 pub mod update;
 pub mod use_;

@@ -1,4 +1,4 @@
-//! Agent/scope/mode selection and prompts, port of `commands/add/targets`.
+//! Agent/scope/mode selection and prompts (shared install targets).
 //!
 //! Interactive prompts read raw keystrokes from stdin bytes (the test
 //! harness drives them with piped keystrokes: search text + space toggle +
@@ -18,6 +18,8 @@ use crate::lock::global::{get_last_selected_agents, save_selected_agents};
 use crate::skills::discovery::get_skill_display_name;
 use crate::skills::sanitize::strip_terminal_escapes;
 use crate::types::{AgentType, InstallMode, Skill, SkillsConfig};
+use crate::ui::color::PC;
+use crate::ui::format::format_list;
 use crate::ui::prompts::{prompt_pushback, prompt_read_byte, prompt_read_key, Key};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -56,11 +58,11 @@ pub struct AgentChoice {
 // the upstream stdout→stderr swap is process-wide too.
 static JSON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn set_json_mode(on: bool) {
+pub(crate) fn set_json_mode(on: bool) {
     JSON_MODE.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
-pub fn is_json_mode() -> bool {
+pub(crate) fn is_json_mode() -> bool {
     JSON_MODE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
@@ -69,7 +71,7 @@ fn is_quiet() -> bool {
 }
 
 /// Informational output (suppressed when quiet; stderr in json mode).
-pub fn out_line(message: &str) {
+pub(crate) fn out_line(message: &str) {
     if is_quiet() {
         return;
     }
@@ -81,7 +83,7 @@ pub fn out_line(message: &str) {
 }
 
 /// Error/warning output: stdout normally, stderr when quiet or json mode.
-pub fn err_line(message: &str) {
+pub(crate) fn err_line(message: &str) {
     if is_quiet() || is_json_mode() {
         eprintln!("{message}");
     } else {
@@ -231,7 +233,7 @@ fn wrap_ansi_line(line: &str, columns: usize) -> Vec<String> {
 }
 
 /// Clack `note` box: width = max wrapped-line/title width + 2.
-pub fn format_note(message: &str, title: &str) -> String {
+pub(crate) fn format_note(message: &str, title: &str) -> String {
     let wrap_width = note_columns().saturating_sub(6).max(1);
     let mut g: Vec<String> = vec![String::new()];
     for line in message.split('\n') {
@@ -263,6 +265,25 @@ pub fn format_note(message: &str, title: &str) -> String {
     out
 }
 
+pub fn format_project_exclusive_prompt_message(agent: AgentType, skills: &[Skill]) -> String {
+    let names: Vec<String> = skills
+        .iter()
+        .map(|s| PC.cyan(&get_skill_display_name(s)))
+        .collect();
+    let formatted = format_list(&names, 3);
+    let subject = if strip_terminal_escapes(&formatted).chars().count() <= 80 {
+        formatted
+    } else {
+        format!("{} selected skills", skills.len())
+    };
+    let display = agent_display_name(agent);
+    if agent == AgentType::Eve {
+        format!("Detected an eve project. Install {subject} for your eve agent to use?")
+    } else {
+        format!("Detected a {display} project. Install {subject} for {display}?")
+    }
+}
+
 fn log_block(message: &str, symbol: &str) -> String {
     let mut lines: Vec<String> = vec!["│".to_string()];
     for (i, line) in message.split('\n').enumerate() {
@@ -290,7 +311,7 @@ fn emit_err_block(block: &str) {
 }
 
 /// Clack `p.log.info` (●).
-pub fn log_info(message: &str) {
+pub(crate) fn log_info(message: &str) {
     if is_json_mode() {
         out_line(message);
         return;
@@ -302,7 +323,7 @@ pub fn log_info(message: &str) {
 }
 
 /// Clack `p.log.message` (guide symbol on every line).
-pub fn log_message(message: &str) {
+pub(crate) fn log_message(message: &str) {
     if is_json_mode() {
         out_line(message);
         return;
@@ -314,7 +335,7 @@ pub fn log_message(message: &str) {
 }
 
 /// Clack `p.log.step` (◇).
-pub fn log_step(message: &str) {
+pub(crate) fn log_step(message: &str) {
     if is_json_mode() {
         out_line(message);
         return;
@@ -326,7 +347,7 @@ pub fn log_step(message: &str) {
 }
 
 /// Clack `p.log.warn` (▲): stderr when quiet, stdout otherwise.
-pub fn log_warn(message: &str) {
+pub(crate) fn log_warn(message: &str) {
     if is_json_mode() {
         err_line(message);
         return;
@@ -335,7 +356,7 @@ pub fn log_warn(message: &str) {
 }
 
 /// Clack `p.log.error` (■): stderr when quiet, stdout otherwise.
-pub fn log_error(message: &str) {
+pub(crate) fn log_error(message: &str) {
     if is_json_mode() {
         err_line(message);
         return;
@@ -353,7 +374,7 @@ pub fn diagnostic_detail(message: &str) {
 }
 
 /// Clack `p.intro`: `┌  <title>`.
-pub fn clack_intro(title: &str) {
+pub(crate) fn clack_intro(title: &str) {
     if is_json_mode() {
         out_line(title);
         return;
@@ -365,7 +386,7 @@ pub fn clack_intro(title: &str) {
 }
 
 /// Clack `p.outro`: guide bar, `└  <message>`, blank line.
-pub fn clack_outro(message: &str) {
+pub(crate) fn clack_outro(message: &str) {
     if is_json_mode() {
         out_line(message);
         return;
@@ -386,7 +407,7 @@ pub fn error_outro(message: &str) {
 }
 
 /// Clack `p.cancel`: `└  <message>` plus a blank line.
-pub fn clack_cancel(message: &str) {
+pub(crate) fn clack_cancel(message: &str) {
     if is_quiet() || is_json_mode() {
         eprintln!("{message}");
     } else {
@@ -395,7 +416,7 @@ pub fn clack_cancel(message: &str) {
 }
 
 /// Clack `confirmationNote`: box unless quiet without `required`.
-pub fn print_clack_note(message: &str, title: &str, required: bool) {
+pub(crate) fn print_clack_note(message: &str, title: &str, required: bool) {
     if is_quiet() && !required {
         return;
     }
@@ -407,7 +428,7 @@ pub fn print_clack_note(message: &str, title: &str, required: bool) {
 }
 
 /// upstream `securityNote` routing with the pre-existing plain quiet/json text.
-pub fn print_security_note(message: &str, title: &str) {
+pub(crate) fn print_security_note(message: &str, title: &str) {
     if is_quiet() || is_json_mode() {
         eprintln!("{title}\n{message}");
         return;
@@ -426,7 +447,7 @@ thread_local! {
 
 /// Clack spinner start: writes the guide bar once per activation.
 /// On a TTY this runs the animated frame loop instead.
-pub fn spinner_start(message: &str) {
+pub(crate) fn spinner_start(message: &str) {
     if is_quiet() || is_json_mode() {
         SPINNER_ACTIVE.with(|a| a.set(true));
         return;
@@ -447,7 +468,7 @@ pub fn spinner_start(message: &str) {
 }
 
 /// Clack spinner stop: `◇  <message>`.
-pub fn spinner_stop(message: &str) {
+pub(crate) fn spinner_stop(message: &str) {
     SPINNER_ACTIVE.with(|a| a.set(false));
     if is_quiet() {
         ANIM_SPINNER.with(|a| *a.borrow_mut() = None);
@@ -466,7 +487,7 @@ pub fn spinner_stop(message: &str) {
 }
 
 /// Clack spinner clear: deactivate without output.
-pub fn spinner_clear() {
+pub(crate) fn spinner_clear() {
     SPINNER_ACTIVE.with(|a| a.set(false));
     let anim = ANIM_SPINNER.with(|a| a.borrow_mut().take());
     if let Some(anim) = anim {
@@ -477,7 +498,7 @@ pub fn spinner_clear() {
 /// Print a diagnostic the way clack's log.error + the nostics formatter do,
 /// re-attaching the fix lines `format_error` cannot derive for
 /// SKILLS_INVALID_AGENTS (closest-agent suggestion + valid list).
-pub fn print_diagnostic(error: &Diagnostic) {
+pub(crate) fn print_diagnostic(error: &Diagnostic) {
     let mut text = format_error(error);
     if error.code == "SKILLS_INVALID_AGENTS" {
         if let Some(invalid) = error.message.strip_prefix("Invalid agents: ") {
@@ -528,7 +549,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Closest agent ids for an unknown name (diagnostics `closestAgents`).
-pub fn closest_agents(name: &str, valid: &[String]) -> Vec<String> {
+pub(crate) fn closest_agents(name: &str, valid: &[String]) -> Vec<String> {
     let key = |id: &str| -> String {
         id.to_lowercase()
             .chars()
@@ -583,7 +604,7 @@ fn config_string_list(config: &SkillsConfig, key: &str) -> Option<Vec<String>> {
     })
 }
 
-pub fn parse_agents_config(config: Option<&SkillsConfig>) -> AgentsConfigParsed {
+pub(crate) fn parse_agents_config(config: Option<&SkillsConfig>) -> AgentsConfigParsed {
     let Some(config) = config else {
         return AgentsConfigParsed::default();
     };
@@ -594,7 +615,7 @@ pub fn parse_agents_config(config: Option<&SkillsConfig>) -> AgentsConfigParsed 
     }
 }
 
-pub fn is_agent_allowed_id(agent: &str, config: &AgentsConfigParsed) -> bool {
+pub(crate) fn is_agent_allowed_id(agent: &str, config: &AgentsConfigParsed) -> bool {
     if let Some(include) = &config.include {
         if !include.iter().any(|a| a == agent) {
             return false;
@@ -641,7 +662,7 @@ fn filter_items<'a>(items: &'a [PromptItem], query: &str) -> Vec<&'a PromptItem>
 /// arrows/Ctrl+N/Ctrl+P move, Ctrl+A toggles all filtered, Enter submits,
 /// Ctrl+C/Escape/EOF cancels (exits via exit_installation_cancelled).
 /// Returns locked values followed by selected values (upstream ordering).
-pub fn prompt_multiselect(
+pub(crate) fn prompt_multiselect(
     message: &str,
     items: &[PromptItem],
     initial_selected: &[String],
@@ -651,7 +672,7 @@ pub fn prompt_multiselect(
     multiselect_prompt(message, items, initial_selected, locked, required)
 }
 
-pub fn confirm_prompt_public(message: &str, initial: bool) -> bool {
+pub(crate) fn confirm_prompt_public(message: &str, initial: bool) -> bool {
     confirm_prompt(message, initial)
 }
 
@@ -1135,14 +1156,7 @@ fn confirm_prompt(message: &str, initial: bool) -> bool {
     }
 }
 
-pub fn is_cancelled(value: &serde_json::Value) -> bool {
-    // upstream checks for the clack cancel symbol; the Rust prompts exit on
-    // cancel instead of returning it, so only an explicit null (or the
-    // empty cancel marker) counts here.
-    value.is_null()
-}
-
-pub fn target_display_name(target: &InstallTarget) -> String {
+pub(crate) fn target_display_name(target: &InstallTarget) -> String {
     let display = get_agent(target.agent)
         .map(|a| a.display_name)
         .unwrap_or_else(|| target.agent.as_str().to_string());
@@ -1153,14 +1167,14 @@ pub fn target_display_name(target: &InstallTarget) -> String {
 }
 
 /// Stable key used to deduplicate / index per-target state.
-pub fn target_key(target: &InstallTarget) -> String {
+pub(crate) fn target_key(target: &InstallTarget) -> String {
     match &target.subagent {
         Some(sub) => format!("{}:{}", target.agent.as_str(), sub),
         None => target.agent.as_str().to_string(),
     }
 }
 
-pub fn build_install_targets(
+pub(crate) fn build_install_targets(
     agent_list: &[AgentType],
     subagents: &[Option<String>],
 ) -> Vec<InstallTarget> {
@@ -1184,7 +1198,7 @@ pub fn build_install_targets(
     out
 }
 
-pub fn ensure_universal_agents(agent_list: &[AgentType]) -> Vec<AgentType> {
+pub(crate) fn ensure_universal_agents(agent_list: &[AgentType]) -> Vec<AgentType> {
     let mut out: Vec<AgentType> = Vec::new();
     for agent in agent_list.iter().copied().chain(
         get_universal_agents()
@@ -1223,13 +1237,9 @@ fn is_project_exclusive(agent: AgentType) -> bool {
     agent == AgentType::Eve
 }
 
-pub fn non_interactive_target_agents(cwd: &Path) -> Vec<AgentType> {
-    non_interactive_target_agents_filtered(cwd, true, &|_| true)
-}
-
 /// Auto-select agents: host+universal, project-exclusive, detected+universal,
 /// or all when none detected — filtered through config agent limits.
-pub fn non_interactive_target_agents_filtered(
+pub(crate) fn non_interactive_target_agents_filtered(
     cwd: &Path,
     prefer_project_exclusive: bool,
     is_allowed: &dyn Fn(AgentType) -> bool,
@@ -1272,7 +1282,7 @@ pub fn non_interactive_target_agents_filtered(
 }
 
 /// Exit after an installation prompt was cancelled before installing.
-pub fn exit_installation_cancelled() -> ! {
+pub(crate) fn exit_installation_cancelled() -> ! {
     // process::exit skips RawModeGuard::drop: restore cooked mode + cursor
     // explicitly first, so the shell keeps echo/canonical/cursor keys.
     crate::ui::prompts::restore_terminal();
@@ -1419,7 +1429,7 @@ pub fn skip_agents_without_global_dir(
     skip_agents_without_global_dir_set(agent_list, global, &explicit)
 }
 
-pub fn validate_requested_agents(
+pub(crate) fn validate_requested_agents(
     requested: &[String],
     agents_config: Option<&SkillsConfig>,
 ) -> Result<Vec<AgentType>> {
@@ -1527,7 +1537,7 @@ pub struct FinalizedTargets {
     pub install_globally: bool,
 }
 
-pub fn finalize_target_agents(
+pub(crate) fn finalize_target_agents(
     chosen: &TargetAgentSelection,
     yes: bool,
     subagent: &[String],
@@ -1645,7 +1655,7 @@ fn select_prompt_option_with_initial(
     select_prompt_with_initial(message, &options, initial)
 }
 
-pub fn prompt_for_install_scope() -> Result<bool> {
+pub(crate) fn prompt_for_install_scope() -> Result<bool> {
     let remembered = crate::lock::global::get_last_selected_scope()
         .ok()
         .flatten();
@@ -1658,7 +1668,7 @@ pub fn prompt_for_install_scope() -> Result<bool> {
     Ok(scope)
 }
 
-pub fn prompt_for_install_mode() -> Result<InstallMode> {
+pub(crate) fn prompt_for_install_mode() -> Result<InstallMode> {
     Ok(
         if select_prompt_option("Installation method", INSTALL_MODE_OPTIONS) == "copy" {
             InstallMode::Copy
@@ -1670,7 +1680,7 @@ pub fn prompt_for_install_mode() -> Result<InstallMode> {
 
 /// Returns (mode, locked copy-mode marker). The marker is Some("copy") only
 /// when copy was explicitly chosen or overrides the inferred symlink mode.
-pub fn resolve_install_mode(
+pub(crate) fn resolve_install_mode(
     targets: &[InstallTarget],
     global: bool,
     copy: Option<bool>,
@@ -1705,11 +1715,7 @@ pub fn resolve_install_mode(
     Ok((mode, locked))
 }
 
-pub fn confirm_proceed(yes: Option<bool>) -> Result<bool> {
-    confirm_proceed_with(yes, None)
-}
-
-pub fn confirm_proceed_with(yes: Option<bool>, initial_value: Option<bool>) -> Result<bool> {
+pub(crate) fn confirm_proceed_with(yes: Option<bool>, initial_value: Option<bool>) -> Result<bool> {
     if yes == Some(true) {
         return Ok(true);
     }
@@ -1720,7 +1726,7 @@ pub fn confirm_proceed_with(yes: Option<bool>, initial_value: Option<bool>) -> R
     Ok(true)
 }
 
-pub fn prompt_with_universal_locked(
+pub(crate) fn prompt_with_universal_locked(
     selectable_agents: &[AgentType],
     global: bool,
     universal_agents: &[AgentType],
@@ -1812,7 +1818,9 @@ pub fn select_agents_interactive(
     )
 }
 
-pub fn detect_agents_with_spinner(_spinner: &mut crate::types::Spinner) -> Result<Vec<AgentType>> {
+pub(crate) fn detect_agents_with_spinner(
+    _spinner: &mut crate::types::Spinner,
+) -> Result<Vec<AgentType>> {
     spinner_start("Loading agents…");
     let installed = detect_installed_agents(None)?;
     let total = get_agent_ids().len();
@@ -1894,10 +1902,7 @@ pub fn choose_target_agents(options: &ChooseTargetAgentsOptions) -> Result<Targe
                 true
             } else {
                 confirm_prompt(
-                    &crate::commands::add::output::format_project_exclusive_prompt_message(
-                        exclusive,
-                        &options.exclusive_skills,
-                    ),
+                    &format_project_exclusive_prompt_message(exclusive, &options.exclusive_skills),
                     true,
                 )
             };

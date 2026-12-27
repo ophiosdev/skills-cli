@@ -5,22 +5,19 @@ use crate::agents::definitions::{
 use crate::agents::installer::{
     get_canonical_path, get_install_path, install_skill_for_agent, InstallOptions,
 };
-use crate::commands::add::pipeline::{
-    build_project_lock_entries, clear_placement_side_channels, fetch_sources,
-    get_skill_source_path, install_fetched_select, project_placement, release_source, rename_skill,
-    set_create_missing_roots, source_skill_hash, FetchedSource, ResolvedSkills, SourceRequest,
-};
-use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
-};
-use crate::commands::update::relocation::{
-    normalize_skill_path, resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
-};
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::local::{
     add_skills_to_local_lock, frozen_lockfile_error, get_locked_skill_state, read_local_lock,
     LocalSkillLockEntry,
+};
+use crate::skills::pipeline::{
+    build_project_lock_entries, clear_placement_side_channels, fetch_sources,
+    get_skill_source_path, install_fetched_select, project_placement, release_source, rename_skill,
+    set_create_missing_roots, source_skill_hash, FetchedSource, ResolvedSkills, SourceRequest,
+};
+use crate::skills::relocation::{
+    normalize_skill_path, resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
 };
 use crate::skills::sanitize::sanitize_metadata;
 use crate::sources::parser::{parse_source, ParseSourceOptions};
@@ -32,6 +29,7 @@ use crate::ui::color::PC;
 use crate::ui::prompts::{
     clack_log_error, clack_log_info, clack_log_message, clack_log_success, clack_log_warn,
 };
+use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -183,19 +181,8 @@ fn report_restore_failure(
     release_source(install_target);
 }
 
-pub(crate) fn install_specs() -> Vec<OptionSpec> {
-    vec![
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-        bool_spec("dry-run", None),
-        bool_spec("frozen-lockfile", None),
-        bool_spec("no-frozen-lockfile", None),
-        bool_spec("force", None),
-        bool_spec("no-config", None),
-    ]
-}
-
 pub fn parse_install_options(args: &[String]) -> Result<InstallFromLockOptions> {
-    let specs = install_specs();
+    let specs = crate::commands::specs::install_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     let mut frozen_lockfile = false;
@@ -274,7 +261,7 @@ fn locked_skill_paths(group: &SourceGroup) -> Option<Vec<String>> {
 /// are reported without aborting sibling skills in the same group.
 fn select_locked_skills(
     found: &[Skill],
-    resolved: &crate::commands::add::pipeline::ResolvedSkills,
+    resolved: &crate::skills::pipeline::ResolvedSkills,
     entries: &[(String, LocalSkillLockEntry)],
 ) -> (Vec<Skill>, SkillResolution) {
     let mut path_to_skill: HashMap<String, Skill> = HashMap::new();
@@ -383,11 +370,8 @@ fn link_installed_skills(
         let subagents = lock_skills
             .get(name.as_str())
             .and_then(|e| e.subagents.clone());
-        let placement = crate::commands::add::pipeline::project_placement(
-            target_agents,
-            mode,
-            subagents.as_deref(),
-        );
+        let placement =
+            crate::skills::pipeline::project_placement(target_agents, mode, subagents.as_deref());
         for target in &placement.targets {
             let agent = target.agent;
             let install_path = get_install_path(
@@ -523,8 +507,8 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         let install_source: Option<String> = if download {
             entry.source_url.clone().filter(|s| !s.is_empty())
         } else {
-            crate::commands::update::source::build_local_clone_source(
-                &crate::commands::update::source::LocalUpdateSourceEntry {
+            crate::sources::update_source::build_local_clone_source(
+                &crate::sources::update_source::LocalUpdateSourceEntry {
                     source: entry.source.clone(),
                     source_url: entry.source_url.clone(),
                     source_type: if entry.source_type.is_empty() {
@@ -538,7 +522,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                 },
             )
             .map(|clone_source| {
-                crate::commands::update::source::format_source_input(
+                crate::sources::update_source::format_source_input(
                     &clone_source,
                     entry.commit.as_deref().or(entry.r#ref.as_deref()),
                 )
@@ -872,10 +856,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                     )
                 })
                 .collect();
-            match crate::commands::update::update::pin_project_skill_commits(
-                &already_installed,
-                &cwd,
-            ) {
+            match crate::skills::pipeline::pin_project_skill_commits(&already_installed, &cwd) {
                 Ok(()) => {
                     let after = read_local_lock(Some(&cwd), false).ok();
                     let pinned_count = match &after {

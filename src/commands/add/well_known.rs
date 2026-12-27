@@ -8,21 +8,21 @@ use crate::commands::add::output::{
     print_done, render_install_summary, result_rows, show_skill_list, start_update_notice,
     SummaryItem,
 };
-use crate::commands::add::pipeline::{
+use crate::diagnostics::{format_error, Diagnostic, Result};
+use crate::lock::global::get_skill_lock_path;
+use crate::lock::local::get_local_lock_path;
+use crate::skills::discovery::{get_skill_display_name, is_skill_glob, match_skill_glob};
+use crate::skills::pipeline::{
     self, clear_placement_side_channels, collect_installed, install_fetched_select,
     install_to_targets, register_well_known_skills, rename_multiple_error,
     set_create_missing_roots, set_skip_pairs, FetchedSource, InstallPlacement, InstalledSkill,
     ResolvedSkills,
 };
-use crate::commands::add::targets::{
+use crate::skills::sanitize::strip_terminal_escapes;
+use crate::skills::targets::{
     choose_target_agents, confirm_proceed_with, err_line, finalize_target_agents, out_line,
     prompt_multiselect, resolve_install_mode, ChooseTargetAgentsOptions, PromptItem,
 };
-use crate::diagnostics::{format_error, Diagnostic, Result};
-use crate::lock::global::get_skill_lock_path;
-use crate::lock::local::get_local_lock_path;
-use crate::skills::discovery::{get_skill_display_name, is_skill_glob, match_skill_glob};
-use crate::skills::sanitize::strip_terminal_escapes;
 use crate::sources::parser::parse_source;
 use crate::sources::skills_sh::{
     collect_skills_sh_files, compute_skills_sh_tree_hash, get_skills_sh_pack_path,
@@ -209,7 +209,7 @@ fn compute_fetched_skill_tree_hash(skill: &Skill, resolved: &ResolvedSkills) -> 
 /// content still matches the pack pin. Returns the pack entries installed.
 fn install_pack_pointer_skills(
     skills: &[WellKnownSkill],
-    targets: &[crate::commands::add::targets::InstallTarget],
+    targets: &[crate::skills::targets::InstallTarget],
     global: bool,
     mode: InstallMode,
     create_missing: &dyn Fn(AgentType) -> bool,

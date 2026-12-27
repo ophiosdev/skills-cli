@@ -80,3 +80,24 @@ pub(crate) fn resolve_lexical_join(base: &Path, target: &Path) -> PathBuf {
     }
     out
 }
+
+/// `tryRealpathSync`: resolved path, `''` on ENOENT, or `null` otherwise.
+pub(crate) fn try_realpath_sync(target: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(target).ok()
+}
+
+pub(crate) fn is_within_root(real_root: &Path, resolved: &Path) -> bool {
+    resolved == real_root || resolved.starts_with(real_root)
+}
+
+fn is_realpath_within(real_root: &Path, target: &Path) -> bool {
+    match try_realpath_sync(target) {
+        Some(resolved) => is_within_root(real_root, &resolved),
+        None => false,
+    }
+}
+
+pub(crate) fn is_skill_within(real_root: &Path, skill_dir: &Path, skill_md_file: &str) -> bool {
+    is_realpath_within(real_root, skill_dir)
+        && is_realpath_within(real_root, &skill_dir.join(skill_md_file))
+}

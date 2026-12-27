@@ -1,6 +1,3 @@
-use crate::commands::args::{
-    bool_spec, parse_cli_args, throw_first_error, value_bool, OptionSpec, ParseCliArgsOptions,
-};
 use crate::config::editor::{
     assert_valid_config_key, init_config_file, parse_config_set_value, set_config_value,
     unset_config_value, ConfigScope,
@@ -14,6 +11,7 @@ use crate::config::schema::CONFIG_KEY_PATHS;
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::skills::sanitize::{sanitize_metadata, strip_terminal_escapes};
 use crate::ui::color::PC;
+use crate::utils::args::{parse_cli_args, throw_first_error, value_bool, ParseCliArgsOptions};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -669,18 +667,8 @@ fn show_config_help() {
     );
 }
 
-pub(crate) fn config_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("local", Some("l")),
-        bool_spec("global", Some("g")),
-        bool_spec("json", None),
-        bool_spec("force", None),
-        bool_spec("help", Some("h")),
-    ]
-}
-
 pub fn run_config(args: &[String], cwd: &Path) -> Result<i32> {
-    let specs = config_specs();
+    let specs = crate::commands::specs::config_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     if value_bool(&parsed.values, "help") {
         show_config_help();

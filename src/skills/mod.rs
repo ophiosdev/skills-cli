@@ -4,8 +4,11 @@ pub mod frontmatter_fast;
 pub mod hash;
 pub mod list_state;
 pub mod package_field;
+pub mod pipeline;
 pub mod plugin_manifest;
+pub mod relocation;
 pub mod sanitize;
+pub mod targets;
 
 use std::path::{Path, PathBuf};
 

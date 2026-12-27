@@ -6,14 +6,12 @@ use crate::agents::installer::{
     find_category_dir_skills, get_canonical_path, get_install_path, is_skill_installed,
     InstallOptions,
 };
-use crate::commands::add::pipeline::{note_exit_code, TargetInstallResult};
-use crate::commands::add::targets::{
+use crate::diagnostics::{warn, Diagnostic, Result};
+use crate::skills::pipeline::{note_exit_code, TargetInstallResult};
+use crate::skills::targets::{
     clack_outro, diagnostic_detail, log_error, log_info, log_message, log_step, log_warn, out_line,
     print_clack_note, target_display_name, target_key, InstallTarget,
 };
-use crate::diagnostics::{warn, Diagnostic, Result};
-use crate::skills::discovery::get_skill_display_name;
-use crate::skills::sanitize::strip_terminal_escapes;
 use crate::types::{AgentType, InstallMode, Skill};
 use crate::ui::color::PC;
 use crate::ui::format::{format_list, kebab_to_title, shorten_path};
@@ -142,25 +140,6 @@ fn split_agents_by_canonical(
         }
     }
     (universal, symlinked)
-}
-
-pub fn format_project_exclusive_prompt_message(agent: AgentType, skills: &[Skill]) -> String {
-    let names: Vec<String> = skills
-        .iter()
-        .map(|s| PC.cyan(&get_skill_display_name(s)))
-        .collect();
-    let formatted = format_list(&names, 3);
-    let subject = if strip_terminal_escapes(&formatted).chars().count() <= 80 {
-        formatted
-    } else {
-        format!("{} selected skills", skills.len())
-    };
-    let display = agent_display_name(agent);
-    if agent == AgentType::Eve {
-        format!("Detected an eve project. Install {subject} for your eve agent to use?")
-    } else {
-        format!("Detected a {display} project. Install {subject} for {display}?")
-    }
 }
 
 pub fn check_install_plan(
@@ -612,9 +591,9 @@ pub fn start_update_notice(
         exclude.insert(name.clone());
         exclude.insert(install_name.clone().unwrap_or_else(|| name.clone()));
     }
-    let options = crate::commands::update::notice::UpdateNoticeOptions { cwd: None, exclude };
+    let options = crate::utils::update_notice::UpdateNoticeOptions { cwd: None, exclude };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::commands::update::notice::get_update_notice(is_global, &options)
+        crate::utils::update_notice::get_update_notice(is_global, &options)
     })) {
         Ok(Ok(notice)) => notice,
         _ => None,

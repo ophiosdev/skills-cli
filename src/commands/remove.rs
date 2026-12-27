@@ -8,9 +8,6 @@ use crate::agents::installer::{
     get_canonical_path, get_canonical_skills_dir, get_install_path, is_dir_entry_or_symlink_to_dir,
     paths_overlap, remove_path, resolve_parent_symlinks, sanitize_name, InstallOptions,
 };
-use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
-};
 use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
 use crate::lock::local::{
@@ -25,6 +22,7 @@ use crate::ui::prompts::{
     clack_log_info, clack_log_message, clack_log_success, clack_log_warn, clack_outro, is_quiet,
     prompt_confirm, prompt_read_key, with_quiet_output, ClackSpinner, Key,
 };
+use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -374,7 +372,7 @@ pub fn check_other_scope_names(selected: &[String], is_global: bool, cwd: &Path)
         .filter(|s| own.contains(s))
         .cloned()
         .collect();
-    crate::commands::add::pipeline::check_install_names(&filtered, other)
+    crate::skills::pipeline::check_install_names(&filtered, other)
 }
 
 pub fn find_globally_tracked_skills(selected: &[String], cwd: &Path) -> Result<Vec<String>> {
@@ -663,7 +661,7 @@ fn remove_installed_inner(
             let is_still_used = !kept.is_empty();
             if !is_still_used {
                 if targets_canonical {
-                    crate::commands::migrate::cleanup_legacy_skill_dirs(
+                    crate::agents::migration::cleanup_legacy_skill_dirs(
                         &[skill_name.to_string()],
                         is_global,
                         Some(cwd),
@@ -1084,7 +1082,7 @@ fn remove_command_inner(
             resolve_skills_to_remove(&picked, &installed_skills, &lock_keys, &HashMap::new());
     }
 
-    crate::commands::add::pipeline::check_install_names(&selected_skills, &lock_keys)
+    crate::skills::pipeline::check_install_names(&selected_skills, &lock_keys)
         .map_err(fail_and_exit)?;
     check_other_scope_names(&selected_skills, is_global, &cwd).map_err(fail_and_exit)?;
 
@@ -1295,23 +1293,8 @@ fn remove_command_inner(
     Ok(results)
 }
 
-pub(crate) fn remove_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("global", Some("g")),
-        bool_spec("project", Some("p")),
-        bool_spec("yes", Some("y")),
-        bool_spec("all", None),
-        bool_spec("quiet", Some("q")),
-        bool_spec("json", None),
-        bool_spec("no-lockfile", None),
-        bool_spec("no-config", None),
-        spec("skill", "list", Some("s"), Some("a skill name"), false),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ]
-}
-
 pub fn parse_remove_options(args: &[String]) -> Result<(Vec<String>, RemoveOptions)> {
-    let specs = remove_specs();
+    let specs = crate::commands::specs::remove_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     let mut skills = value_list(values, "skill").unwrap_or_default();

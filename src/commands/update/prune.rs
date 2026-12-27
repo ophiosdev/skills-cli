@@ -253,7 +253,7 @@ pub(crate) fn prune_skip_reason_full(
         return Some("the installed skill was renamed".to_string());
     }
 
-    let local_entry = crate::commands::update::source::LocalUpdateSourceEntry {
+    let local_entry = crate::sources::update_source::LocalUpdateSourceEntry {
         source: entry.source.clone(),
         source_url: entry.source_url.clone(),
         source_type: Some(entry.source_type.clone()),
@@ -261,7 +261,7 @@ pub(crate) fn prune_skip_reason_full(
         skill_path: entry.skill_path.clone(),
         skill_name: entry.skill_name.clone(),
     };
-    let clone_source = crate::commands::update::source::build_local_clone_source(&local_entry);
+    let clone_source = crate::sources::update_source::build_local_clone_source(&local_entry);
     let clone_source = match clone_source {
         Some(source) if upstream_path_is_missing(current_checkout, skill_path) => source,
         _ => {

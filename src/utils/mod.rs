@@ -1,7 +1,9 @@
+pub mod args;
 pub mod ci;
 pub mod concurrency;
 pub mod constants;
 pub mod gitignore;
 pub mod http;
 pub mod paths;
+pub mod update_notice;
 pub mod url;

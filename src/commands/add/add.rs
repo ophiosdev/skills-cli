@@ -2,28 +2,27 @@ use crate::commands::add::output::{
     apply_results_gitignore, finish_add_install, log_auto_selected_skills, render_install_summary,
     result_rows, show_skill_list, start_update_notice, SummaryItem,
 };
-use crate::commands::add::pipeline::{
+use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
+use crate::diagnostics::{format_error, Diagnostic, Result};
+use crate::skills::discovery::{
+    filter_skills_for_add, get_skill_display_name, should_install_internal_skills,
+};
+use crate::skills::pipeline::{
     self, blob_fallback_json, clear_placement_side_channels, locked_subagents,
     rename_multiple_error, rename_skill, set_create_missing_roots, set_skip_pairs,
     source_skill_name, take_exit_code, DownloadRoot, InstalledSkill, ResolveSkillsOptions,
 };
-use crate::commands::add::targets::{
+use crate::skills::targets::{
     self, choose_target_agents, clack_intro, clack_outro, confirm_proceed_with, diagnostic_detail,
     error_outro, finalize_target_agents, is_agent_allowed_id, log_info, log_message, log_step,
     log_warn, out_line, parse_agents_config, print_diagnostic, print_security_note,
     prompt_multiselect, resolve_install_mode, set_json_mode, spinner_clear, spinner_start,
     spinner_stop, validate_requested_agents, ChooseTargetAgentsOptions, PromptItem,
 };
-use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
-use crate::commands::args::{
-    bool_spec, parse_cli_args, spec, value_bool, value_last, value_list, value_opt_bool,
-    OptionSpec, ParseCliArgsOptions,
-};
-use crate::diagnostics::{format_error, Diagnostic, Result};
-use crate::skills::discovery::{
-    filter_skills_for_add, get_skill_display_name, should_install_internal_skills,
-};
 use crate::types::{AgentType, Skill, SkillsConfig, SourceKind};
+use crate::utils::args::{
+    parse_cli_args, value_bool, value_last, value_list, value_opt_bool, ParseCliArgsOptions,
+};
 use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -635,10 +634,10 @@ fn run_add_main(
         let prepared_page = notion_page_id;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             if let Some(page_id) = prepared_page {
-                crate::commands::notion_test::prepare_notion_skill_source(&page_id)
+                crate::sources::notion::prepare_notion_skill_source(&page_id)
                     .map(|p| (p.root_dir, Some(p.temp_dir), p.downloads, None))
             } else {
-                crate::commands::notion_test::prepare_notion_pack_source()
+                crate::sources::notion::prepare_notion_pack_source()
                     .map(|p| (PathBuf::new(), None, p.downloads, Some(p.pack_count)))
             }
         }));
@@ -1394,8 +1393,8 @@ fn run_add_main(
                 "path": written.canonical_path.clone().unwrap_or_else(|| written.path.clone()),
                 "scope": if install_globally { "global" } else { "project" },
                 "agents": skill_results.iter().filter(|r| !r.skipped).map(|r| {
-                    crate::commands::add::targets::target_display_name(
-                        &crate::commands::add::targets::InstallTarget {
+                    crate::skills::targets::target_display_name(
+                        &crate::skills::targets::InstallTarget {
                             agent: r.agent,
                             subagent: r.subagent.clone(),
                         },
@@ -1522,44 +1521,8 @@ pub fn prompt_for_find_skills(options: Option<&AddOptions>, target_agents: Optio
     };
     let _ = run();
 }
-pub(crate) fn add_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("global", Some("g")),
-        bool_spec("project", Some("p")),
-        bool_spec("yes", Some("y")),
-        bool_spec("list", Some("l")),
-        bool_spec("all", None),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-        spec("skill", "list", Some("s"), Some("a skill name"), false),
-        spec(
-            "exclude",
-            "list",
-            None,
-            Some("a skill name or pattern"),
-            false,
-        ),
-        spec("metadata", "string", None, Some("a JSON value"), false),
-        bool_spec("full-depth", None),
-        bool_spec("no-full-depth", None),
-        bool_spec("include-internal", None),
-        bool_spec("no-include-internal", None),
-        bool_spec("no-lockfile", None),
-        bool_spec("no-config", None),
-        bool_spec("json", None),
-        bool_spec("quiet", Some("q")),
-        bool_spec("copy", None),
-        bool_spec("symlink", None),
-        spec("subagent", "list", None, Some("a subagent name"), false),
-        spec("rename", "string", None, Some("a skill name"), false),
-        bool_spec("bypass-audit", None),
-        bool_spec("audit", None),
-        bool_spec("gitignore", None),
-        bool_spec("no-gitignore", None),
-    ]
-}
-
 pub fn parse_add_options(args: &[String]) -> ParseAddOptionsResult {
-    let specs = add_specs();
+    let specs = crate::commands::specs::add_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let values = &parsed.values;
     let mut errors = parsed.errors;

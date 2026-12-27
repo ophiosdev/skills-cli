@@ -106,3 +106,18 @@ where
             .collect()
     })
 }
+
+pub(crate) fn group_values_preserving<T>(
+    items: Vec<T>,
+    key_of: &dyn Fn(&T) -> String,
+) -> Vec<Vec<T>> {
+    let mut groups: Vec<(String, Vec<T>)> = Vec::new();
+    for item in items {
+        let key = key_of(&item);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, members)) => members.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    groups.into_iter().map(|(_, members)| members).collect()
+}

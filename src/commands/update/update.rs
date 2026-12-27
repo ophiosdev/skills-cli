@@ -7,29 +7,8 @@ use crate::agents::installer::{
     get_canonical_path, get_install_path, list_installed_skills, should_skip_project_agent_dir,
     InstallOptions, ListInstalledOptions,
 };
-use crate::commands::add::pipeline::{
-    self, FetchedInstallOutcome, FetchedSource, InstallPlacement, ResolvedSkills, SourceRequest,
-    TargetInstallResult,
-};
-use crate::commands::add::targets::{
-    build_install_targets, default_install_mode, non_interactive_target_agents_filtered,
-    skip_agents_without_global_dir, target_display_name, InstallTarget,
-};
-use crate::commands::args::{
-    bool_spec, spec, value_bool, value_string, verify_cli_args, OptionSpec, ParseCliArgsOptions,
-};
 use crate::commands::remove::{remove_command, RemoveOptions};
 use crate::commands::update::prune::prune_skip_reason_full;
-use crate::commands::update::relocation::{
-    normalize_skill_path, resolve_skill_locations, resolve_tree_skill_path,
-    DiscoveredSkillLocation, LockSkillLocation, SkillLocationResolution,
-};
-use crate::commands::update::source::{
-    build_github_compare_url, build_local_clone_source, build_local_update_source,
-    build_update_install_source, format_source_input, locked_subpath_for_update,
-    matches_update_source, should_use_full_depth_for_update, LocalUpdateSourceEntry,
-    UpdateSourceEntry,
-};
 use crate::diagnostics::{format_error, warn, with_warnings, Diagnostic, Result};
 use crate::lock::global::{
     add_skill_to_lock, get_skill_lock_path, read_skill_lock, SkillLockEntry,
@@ -37,15 +16,27 @@ use crate::lock::global::{
 use crate::lock::local::{
     add_skill_to_local_lock, add_skills_to_local_lock, compute_skill_file_hash,
     compute_skill_folder_hash, get_installed_skill_dir, get_local_lock_path,
-    get_locked_skill_state, pin_local_skill_commits, read_local_lock, read_local_lock_for_pinning,
-    LocalSkillLockEntry,
+    get_locked_skill_state, read_local_lock, LocalSkillLockEntry,
 };
 use crate::security::audit::{find_flagged_audits, FlaggedSkillAudit};
 use crate::skills::discovery::{
     discover_skills, filter_skills, is_internal_skill, is_subpath_safe, parse_skill_md,
     DiscoverSkillsOptions, ParseSkillMdOptions,
 };
+use crate::skills::pipeline::{
+    self, as_locked_skill, find_restorable_project_skill, is_git_source_type,
+    local_entry_to_local_source, locked_skill_state_in_dir, source_name_of, FetchedInstallOutcome,
+    FetchedSource, InstallPlacement, ResolvedSkills, SourceRequest, TargetInstallResult,
+};
+use crate::skills::relocation::{
+    normalize_skill_path, resolve_skill_locations, resolve_tree_skill_path,
+    DiscoveredSkillLocation, LockSkillLocation, SkillLocationResolution,
+};
 use crate::skills::sanitize::{sanitize_metadata, sanitize_name};
+use crate::skills::targets::{
+    build_install_targets, default_install_mode, non_interactive_target_agents_filtered,
+    skip_agents_without_global_dir, target_display_name, InstallTarget,
+};
 use crate::sources::blob::{
     fetch_gitea_repo_tree, fetch_repo_tree, fetch_tree_skill_frontmatters, find_skill_md_paths,
     get_skill_folder_hash_from_tree, RepoTree, TreeSkillCandidate, TreeSkillFrontmatter,
@@ -56,6 +47,12 @@ use crate::sources::git::{
 };
 use crate::sources::gitea_host::is_gitea_host;
 use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
+use crate::sources::update_source::{
+    build_github_compare_url, build_local_clone_source, build_local_update_source,
+    build_update_install_source, format_source_input, locked_subpath_for_update,
+    matches_update_source, should_use_full_depth_for_update, LocalUpdateSourceEntry,
+    UpdateSourceEntry,
+};
 use crate::sources::wellknown::{
     compute_well_known_skill_digest, get_well_known_max_index_bytes, WellKnownFileContent,
     WellKnownSkill, WellKnownSkillEntry,
@@ -64,7 +61,11 @@ use crate::types::{
     agent_allowed, agents_cfg, AgentType, AgentsCfg, InstallMode, ParsedSource, Skill, SourceKind,
 };
 use crate::ui::color::{BOLD, CLEAR_LINE, DIM, RESET, TEXT};
-use crate::utils::concurrency::{fetch_concurrency, http_concurrency, map_concurrent};
+use crate::utils::args::{value_bool, value_string, verify_cli_args, ParseCliArgsOptions};
+use crate::utils::concurrency::{
+    fetch_concurrency, group_values_preserving, http_concurrency, map_concurrent,
+};
+use crate::utils::paths::{is_skill_within, is_within_root, try_realpath_sync};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
@@ -252,23 +253,8 @@ pub struct WellKnownCheckResult {
     pub error: Option<String>,
 }
 
-pub(crate) fn update_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("global", Some("g")),
-        bool_spec("project", Some("p")),
-        bool_spec("yes", Some("y")),
-        bool_spec("prune", None),
-        bool_spec("discover", None),
-        bool_spec("bypass-audit", None),
-        bool_spec("audit", None),
-        bool_spec("no-config", None),
-        bool_spec("json", None),
-        spec("source", "string", None, Some("a skill source"), true),
-    ]
-}
-
 pub fn parse_update_options(args: &[String]) -> Result<UpdateCheckOptions> {
-    let specs = update_specs();
+    let specs = crate::commands::specs::update_specs();
     let parsed = verify_cli_args(args, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
     Ok(UpdateCheckOptions {
@@ -315,21 +301,6 @@ fn print_checking_source(source: &str) {
     let _ = std::io::stdout().flush();
 }
 
-fn is_git_source_type(source_type: &str) -> bool {
-    matches!(source_type, "github" | "gitlab" | "git")
-}
-
-fn source_name_of<'a>(name: &'a str, skill_name: Option<&'a str>) -> &'a str {
-    skill_name.unwrap_or(name)
-}
-
-fn as_locked_skill(skill: &Skill, name: &str, skill_name: Option<&str>) -> Skill {
-    match skill_name.filter(|s| !s.is_empty()) {
-        Some(_) => pipeline::rename_skill(skill, name),
-        None => skill.clone(),
-    }
-}
-
 fn warn_skill_skipped(name: &str, reason: &str) {
     warn(&Diagnostic::new(
         "SKILLS_SKILL_SKIPPED",
@@ -345,27 +316,6 @@ fn is_commit_sha_str(value: &str) -> bool {
 
 fn current_cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_default()
-}
-
-/// `tryRealpathSync`: resolved path, `''` on ENOENT, or `null` otherwise.
-fn try_realpath_sync(target: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(target).ok()
-}
-
-fn is_within_root(real_root: &Path, resolved: &Path) -> bool {
-    resolved == real_root || resolved.starts_with(real_root)
-}
-
-fn is_realpath_within(real_root: &Path, target: &Path) -> bool {
-    match try_realpath_sync(target) {
-        Some(resolved) => is_within_root(real_root, &resolved),
-        None => false,
-    }
-}
-
-fn is_skill_within(real_root: &Path, skill_dir: &Path, skill_md_file: &str) -> bool {
-    is_realpath_within(real_root, skill_dir)
-        && is_realpath_within(real_root, &skill_dir.join(skill_md_file))
 }
 
 fn is_path_occupied(target: &Path) -> bool {
@@ -1212,17 +1162,6 @@ impl LockEntry {
             skill_path: self.skill_path().map(str::to_string),
             skill_name: self.skill_name().map(str::to_string),
         }
-    }
-}
-
-fn local_entry_to_local_source(entry: &LocalSkillLockEntry) -> LocalUpdateSourceEntry {
-    LocalUpdateSourceEntry {
-        source: entry.source.clone(),
-        source_url: entry.source_url.clone(),
-        source_type: Some(entry.source_type.clone()),
-        r#ref: entry.r#ref.clone(),
-        skill_path: entry.skill_path.clone(),
-        skill_name: entry.skill_name.clone(),
     }
 }
 
@@ -2503,19 +2442,7 @@ fn process_download_updates(
 // ---------------------------------------------------------------------------
 
 const MAX_NEW_SKILL_NAMES: usize = 5;
-pub const MAX_TREE_TIP_CANDIDATES: usize = 20;
-
-fn group_values_preserving<T>(items: Vec<T>, key_of: &dyn Fn(&T) -> String) -> Vec<Vec<T>> {
-    let mut groups: Vec<(String, Vec<T>)> = Vec::new();
-    for item in items {
-        let key = key_of(&item);
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, members)) => members.push(item),
-            None => groups.push((key, vec![item])),
-        }
-    }
-    groups.into_iter().map(|(_, members)| members).collect()
-}
+const MAX_TREE_TIP_CANDIDATES: usize = 20;
 
 fn count_normalized_skill_names(skills: &[Skill]) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
@@ -3248,73 +3175,6 @@ fn discover_clone_skills(
     Ok((contained, locations))
 }
 
-/// Select from this checkout by the same subpath and requested name as a frozen restore.
-fn find_restorable_project_skill(
-    temp_dir: &Path,
-    name: &str,
-    entry: &LocalSkillLockEntry,
-    commit: &str,
-) -> Result<Option<Skill>> {
-    let Some(skill_path) = entry.skill_path.as_deref().filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    if !is_subpath_safe(temp_dir, skill_path) {
-        return Ok(None);
-    }
-    let skill_md_path = temp_dir.join(skill_path);
-    let Some(skill_dir) = skill_md_path.parent() else {
-        return Ok(None);
-    };
-    let basename = skill_md_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "SKILL.md".to_string());
-    let real_root = std::fs::canonicalize(temp_dir)
-        .map_err(|e| Diagnostic::new("SKILLS_IO_ERROR", e.to_string()))?;
-    if !is_skill_within(&real_root, skill_dir, &basename) {
-        return Ok(None);
-    }
-
-    let mut pinned = entry.clone();
-    pinned.r#ref = Some(commit.to_string());
-    let Some(source) = build_local_update_source(&local_entry_to_local_source(&pinned)) else {
-        return Ok(None);
-    };
-    let restore = match parse_source(&source, &ParseSourceOptions::default()) {
-        Ok(parsed) => parsed,
-        Err(_) => return Ok(None),
-    };
-    if restore.r#ref.as_deref() != Some(commit) {
-        return Ok(None);
-    }
-
-    let source_name = source_name_of(name, entry.skill_name.as_deref());
-    let fetched = pipeline::fetch_source(&SourceRequest {
-        parsed: ParsedSource {
-            kind: SourceKind::Local,
-            url: temp_dir.to_string_lossy().into_owned(),
-            local_path: Some(temp_dir.to_string_lossy().into_owned()),
-            subpath: restore.subpath.clone(),
-            ..Default::default()
-        },
-        skills: vec![source_name.to_string()],
-        ..Default::default()
-    })?;
-    let selected = match &fetched.resolved {
-        Some(resolved) => filter_skills(&resolved.skills, &[source_name.to_string()]),
-        None => Vec::new(),
-    };
-    if selected.len() == 1 {
-        let matched = &selected[0];
-        let matched_md =
-            Path::new(&matched.path).join(matched.skill_md_file.as_deref().unwrap_or("SKILL.md"));
-        if matched.name == source_name && matched_md == skill_md_path {
-            return Ok(Some(matched.clone()));
-        }
-    }
-    Ok(None)
-}
-
 fn read_locked_skills(
     temp_dir: &Path,
     lock_skills: &HashMap<String, LockEntry>,
@@ -3383,136 +3243,6 @@ fn read_locked_skills(
         }
     }
     Ok(Some(parsed_skills))
-}
-
-/**
- * Record the commit that installed, unpinned Git skills `names` match, so the
- * next restore is reproducible.
- */
-pub fn pin_project_skill_commits(names: &[String], cwd: &Path) -> Result<()> {
-    if names.is_empty() {
-        return Ok(());
-    }
-    let lock = read_local_lock_for_pinning(Some(cwd))?;
-    let filter_options = UpdateCheckOptions {
-        skills: names.to_vec(),
-        ..Default::default()
-    };
-    let entries: Vec<(String, LocalSkillLockEntry)> =
-        get_project_skills_for_update(&lock.skills, &filter_options)
-            .into_iter()
-            .map(|(name, _, entry)| (name, entry))
-            .filter(|(_, entry)| {
-                is_git_source_type(&entry.source_type)
-                    && entry.skill_path.as_deref().is_some_and(|s| !s.is_empty())
-                    && !entry.computed_hash.is_empty()
-                    && entry.commit.is_none()
-            })
-            .collect();
-    if entries.is_empty() {
-        return Ok(());
-    }
-
-    // upstream listInstalledSkills' onSkillDirectory observes every candidate
-    // directory (including invalid/missing SKILL.md copies); the Rust list
-    // options have no such callback, so scan the same dirs directly.
-    let mut installed_at: HashMap<String, HashSet<PathBuf>> = HashMap::new();
-    let mut scan_dirs: Vec<PathBuf> = vec![crate::agents::installer::get_canonical_skills_dir(
-        false,
-        Some(cwd),
-    )];
-    for dir in get_agent_skills_dir_map(false, Some(cwd)).values() {
-        scan_dirs.push(PathBuf::from(dir));
-    }
-    for (_agent, dir) in get_all_subagent_skills_dirs(Some(cwd)) {
-        scan_dirs.push(dir);
-    }
-    scan_dirs.sort();
-    scan_dirs.dedup();
-    for base in &scan_dirs {
-        let Ok(entries) = std::fs::read_dir(base) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let is_dir_like = entry
-                .file_type()
-                .map(|ft| ft.is_dir() || ft.is_symlink())
-                .unwrap_or(false);
-            if !is_dir_like {
-                continue;
-            }
-            let skill_dir = entry.path();
-            let dir_name = entry.file_name().to_string_lossy().into_owned();
-            let parsed_name = crate::skills::discovery::find_skill_md_file(&skill_dir)
-                .and_then(|md| {
-                    parse_skill_md(&md, &ParseSkillMdOptions::default())
-                        .ok()
-                        .flatten()
-                })
-                .map(|skill| skill.name);
-            let name_key = parsed_name.as_deref().unwrap_or(dir_name.as_str());
-            for key in [sanitize_name(&dir_name), sanitize_name(name_key)] {
-                installed_at
-                    .entry(key)
-                    .or_default()
-                    .insert(skill_dir.clone());
-            }
-        }
-    }
-
-    let groups = group_values_preserving(entries, &|(_, entry)| {
-        let lock_entry = LockEntry::Project(entry.clone());
-        tracked_git_source_key(&lock_entry)
-    });
-    let group_refs: Vec<&Vec<(String, LocalSkillLockEntry)>> = groups.iter().collect();
-    let groups_of_pins = map_concurrent(&group_refs, fetch_concurrency(), |group| {
-        let (_, first_entry) = &group[0];
-        let clone_url = build_local_clone_source(&local_entry_to_local_source(first_entry));
-        // Pinning is best effort: a source that cannot be fetched stays unpinned
-        let temp_dir = clone_url.and_then(|url| {
-            clone_repo(&url, first_entry.r#ref.as_deref(), &CloneOptions::default()).ok()
-        });
-        let mut pins: Vec<(String, LocalSkillLockEntry, String)> = Vec::new();
-        let Some(temp_dir) = temp_dir else {
-            return pins;
-        };
-        fetch_submodules(&temp_dir, None, true);
-        let inner = |pins: &mut Vec<(String, LocalSkillLockEntry, String)>| -> Result<()> {
-            let commit = match get_head_commit(&temp_dir).ok().flatten() {
-                Some(commit) if !commit.is_empty() => commit,
-                _ => return Ok(()),
-            };
-            for (name, entry) in group.iter() {
-                let Some(paths) = installed_at.get(&sanitize_name(name)) else {
-                    continue;
-                };
-                let all_tracked = paths
-                    .iter()
-                    .all(|path| locked_skill_state_in_dir(entry, path) == "tracked");
-                if !all_tracked {
-                    continue;
-                }
-                let skill = match find_restorable_project_skill(&temp_dir, name, entry, &commit) {
-                    Ok(Some(skill)) => skill,
-                    Ok(None) => continue,
-                    Err(_) => continue,
-                };
-                let locked = as_locked_skill(&skill, name, entry.skill_name.as_deref());
-                let hash = pipeline::source_skill_hash(&locked, None);
-                if hash == entry.computed_hash {
-                    pins.push((name.clone(), entry.clone(), commit.clone()));
-                }
-            }
-            Ok(())
-        };
-        let _ = inner(&mut pins);
-        let _ = cleanup_temp_dir(&temp_dir);
-        pins
-    });
-
-    let flat: Vec<(String, LocalSkillLockEntry, String)> =
-        groups_of_pins.into_iter().flatten().collect();
-    pin_local_skill_commits(&flat, Some(cwd))
 }
 
 /// API origin and repo path for a locked Gitea/Forgejo git entry, or null.
@@ -4784,7 +4514,7 @@ fn update_scope_skills(
         if options.report_outdated.is_none() && !reporter.active && !counts.updated_names.is_empty()
         {
             let names: Vec<String> = counts.updated_names.iter().cloned().collect();
-            crate::commands::migrate::cleanup_legacy_skill_dirs(
+            crate::agents::migration::cleanup_legacy_skill_dirs(
                 &names,
                 false,
                 Some(&current_cwd()),
@@ -4850,7 +4580,7 @@ fn update_scope_skills(
 
     if options.report_outdated.is_none() && !reporter.active && !counts.updated_names.is_empty() {
         let names: Vec<String> = counts.updated_names.iter().cloned().collect();
-        crate::commands::migrate::cleanup_legacy_skill_dirs(&names, true, Some(&current_cwd()))?;
+        crate::agents::migration::cleanup_legacy_skill_dirs(&names, true, Some(&current_cwd()))?;
     }
 
     print_skipped_skills(&skipped);
@@ -4871,38 +4601,6 @@ pub fn update_project_skills(options: &UpdateCheckOptions) -> Result<i32> {
     let mut reporter = Reporter::default();
     let result = update_scope_skills(false, options, &mut reporter)?;
     Ok(i32::try_from(result.count).unwrap_or(i32::MAX))
-}
-
-fn dir_has_skill_md(dir: &Path) -> bool {
-    if dir.join("SKILL.md").exists() {
-        return true;
-    }
-    match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("skill.md")
-        }),
-        Err(_) => false,
-    }
-}
-
-/// upstream `getLockedSkillState(name, entry, cwd, dir)` with an explicit install
-/// dir (the Rust lock helper only checks the canonical dir, which copy-mode
-/// installs do not have).
-fn locked_skill_state_in_dir(entry: &LocalSkillLockEntry, dir: &Path) -> String {
-    if !dir_has_skill_md(dir) {
-        return "missing".to_string();
-    }
-    // Empty hash means disk could not be verified when a v1 lock was migrated.
-    if entry.computed_hash.is_empty() {
-        return "modified".to_string();
-    }
-    match compute_skill_folder_hash(dir) {
-        Ok(hash) if hash == entry.computed_hash => "tracked".to_string(),
-        _ => "modified".to_string(),
-    }
 }
 
 /// Print each project skill whose installed files no longer match its
@@ -4960,8 +4658,8 @@ struct JsonOutputGuard {
 impl JsonOutputGuard {
     fn new() -> Self {
         JSON_STDOUT_REDIRECTED.store(true, Ordering::SeqCst);
-        let prev_json_mode = crate::commands::add::targets::is_json_mode();
-        crate::commands::add::targets::set_json_mode(true);
+        let prev_json_mode = crate::skills::targets::is_json_mode();
+        crate::skills::targets::set_json_mode(true);
         Self { prev_json_mode }
     }
 }
@@ -4969,7 +4667,7 @@ impl JsonOutputGuard {
 impl Drop for JsonOutputGuard {
     fn drop(&mut self) {
         JSON_STDOUT_REDIRECTED.store(false, Ordering::SeqCst);
-        crate::commands::add::targets::set_json_mode(self.prev_json_mode);
+        crate::skills::targets::set_json_mode(self.prev_json_mode);
     }
 }
 

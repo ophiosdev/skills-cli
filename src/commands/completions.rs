@@ -1,18 +1,12 @@
 //! Shell completions (`skills completions <shell>`). Mirror only: this module
 //! never parses skills argv. The clap tree is built from each command's
 //! `OptionSpec` list, so completion flags cannot drift from the real parser.
-use crate::commands::add::add::add_specs;
-use crate::commands::args::OptionSpec;
-use crate::commands::config::config_specs;
-use crate::commands::find::find_specs;
-use crate::commands::install::install_specs;
-use crate::commands::list::list_specs;
-use crate::commands::migrate::migrate_specs;
-use crate::commands::remove::remove_specs;
-use crate::commands::sync::sync_specs;
-use crate::commands::update::update::update_specs;
-use crate::commands::use_::use_specs;
+use crate::commands::specs::{
+    add_specs, config_specs, find_specs, install_specs, list_specs, migrate_specs, remove_specs,
+    sync_specs, update_specs, use_specs,
+};
 use crate::diagnostics::{Diagnostic, Result};
+use crate::utils::args::OptionSpec;
 use clap::{Arg, ArgAction, Command};
 use clap_complete::{generate, Shell};
 use clap_complete_nushell::Nushell;

@@ -7,14 +7,6 @@ use crate::agents::installer::{
     get_canonical_path, get_canonical_skills_dir, get_install_path, install_skill_for_agent,
     remove_path, sanitize_name, should_skip_project_agent_dir, InstallOptions,
 };
-use crate::commands::add::pipeline::{
-    clear_placement_side_channels, fetch_sources, get_project_lock_source, install_fetched_select,
-    project_placement, record_project_lock_ex, release_source, rename_skill,
-    set_create_missing_roots, source_skill_hash, ResolvedSkills, SourceRequest,
-};
-use crate::commands::args::{
-    bool_spec, spec, value_bool, value_list, verify_cli_args, OptionSpec, ParseCliArgsOptions,
-};
 use crate::config::loader::{get_raw_config_value, load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
 use crate::lock::global::{get_last_selected_agents, save_selected_agents};
@@ -24,6 +16,11 @@ use crate::lock::local::{
 };
 use crate::skills::discovery::{has_skill_md, parse_skill_md, ParseSkillMdOptions};
 use crate::skills::package_field::parse_skills_field;
+use crate::skills::pipeline::{
+    clear_placement_side_channels, fetch_sources, get_project_lock_source, install_fetched_select,
+    project_placement, record_project_lock_ex, release_source, rename_skill,
+    set_create_missing_roots, source_skill_hash, ResolvedSkills, SourceRequest,
+};
 use crate::types::{
     agent_allowed, agents_cfg, AgentType, InstallMode, ParsedSource, Skill, SkillsConfig,
 };
@@ -34,6 +31,7 @@ use crate::ui::prompts::{
     clack_log_info, clack_log_message, clack_log_success, clack_log_warn, clack_note, clack_outro,
     prompt_confirm, prompt_read_key, ClackSpinner, Key,
 };
+use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
 use crate::utils::gitignore::{
     has_symlink_parent_dir, update_sync_gitignore, GitignoreMode, SyncedSkillPath,
     UpdateSyncGitignoreOptions,
@@ -2822,32 +2820,6 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
     Ok(exit_code)
 }
 
-pub(crate) fn sync_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("yes", Some("y")),
-        bool_spec("copy", None),
-        bool_spec("symlink", None),
-        bool_spec("dry-run", None),
-        bool_spec("no-cleanup", None),
-        bool_spec("no-remote", None),
-        bool_spec("frozen-lockfile", None),
-        bool_spec("no-frozen-lockfile", None),
-        spec(
-            "gitignore",
-            "string",
-            None,
-            Some("'auto', 'always', or 'never'"),
-            false,
-        ),
-        bool_spec("no-gitignore", None),
-        bool_spec("no-config", None),
-        bool_spec("recursive", Some("r")),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-        spec("include", "list", None, Some("a pattern"), false),
-        spec("exclude", "list", None, Some("a pattern"), false),
-    ]
-}
-
 pub fn parse_sync_options(args: &[String]) -> Result<SyncOptions> {
     // Bare `--gitignore` means `--gitignore=always`; track last gitignore flag.
     let mut normalized: Vec<String> = Vec::with_capacity(args.len());
@@ -2879,7 +2851,7 @@ pub fn parse_sync_options(args: &[String]) -> Result<SyncOptions> {
         }
     }
 
-    let specs = sync_specs();
+    let specs = crate::commands::specs::sync_specs();
     let parsed = verify_cli_args(&normalized, &specs, &ParseCliArgsOptions::default())?;
     let values = &parsed.values;
 

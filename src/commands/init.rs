@@ -1,6 +1,6 @@
-use crate::commands::args::{verify_cli_args, ParseCliArgsOptions};
 use crate::diagnostics::Result;
 use crate::ui::color::PC;
+use crate::utils::args::{verify_cli_args, ParseCliArgsOptions};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Default)]

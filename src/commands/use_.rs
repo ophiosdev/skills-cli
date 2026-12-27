@@ -1,9 +1,5 @@
 use crate::agents::definitions::{agent_display_name, get_agent};
 use crate::agents::installer::{copy_directory, sanitize_name};
-use crate::commands::args::{
-    bool_spec, parse_cli_args, spec, value_bool, value_list, value_string, OptionSpec,
-    ParseCliArgsOptions,
-};
 use crate::diagnostics::Diagnostic as Diag;
 use crate::diagnostics::Result;
 use crate::skills::discovery::{
@@ -13,6 +9,9 @@ use crate::skills::discovery::{
 use crate::sources::blob::{try_blob_install, TryBlobInstallOptions};
 use crate::sources::parser::{get_owner_repo, parse_add_source_with_options, ParseSourceOptions};
 use crate::types::{AgentType, ParsedSource, Skill, SourceKind};
+use crate::utils::args::{
+    parse_cli_args, value_bool, value_list, value_string, ParseCliArgsOptions,
+};
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -57,21 +56,8 @@ pub struct BuildUsePromptInput {
     pub support_dir: Option<PathBuf>,
     pub has_supporting_files: bool,
 }
-pub(crate) fn use_specs() -> Vec<OptionSpec> {
-    vec![
-        bool_spec("help", Some("h")),
-        bool_spec("full-depth", None),
-        bool_spec("no-full-depth", None),
-        bool_spec("bypass-audit", None),
-        bool_spec("audit", None),
-        bool_spec("no-config", None),
-        spec("skill", "string", Some("s"), Some("a skill name"), true),
-        spec("agent", "list", Some("a"), Some("an agent name"), false),
-    ]
-}
-
 pub fn parse_use_options(args: &[String]) -> Result<ParseUseOptionsResult> {
-    let specs = use_specs();
+    let specs = crate::commands::specs::use_specs();
     let parsed = parse_cli_args(args, &specs, &ParseCliArgsOptions::default());
     let values = &parsed.values;
     let mut errors = parsed.errors;
