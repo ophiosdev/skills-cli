@@ -28,8 +28,21 @@ mod strict_positive_tests {
     #[test]
     fn strict_positive_rejects_units_and_unsafe_integers() {
         for bad in [
-            "", "   ", "0", "-5", "NaN", "Infinity", "50MB", "10m", "12.5", "10abc", "1e3",
-            "0x10", "+10", " 10 ", "9007199254740992",
+            "",
+            "   ",
+            "0",
+            "-5",
+            "NaN",
+            "Infinity",
+            "50MB",
+            "10m",
+            "12.5",
+            "10abc",
+            "1e3",
+            "0x10",
+            "+10",
+            " 10 ",
+            "9007199254740992",
         ] {
             assert_eq!(parse_strict_positive(bad), None, "{bad:?}");
         }
