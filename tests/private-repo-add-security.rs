@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use skills::commands::add::pipeline::is_github_com_source;
+use skills::skills::pipeline::is_github_com_source;
 use skills::sources::git::parse_github_repo_url;
 use skills::sources::parser::{parse_source, ParseSourceOptions};
 use std::collections::HashMap;

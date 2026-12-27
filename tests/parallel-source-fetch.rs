@@ -18,7 +18,7 @@
 //!   the upstream `isCI -> false` mock is reproduced by the harness env allowlist.
 mod common;
 use common::*;
-use skills::commands::add::pipeline::{fetch_sources, release_source, SourceRequest};
+use skills::skills::pipeline::{fetch_sources, release_source, SourceRequest};
 use skills::types::{ParsedSource, SourceKind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};

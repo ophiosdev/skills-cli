@@ -2,13 +2,13 @@
 //! ParsedCliArgs{values,positionals,unknown,errors},
 //! verify_cli_args(args,specs,options), parse_add_options infallible.
 use serde_json::json;
-use skills::commands::args::{
-    parse_cli_args, verify_cli_args, OptionSpec, ParseCliArgsOptions, ParsedCliArgs,
-};
 use skills::commands::{
     add::add::parse_add_options, find::parse_find_options, init::parse_init_options,
     install::parse_install_options, list::parse_list_options, remove::parse_remove_options,
     sync::parse_sync_options, update::update::parse_update_options, use_::parse_use_options,
+};
+use skills::utils::args::{
+    parse_cli_args, verify_cli_args, OptionSpec, ParseCliArgsOptions, ParsedCliArgs,
 };
 
 fn spec() -> Vec<OptionSpec> {

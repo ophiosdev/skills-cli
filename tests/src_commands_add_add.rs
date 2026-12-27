@@ -18,13 +18,13 @@ use common::*;
 use serde_json::{json, Value};
 use skills::agents::definitions::agents;
 use skills::commands::add::add::{parse_add_options, ParseAddOptionsResult};
-use skills::commands::add::output::{
-    build_summary_path_lines, format_project_exclusive_prompt_message,
-};
-use skills::commands::add::pipeline::{get_lock_source, get_project_lock_source_url};
-use skills::commands::add::targets::{default_install_mode, InstallTarget};
+use skills::commands::add::output::build_summary_path_lines;
 use skills::skills::discovery::{
     is_internal_skill, match_skill_exclusions, should_install_internal_skills,
+};
+use skills::skills::pipeline::{get_lock_source, get_project_lock_source_url};
+use skills::skills::targets::{
+    default_install_mode, format_project_exclusive_prompt_message, InstallTarget,
 };
 use skills::types::{AgentType, InstallMode, Skill};
 use std::collections::HashMap;

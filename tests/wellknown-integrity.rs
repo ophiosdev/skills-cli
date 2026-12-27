@@ -15,14 +15,14 @@
 //! - upstream `fetchSkill(origin)` (single skill by URL) maps to
 //!   `fetch_skill(base, &NormalizedWellKnownEntry)` with the entry's
 //!   `source_url` already resolved to the artifact URL.
-//! - upstream `fetchSources` maps to `commands::add::pipeline::fetch_sources`
+//! - upstream `fetchSources` maps to `skills::pipeline::fetch_sources`
 //!   with a `ParsedSource { kind: WellKnown }`; the integrity error is
 //!   asserted on `FetchedSource.error` (String) with `resolved == None`.
 //! - Zip fixture bytes are python3-generated stored-zip literals
 //!   (create_system=3, mode 0o100644, fixed date); sha256 digests are
 //!   python3 `hashlib.sha256` literals for those exact bytes.
 use serde_json::{json, Value};
-use skills::commands::add::pipeline::{fetch_sources, SourceRequest};
+use skills::skills::pipeline::{fetch_sources, SourceRequest};
 use skills::sources::wellknown::{WellKnownProvider, WELL_KNOWN_PROVIDER};
 use skills::types::{ParsedSource, SourceKind};
 

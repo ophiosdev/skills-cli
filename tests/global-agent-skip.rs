@@ -1,7 +1,7 @@
 use common::assert_ok;
 mod common;
 use skills::agents::definitions::get_agent;
-use skills::commands::add::targets::skip_agents_without_global_dir;
+use skills::skills::targets::skip_agents_without_global_dir;
 use skills::types::AgentType;
 use std::fs;
 use std::path::MAIN_SEPARATOR;

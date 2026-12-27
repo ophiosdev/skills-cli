@@ -1,4 +1,4 @@
-use skills::commands::update::relocation::{
+use skills::skills::relocation::{
     resolve_skill_locations, resolve_tree_skill_path, DiscoveredSkillLocation, LockSkillLocation,
 };
 use std::collections::{HashMap, HashSet};

@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use skills::agents::definitions::get_migratable_legacy_skills_dirs;
-use skills::commands::migrate::{
+use skills::agents::migration::{
     cleanup_legacy_skill_dirs, execute_migration_plan, plan_legacy_migration, MigrateAction,
     MigrateActionKind, MigrateSkipReason, MigrationPlan, PlanLegacyMigrationOptions,
 };
@@ -122,7 +122,7 @@ fn unlinks_redundant_canonical_symlinks_and_skips_external_dangling_and_escaping
     let md = std::fs::symlink_metadata(&redundant_link).unwrap();
     assert_eq!(
         action.source_identity,
-        Some(skills::commands::migrate::SourceIdentity {
+        Some(skills::agents::migration::SourceIdentity {
             dev: md.dev(),
             ino: md.ino()
         })

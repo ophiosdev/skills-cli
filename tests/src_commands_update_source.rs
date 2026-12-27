@@ -1,4 +1,4 @@
-use skills::commands::update::source::{
+use skills::sources::update_source::{
     build_github_compare_url, build_local_clone_source, build_local_update_source,
     build_update_install_source, format_source_input, locked_subpath_for_update,
     matches_update_source, should_use_full_depth_for_update, LocalUpdateSourceEntry,

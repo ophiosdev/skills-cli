@@ -4,10 +4,10 @@ use skills::agents::installer::{
     install_blob_skill_for_agent, install_skill_for_agent, install_well_known_skill_for_agent,
     should_skip_project_agent_dir, InstallOptions,
 };
-use skills::commands::add::pipeline::{
+use skills::skills::pipeline::{
     collect_installed, install_to_targets, InstallPlacement, ResolvedSkills,
 };
-use skills::commands::add::targets::InstallTarget;
+use skills::skills::targets::InstallTarget;
 use skills::sources::blob::{BlobSkill, SkillSnapshotFile};
 use skills::sources::wellknown::{WellKnownFileContent, WellKnownSkill, WellKnownSkillEntry};
 use skills::types::{AgentType, InstallMode, Skill};

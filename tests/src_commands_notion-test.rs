@@ -21,13 +21,13 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
-use skills::commands::notion_test::{
+use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
+use skills::sources::notion::{
     download_notion_url, fetch_notion_pack_directory, fetch_notion_packs,
     fetch_notion_workspace_name, is_notion_pack_url, is_notion_source, notion_pack_url,
     notion_page_url, parse_notion_skill_url, prepare_notion_pack_source,
     prepare_notion_skill_source, NotionDownloadRoot, NotionPack, NtnApiOptions,
 };
-use skills::skills::discovery::{discover_skills, DiscoverSkillsOptions};
 use std::collections::HashMap;
 use std::path::{PathBuf, MAIN_SEPARATOR};
 use std::sync::{Arc, Mutex};

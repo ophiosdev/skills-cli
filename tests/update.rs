@@ -33,7 +33,7 @@
 //!   exit-code behaviour is covered for real via clone-failure fixtures.
 //!
 //! Stub shapes assumed (see report for the central change list):
-//! `commands::update::source::build_*` return `Option<String>` (already the
+//! `sources::update_source::build_*` return `Option<String>` (already the
 //! stub shape; those helpers are ported in tests/src_commands_update_source.rs
 //! and not duplicated here), `prune::PruneLockEntry` still lacks the upstream
 //! computedHash/commit/skillName fields, so the prune literals that require
@@ -43,7 +43,6 @@
 mod common;
 
 use common::*;
-use skills::commands::add::targets::skip_agents_without_global_dir;
 use skills::commands::update::prune::{prune_skip_reason, PruneLockEntry};
 use skills::commands::update::update::{
     get_install_source, get_skip_reason, has_project_skills, matches_skill_filter,
@@ -51,6 +50,7 @@ use skills::commands::update::update::{
 };
 use skills::lock::global::SkillLockEntry;
 use skills::lock::local::{compute_skill_file_hash, compute_skill_folder_hash};
+use skills::skills::targets::skip_agents_without_global_dir;
 use skills::types::AgentType;
 use std::collections::HashMap;
 use std::fs;
