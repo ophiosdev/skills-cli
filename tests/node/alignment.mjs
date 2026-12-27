@@ -341,6 +341,44 @@ const CASES = [
     ],
   },
   {
+    name: "check-local",
+    setup: "fixture",
+    steps: [
+      ["add", path.join("..", "fixture"), "--skill", "alpha", "-y"],
+      {
+        mutate: (ctx) =>
+          fs.writeFileSync(
+            path.join(ctx.root, "fixture", "skills", "alpha", "SKILL.md"),
+            "---\nname: alpha\ndescription: alpha changed\n---\n# alpha\n",
+          ),
+      },
+      ["check", "alpha"],
+      ["check"],
+    ],
+  },
+  {
+    name: "use-local",
+    setup: "fixture",
+    steps: [["use", `${path.join("..", "fixture")}@alpha`]],
+  },
+  {
+    name: "aliases",
+    setup: "fixture",
+    steps: [
+      ["a", path.join("..", "fixture"), "--skill", "alpha", "-y"],
+      ["ls"],
+      ["i", "--dry-run"],
+      ["upgrade", "alpha"],
+      ["a", path.join("..", "fixture"), "--skill", "beta", "-y"],
+      ["r", "beta", "-y"],
+      ["ls"],
+      ["rm", "alpha", "-y"],
+      ["ls"],
+      ["experimental_install", "--dry-run"],
+      ["experimental_sync", "-y"],
+    ],
+  },
+  {
     name: "config-roundtrip",
     setup: "none",
     steps: [
