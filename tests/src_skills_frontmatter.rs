@@ -228,6 +228,45 @@ fn replaces_quoted_or_multiline_name() {
     );
 }
 #[test]
+fn updates_quoted_name_key_without_touching_comment_nested_or_body() {
+    let raw =
+        "---\r\n\"name\": alpha # original\r\nmetadata:\r\n  name: nested\r\n---\r\n# Body\r\n";
+    let renamed = set_frontmatter_name(raw, "beta").unwrap();
+    assert_eq!(renamed, raw.replace("alpha", "beta"));
+    assert_eq!(
+        parse_frontmatter(&renamed).unwrap().data["name"],
+        json!("beta")
+    );
+}
+#[test]
+fn keeps_next_key_on_own_line_when_replacing_folded_name() {
+    let raw = "---\n  name: >-\n    alpha\n  description: d\n---\n";
+    let renamed = set_frontmatter_name(raw, "true").unwrap();
+    let data = parse_frontmatter(&renamed).unwrap().data;
+    assert_eq!(data["name"], json!("true"));
+    assert_eq!(data["description"], json!("d"));
+}
+#[test]
+fn fills_empty_name_before_inline_comment() {
+    assert_eq!(
+        set_frontmatter_name("---\nname: # placeholder\n---\n", "beta").unwrap(),
+        "---\nname: beta # placeholder\n---\n"
+    );
+}
+#[test]
+fn keeps_long_space_separated_names_on_single_line() {
+    let long_name = "word ".repeat(25).trim().to_string();
+    let renamed =
+        set_frontmatter_name("---\nname: alpha\ndescription: d\n---\n", &long_name).unwrap();
+    let data = parse_frontmatter(&renamed).unwrap().data;
+    assert_eq!(data["name"], json!(long_name));
+    assert_eq!(data["description"], json!("d"));
+    assert!(
+        renamed.contains(&format!("name: {long_name}\n")),
+        "{renamed}"
+    );
+}
+#[test]
 fn adds_missing_name_first() {
     assert_eq!(
         set_frontmatter_name("---\ndescription: d\n---\n", "beta").unwrap(),

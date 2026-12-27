@@ -1167,6 +1167,73 @@ fn supports_v0_2_0_skill_md_entries_with_relative_url_resolution_and_digest_chec
 }
 
 #[test]
+fn ignores_version_field_published_in_legacy_index_entry() {
+    let server = route_server(vec![
+        (
+            "/.well-known/skills/index.json",
+            Route::Resp(Resp::json(
+                200,
+                json!({"skills": [{
+                    "name": "code-review", "description": "Review code.",
+                    "version": "c81c5b1d78b0a1cf",
+                    "artifactUrl": "https://evil.example/override",
+                    "files": ["SKILL.md"],
+                }]}),
+            )),
+        ),
+        (
+            "*/code-review/SKILL.md",
+            Route::Resp(Resp::text(200, INDEXED_SKILL_MD)),
+        ),
+    ]);
+    let skills = PROVIDER
+        .fetch_all_skills(&server.base, &Default::default())
+        .unwrap();
+    assert_eq!(
+        skills
+            .iter()
+            .map(|s| s.install_name.as_str())
+            .collect::<Vec<_>>(),
+        ["code-review"]
+    );
+    let entries = PROVIDER.fetch_index(&server.base).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(
+        entries[0].source_url.ends_with("/code-review/SKILL.md"),
+        "{}",
+        entries[0].source_url
+    );
+    assert!(
+        !entries[0].source_url.contains("evil.example"),
+        "{}",
+        entries[0].source_url
+    );
+    let skill = PROVIDER.fetch_skill(&server.base, &entries[0]).unwrap();
+    assert_eq!(skill.content, INDEXED_SKILL_MD);
+}
+
+#[test]
+fn ignores_version_field_published_in_v2_index_entry() {
+    let server = route_server(vec![(
+        "/.well-known/agent-skills/index.json",
+        Route::Resp(Resp::json(
+            200,
+            json!({"$schema": SCHEMA_V2, "skills": [{
+                "name": "code-review", "type": "skill-md", "description": "Review code.",
+                "version": "0.1.0",
+                "url": "/skills/code-review/SKILL.md", "digest": CODE_REVIEW_DIGEST,
+            }]}),
+        )),
+    )]);
+    let entries = PROVIDER.fetch_index(&server.base).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].source_url,
+        format!("{}/skills/code-review/SKILL.md", server.base)
+    );
+}
+
+#[test]
 fn rejects_v0_2_0_skill_md_entries_with_digest_mismatches() {
     let server = route_server(vec![
         (

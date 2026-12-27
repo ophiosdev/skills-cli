@@ -619,6 +619,103 @@ fn normalize_sparse_subpath_rejects_long_slash_runs_in_linear_time() {
     assert!(start.elapsed() < std::time::Duration::from_millis(100));
 }
 
+#[cfg(unix)]
+#[test]
+fn sparse_clone_keeps_sibling_symlinks_sparse_and_checks_out_symlink_subpaths() {
+    let remote = "https://example.invalid/skills.git";
+    let fx = clone_fx(
+        &[
+            ("apps/skills/demo/SKILL.md", "demo"),
+            ("apps/web/demo", "content"),
+        ],
+        &[],
+        &[],
+        Some(remote),
+        "https",
+        "ok",
+        &[],
+    );
+    let _env = &fx.env;
+    let source = fx.root.join("source");
+    // Record symlinks without requiring symlink creation privileges.
+    let target = git_ok(
+        &fx.root,
+        &source,
+        &["rev-parse", "HEAD:apps/skills/demo/SKILL.md"],
+    );
+    for link_path in ["apps/web/link", "apps/linked"] {
+        git_ok(
+            &fx.root,
+            &source,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "120000",
+                &target,
+                link_path,
+            ],
+        );
+    }
+    git_ok(
+        &fx.root,
+        &source,
+        &["commit", "-qm", "add sibling and ancestor symlinks"],
+    );
+    git_ok(
+        &fx.root,
+        &source,
+        &["config", "uploadpack.allowFilter", "true"],
+    );
+
+    let sparse = clone_repo(
+        remote,
+        None,
+        &CloneOptions {
+            subpath: Some("apps/skills/demo".to_string()),
+        },
+    )
+    .expect("sparse clone");
+    assert!(sparse.join("apps/skills/demo/SKILL.md").exists());
+    assert!(!sparse.join("apps/web/demo").exists());
+    assert_eq!(
+        git_ok(
+            &fx.root,
+            &sparse,
+            &["config", "--get", "core.sparseCheckout"]
+        ),
+        "true"
+    );
+
+    for full_subpath in ["apps/web", "apps/linked/demo"] {
+        let full = clone_repo(
+            remote,
+            None,
+            &CloneOptions {
+                subpath: Some(full_subpath.to_string()),
+            },
+        )
+        .expect("full clone for symlink subpath");
+        assert!(full.join("apps/web/demo").exists(), "{full_subpath}");
+        assert!(
+            full.join("apps/skills/demo/SKILL.md").exists(),
+            "{full_subpath}"
+        );
+        assert_eq!(
+            git_ok(&fx.root, &full, &["config", "--get", "core.sparseCheckout"]),
+            "false",
+            "{full_subpath}"
+        );
+        assert_eq!(
+            git_ok(&fx.root, &full, &["status", "--porcelain"]),
+            "",
+            "{full_subpath}"
+        );
+        let _ = cleanup_temp_dir(&full);
+    }
+    let _ = cleanup_temp_dir(&sparse);
+}
+
 // ---------------------------------------------------------------------
 // cloneRepo against real local repos
 // ---------------------------------------------------------------------
@@ -1369,6 +1466,36 @@ fn does_not_attempt_the_sha_fetch_for_a_non_sha_ref() {
     let git_log = log_of(&git_log);
     assert!(!git_log.contains(" fetch "), "{git_log:?}");
     assert!(!git_log.contains("ARGV fetch"), "{git_log:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_the_sha_fetch_error_when_the_fallback_fails() {
+    let env = SavedEnv::capture_locked(ENV_KEYS);
+    let (_root, root) = setup_root();
+    isolate(&env, &root);
+    let (_dir, fixture_url, _head) = create_repo(
+        &root,
+        "source",
+        &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
+    );
+    let (bin_dir, git_log) = fake_git(&root, &[], &[], &[]);
+    prepend_path(&env, &bin_dir);
+
+    let bogus_sha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    let err = clone_repo(&fixture_url, Some(bogus_sha), &CloneOptions::default())
+        .expect_err("bogus SHA must fail");
+    assert_eq!(err.code, "SKILLS_GIT_CLONE_FAILED", "{err:?}");
+    assert!(
+        err.message.contains(&format!("not our ref {bogus_sha}")),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("Remote branch"), "{err:?}");
+    let git_log = log_of(&git_log);
+    assert!(
+        git_log.contains(&format!("fetch --depth 1 origin {bogus_sha}")),
+        "{git_log:?}"
+    );
 }
 
 #[cfg(unix)]

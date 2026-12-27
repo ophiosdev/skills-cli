@@ -2,7 +2,7 @@ mod common;
 use common::*;
 use serde_json::json;
 use skills::skills::frontmatter::parse_frontmatter;
-use std::path::MAIN_SEPARATOR;
+use std::path::{Path, MAIN_SEPARATOR};
 
 #[test]
 fn init_creates_skill_with_expected_output_and_template() {
@@ -131,6 +131,40 @@ fn init_publishing_hints_include_named_skill_path() {
     assert!(output.contains("GitHub:  Push to a repo, then skills add <owner>/<repo>"));
     assert!(output
         .contains("URL:     Host the file, then skills add https://example.com/my-skill/SKILL.md"));
+}
+
+#[test]
+fn init_uses_last_directory_as_name_but_keeps_relative_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let rel = Path::new(".agents").join("skills").join("my-skill");
+    let output = strip_logo(&run_cli_output(
+        &["init", &rel.to_string_lossy()],
+        Some(dir.path()),
+    ));
+    let content = std::fs::read_to_string(dir.path().join(&rel).join("SKILL.md")).unwrap();
+    assert!(content.contains("name: my-skill\n"), "{content}");
+    assert!(content.contains("# my-skill\n"), "{content}");
+    assert!(
+        output.contains("https://example.com/.agents/skills/my-skill/SKILL.md"),
+        "{output}"
+    );
+}
+
+#[test]
+fn init_dot_uses_current_directory_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let _ = run_cli_output(&["init", "."], Some(dir.path()));
+    let content = std::fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
+    let expected = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        content.contains(&format!("name: {expected}\n")),
+        "{content}"
+    );
 }
 
 #[test]

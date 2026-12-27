@@ -153,6 +153,31 @@ fn deselects_group_only_when_every_shown_item_is_selected() {
 }
 
 #[test]
+fn select_all_state_counts_a_value_shown_under_several_groups_once() {
+    // upstream #2481: one entry per value; duplicate values across groups count once.
+    let mut dup = items();
+    dup.push(SearchItem {
+        value: "ask-matt".into(),
+        label: "ask-matt".into(),
+        detail: Some("Office Tools".into()),
+    });
+    let selected: HashSet<String> = HashSet::from(["ask-matt".to_string()]);
+    let state = get_select_all_state(&dup[..3], &selected);
+    assert!(
+        state.some_selected && !state.all_selected,
+        "state={state:?}"
+    );
+    let only_dup: Vec<SearchItem> = dup
+        .iter()
+        .filter(|i| i.value == "ask-matt")
+        .cloned()
+        .collect();
+    assert_eq!(only_dup.len(), 2);
+    let state = get_select_all_state(&only_dup, &selected);
+    assert!(state.all_selected && state.some_selected, "state={state:?}");
+}
+
+#[test]
 fn collapses_and_expands_with_arrows_without_active_query() {
     // upstream: no query -> hint shown, Left collapses Engineering
     // (ask-matt hidden), Right re-expands it; typing `k` hides the

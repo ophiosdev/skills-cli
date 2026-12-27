@@ -1527,6 +1527,262 @@ fn remote_records_pack_that_requested_the_skill() {
     assert_eq!(lock["skills"]["remote-a"]["via"].as_str(), Some("my-pack"));
 }
 
+const REMOTE_REWRITE_SOURCE: &str = "https://example.test/owner/example.git";
+
+fn remote_rewrite_env(repo: &str) -> std::collections::HashMap<String, String> {
+    env_of(&[
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", &format!("url.{repo}.insteadOf")),
+        ("GIT_CONFIG_VALUE_0", REMOTE_REWRITE_SOURCE),
+    ])
+}
+
+#[test]
+fn remote_restore_preserves_root_via_then_withdrawal_removes() {
+    for flag in ["--no-frozen-lockfile", "--frozen-lockfile"] {
+        let (_outer, dir) = project_dir();
+        let repo = create_skills_repo(&dir, "repo", &["demo"]);
+        let env = remote_rewrite_env(&repo);
+        let run = |args: &[&str]| run_cli(args, Some(&dir), Some(&env), None, None);
+        declare_project(&dir, &[], Some(json!([REMOTE_REWRITE_SOURCE])));
+        assert_ok_both(&run(&["sync", "-y", "-a", "codex"]));
+        let initial = read_lock(&dir)["skills"].clone();
+        assert_eq!(initial["demo"]["via"], ".", "{flag}");
+        assert_eq!(
+            initial["demo"]["commit"].as_str().map(|c| c.len()),
+            Some(40),
+            "{flag}"
+        );
+
+        fs::remove_dir_all(canonical(&dir, "demo")).unwrap();
+        assert!(!installed(&dir, "demo"));
+        assert_ok_both(&run(&["install", flag, "-a", "codex"]));
+        assert!(installed(&dir, "demo"), "{flag}");
+        assert_eq!(read_lock(&dir)["skills"], initial, "{flag}");
+
+        declare_project(&dir, &[], None);
+        assert_ok_both(&run(&["sync", "-y", "-a", "codex"]));
+        assert!(!installed(&dir, "demo"), "{flag}");
+        assert_eq!(read_lock(&dir)["skills"], json!({}), "{flag}");
+    }
+}
+
+#[test]
+fn remote_restore_keeps_separate_owners_and_manual_install() {
+    for flag in ["--no-frozen-lockfile", "--frozen-lockfile"] {
+        let (_outer, dir) = project_dir();
+        let repo = create_skills_repo(&dir, "repo", &["alpha", "beta", "manual"]);
+        let env = remote_rewrite_env(&repo);
+        let run = |args: &[&str]| run_cli(args, Some(&dir), Some(&env), None, None);
+        declare_project(&dir, &["pack-a", "pack-b"], None);
+        for (pack, skill) in [("pack-a", "alpha"), ("pack-b", "beta")] {
+            let pkg = create_package(&dir, pack);
+            write_file(
+                &pkg.join("package.json"),
+                &json!({"name": pack, "skills": [{"source": REMOTE_REWRITE_SOURCE, "skills": [skill]}]})
+                    .to_string(),
+            );
+        }
+        assert_ok_both(&run(&["sync", "-y", "-a", "codex"]));
+        let manual_add = run(&[
+            "add",
+            REMOTE_REWRITE_SOURCE,
+            "--skill",
+            "manual",
+            "-p",
+            "-y",
+            "-a",
+            "codex",
+        ]);
+        assert_ok_both(&manual_add);
+
+        let initial = read_lock(&dir)["skills"].clone();
+        assert_eq!(initial["alpha"]["via"], "pack-a", "{flag}");
+        assert_eq!(initial["beta"]["via"], "pack-b", "{flag}");
+        assert!(initial["manual"].get("via").is_none(), "{flag}: {initial}");
+        assert_eq!(
+            initial["beta"]["commit"], initial["alpha"]["commit"],
+            "{flag}"
+        );
+        assert_eq!(
+            initial["manual"]["commit"], initial["alpha"]["commit"],
+            "{flag}"
+        );
+
+        fs::remove_dir_all(canonical(&dir, "alpha")).unwrap();
+        fs::remove_dir_all(canonical(&dir, "beta")).unwrap();
+        fs::remove_dir_all(canonical(&dir, "manual")).unwrap();
+        assert_ok_both(&run(&["install", flag, "-a", "codex"]));
+        assert_eq!(read_lock(&dir)["skills"], initial, "{flag}");
+
+        let pack_a = dir.join(format!("node_modules{MAIN_SEPARATOR}pack-a"));
+        write_file(
+            &pack_a.join("package.json"),
+            &json!({"name": "pack-a"}).to_string(),
+        );
+        assert_ok_both(&run(&["sync", "-y", "-a", "codex"]));
+        assert!(!installed(&dir, "alpha"), "{flag}");
+        assert!(installed(&dir, "beta"), "{flag}");
+        assert!(installed(&dir, "manual"), "{flag}");
+        assert_eq!(
+            read_lock(&dir)["skills"],
+            json!({"beta": initial["beta"], "manual": initial["manual"]}),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn remote_restores_missing_skills_without_replacing_cached_siblings() {
+    for explicit in [false, true] {
+        let (_outer, dir) = project_dir();
+        let repo = create_skills_repo(&dir, "repo", &["remote-a", "remote-b"]);
+        let declaration = if explicit {
+            json!([{"source": repo.clone(), "skills": ["remote-a", "remote-b"]}])
+        } else {
+            json!([repo.clone()])
+        };
+        declare_project(&dir, &[], Some(declaration));
+        assert_ok(&sync(&dir, &[]));
+        let lock_before = read_lock(&dir);
+        let kept = canonical(&dir, "remote-a").join("SKILL.md");
+        write_file(&kept, &skill_md("remote-a", "local edit"));
+
+        for flag in ["--frozen-lockfile", "--no-frozen-lockfile"] {
+            fs::remove_dir_all(canonical(&dir, "remote-b")).unwrap();
+            let result = sync(&dir, &[flag]);
+            assert_ok(&result);
+            assert!(installed(&dir, "remote-b"), "{flag}");
+            assert!(
+                fs::read_to_string(&kept).unwrap().contains("local edit"),
+                "{flag}"
+            );
+            assert_eq!(read_lock(&dir), lock_before, "{flag}");
+        }
+    }
+}
+
+#[test]
+fn sync_keeps_skills_when_dependency_or_workspace_manifest_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    write_file(
+        &dir.join("package.json"),
+        &json!({"name": "root", "workspaces": ["packages/*"], "dependencies": {"dep-a": "*"}})
+            .to_string(),
+    );
+    let dep_a = create_package(dir, "dep-a");
+    write_skill(
+        &dep_a.join(format!("skills{MAIN_SEPARATOR}dep-skill")),
+        "dep-skill",
+    );
+    let workspace = dir.join(format!("packages{MAIN_SEPARATOR}app"));
+    fs::create_dir_all(&workspace).unwrap();
+    let ws_manifest = workspace.join("package.json");
+    let valid_ws = json!({"name": "app", "dependencies": {"dep-b": "*"}}).to_string();
+    write_file(&ws_manifest, &valid_ws);
+    let dep_b = workspace.join(format!("node_modules{MAIN_SEPARATOR}dep-b"));
+    fs::create_dir_all(&dep_b).unwrap();
+    write_file(
+        &dep_b.join("package.json"),
+        &json!({"name": "dep-b", "version": "1.0.0"}).to_string(),
+    );
+    write_skill(
+        &dep_b.join(format!("skills{MAIN_SEPARATOR}ws-skill")),
+        "ws-skill",
+    );
+
+    let flags = ["--recursive", "--copy", "--no-remote"];
+    assert_ok(&sync(dir, &flags));
+    assert_eq!(read_lock(dir)["skills"]["dep-skill"]["source"], "dep-a");
+    assert_eq!(read_lock(dir)["skills"]["ws-skill"]["source"], "dep-b");
+    let claude_skill = |name: &str| {
+        dir.join(format!(
+            ".claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}{name}{MAIN_SEPARATOR}SKILL.md"
+        ))
+    };
+
+    let dep_manifest = dep_a.join("package.json");
+    write_file(&dep_manifest, "MALFORMED_DEP_SECRET={\"name\":\"dep-a\"");
+    let dep_result = sync(dir, &flags);
+    assert_eq!(dep_result.exit_code, 0, "{}", dep_result.stdout);
+    assert!(
+        dep_result.stdout.contains("SKILLS_INVALID_PACKAGE_JSON"),
+        "{}",
+        dep_result.stdout
+    );
+    assert!(
+        dep_result
+            .stdout
+            .contains(&dep_manifest.display().to_string()),
+        "{}",
+        dep_result.stdout
+    );
+    assert!(
+        dep_result.stdout.contains("invalid JSON"),
+        "{}",
+        dep_result.stdout
+    );
+    assert!(!dep_result.stdout.contains("MALFORMED_DEP_SECRET"));
+    assert!(!dep_result.stderr.contains("MALFORMED_DEP_SECRET"));
+    assert!(
+        !dep_result.stdout.contains("no longer provided"),
+        "{}",
+        dep_result.stdout
+    );
+    assert!(
+        !dep_result.stdout.contains("Would remove"),
+        "{}",
+        dep_result.stdout
+    );
+    assert!(claude_skill("dep-skill").exists());
+    assert_eq!(read_lock(dir)["skills"]["dep-skill"]["source"], "dep-a");
+
+    write_file(
+        &dep_manifest,
+        &json!({"name": "dep-a", "version": "1.0.0"}).to_string(),
+    );
+    write_file(&ws_manifest, "{\"name\":\"app\",\"depend");
+    let ws_result = sync(dir, &flags);
+    assert_eq!(ws_result.exit_code, 0, "{}", ws_result.stdout);
+    assert!(
+        ws_result.stdout.contains("SKILLS_INVALID_PACKAGE_JSON"),
+        "{}",
+        ws_result.stdout
+    );
+    assert!(
+        ws_result
+            .stdout
+            .contains(&ws_manifest.display().to_string()),
+        "{}",
+        ws_result.stdout
+    );
+    assert!(
+        ws_result.stdout.contains("invalid JSON"),
+        "{}",
+        ws_result.stdout
+    );
+    assert!(
+        !ws_result.stdout.contains("no longer provided"),
+        "{}",
+        ws_result.stdout
+    );
+    assert!(
+        !ws_result.stdout.contains("Would remove"),
+        "{}",
+        ws_result.stdout
+    );
+    assert!(claude_skill("ws-skill").exists());
+    assert_eq!(read_lock(dir)["skills"]["ws-skill"]["source"], "dep-b");
+
+    write_file(&ws_manifest, &valid_ws);
+    fs::remove_dir_all(dep_a.join("skills")).unwrap();
+    assert_ok(&sync(dir, &flags));
+    assert!(!claude_skill("dep-skill").exists());
+    assert!(read_lock(dir)["skills"].get("dep-skill").is_none());
+    assert_eq!(read_lock(dir)["skills"]["ws-skill"]["source"], "dep-b");
+}
+
 #[test]
 fn remote_excludes_remote_skills_declared_by_a_package() {
     let (_outer, dir) = project_dir();
@@ -2488,7 +2744,7 @@ fn sync_rejects_non_object_or_malformed_root_package_json() {
 
         assert_eq!(result.exit_code, 1, "{contents}: {}", result.stdout);
         assert!(
-            result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"),
+            result.stdout.contains("SKILLS_INVALID_PACKAGE_JSON"),
             "{contents}: {}",
             result.stdout
         );
@@ -2521,14 +2777,14 @@ fn sync_rejects_unreadable_root_package_json() {
     std::fs::create_dir(dir.join("package.json")).unwrap();
     let result = sync(dir, &[]);
     assert_exit1(&result);
-    assert!(result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"));
+    assert!(result.stdout.contains("SKILLS_INVALID_PACKAGE_JSON"));
     assert_stdout_contains(&result, "could not read file (EISDIR)");
 
     remove_manifest(dir);
     std::os::unix::fs::symlink(dir.join("missing"), dir.join("package.json")).unwrap();
     let result = sync(dir, &[]);
     assert_exit1(&result);
-    assert!(result.stdout.contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"));
+    assert!(result.stdout.contains("SKILLS_INVALID_PACKAGE_JSON"));
     assert!(
         stdout_has_manifest(&result.stdout, dir),
         "{}",
@@ -2559,9 +2815,7 @@ fn sync_preserves_synced_files_when_root_package_becomes_invalid() {
     );
     assert_exit1(&malformed);
     assert!(
-        malformed
-            .stdout
-            .contains("SKILLS_INVALID_ROOT_PACKAGE_JSON"),
+        malformed.stdout.contains("SKILLS_INVALID_PACKAGE_JSON"),
         "{}",
         malformed.stdout
     );
@@ -2612,7 +2866,7 @@ fn sync_preserves_synced_files_when_root_manifest_links_outside_project() {
         ],
     );
     assert_exit1(&result);
-    assert_stdout_contains(&result, "SKILLS_INVALID_ROOT_PACKAGE_JSON");
+    assert_stdout_contains(&result, "SKILLS_INVALID_PACKAGE_JSON");
     assert!(
         result
             .stdout
@@ -2668,4 +2922,70 @@ fn sync_continues_past_malformed_dependency_and_workspace_manifests() {
     assert_ok(&result);
     assert!(installed(dir, "skill-a"));
     assert!(!installed(dir, "broken"));
+}
+
+fn sync_with_configured_agents(dir: &Path, agents_yaml: &str, flags: &[&str]) -> CliResult {
+    declare_package_skill(dir, "lib", "demo");
+    write_file(
+        &dir.join("skills.config.yaml"),
+        &format!("agents: {{{agents_yaml}}}\n"),
+    );
+    let env = env_of(&[("AI_AGENT", "codex")]);
+    let mut args: Vec<&str> = vec!["sync"];
+    args.extend_from_slice(flags);
+    let result = run_cli(&args, Some(dir), Some(&env), None, None);
+    assert!(result.stdout.contains("demo from lib"), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Agent detected"),
+        "{}",
+        result.stdout
+    );
+    result
+}
+
+#[test]
+fn sync_filters_host_agents_through_config_allowed_cases() {
+    for agents_yaml in ["include: [codex]", "exclude: [cursor]"] {
+        let dir = tempfile::tempdir().unwrap();
+        let result = sync_with_configured_agents(dir.path(), agents_yaml, &[]);
+        assert_eq!(result.exit_code, 0, "{agents_yaml}: {}", result.stdout);
+        assert_eq!(
+            fs::read_to_string(canonical(dir.path(), "demo").join("SKILL.md")).unwrap(),
+            skill_md("demo", "demo description")
+        );
+        let lock = read_lock(dir.path());
+        assert_eq!(lock["skills"]["demo"]["source"], "lib");
+        assert_eq!(lock["skills"]["demo"]["sourceType"], "node_modules");
+        assert_eq!(lock["skills"]["demo"]["version"], "1.0.0");
+        assert_eq!(lock["skills"]["demo"]["skillPath"], "skills/demo/SKILL.md");
+    }
+}
+
+#[test]
+fn sync_rejects_when_config_filters_all_host_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = sync_with_configured_agents(
+        dir.path(),
+        "include: [claude-code], default: [claude-code]",
+        &[],
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    let combined = format!("{}{}", result.stdout, result.stderr);
+    assert!(combined.contains("SKILLS_NO_TARGET_AGENTS"), "{combined}");
+    assert!(!dir.path().join(".agents").exists());
+    assert!(!dir.path().join(".claude").exists());
+    assert!(!lock_path(dir.path()).exists());
+}
+
+#[test]
+fn sync_rejects_explicit_disallowed_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let result =
+        sync_with_configured_agents(dir.path(), "include: [codex]", &["-y", "-a", "claude-code"]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    let combined = format!("{}{}", result.stdout, result.stderr);
+    assert!(combined.contains("SKILLS_AGENT_NOT_ALLOWED"), "{combined}");
+    assert!(!dir.path().join(".agents").exists());
+    assert!(!dir.path().join(".claude").exists());
+    assert!(!lock_path(dir.path()).exists());
 }

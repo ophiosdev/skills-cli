@@ -27,7 +27,7 @@
 //!   surface the message (and title) verbatim.
 use skills::ui::prompts::{
     agent_detected_note, confirmation_lines, confirmation_note, diagnostic_detail, error_outro,
-    security_note,
+    is_in_clack_flow, security_note, with_clack_warnings,
 };
 
 #[test]
@@ -112,5 +112,31 @@ fn diagnostic_detail_and_confirmation_note_surface_message_and_title() {
     assert!(
         note.contains("These targets will be removed."),
         "note={note:?}"
+    );
+}
+
+#[test]
+fn with_clack_warnings_sets_flow_scope_and_restores_after() {
+    assert!(!is_in_clack_flow());
+    let inside = with_clack_warnings(is_in_clack_flow);
+    assert!(inside);
+    assert!(!is_in_clack_flow());
+    // Nested calls keep the flow without disturbing the outer scope.
+    let nested = with_clack_warnings(|| {
+        let inner = with_clack_warnings(is_in_clack_flow);
+        (inner, is_in_clack_flow())
+    });
+    assert_eq!(nested, (true, true));
+    assert!(!is_in_clack_flow());
+}
+
+#[test]
+fn error_outro_indents_multiline_continuation_lines() {
+    let rendered = error_outro("first line\nsecond line\n\nfourth");
+    assert!(rendered.contains("first line"), "{rendered:?}");
+    assert!(rendered.contains("\n   second line"), "{rendered:?}");
+    assert!(
+        rendered.contains("\n\nfourth") || rendered.contains("\n   fourth"),
+        "{rendered:?}"
     );
 }

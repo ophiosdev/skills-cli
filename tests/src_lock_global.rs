@@ -1,7 +1,7 @@
 use skills::lock::global::{
-    add_skill_to_lock, dismiss_prompt, get_gitea_token, get_github_token,
-    gitea_authorization_header, read_skill_lock, save_selected_agents, DismissedPrompts,
-    SkillLockEntry,
+    add_skill_to_lock, dismiss_prompt, get_gitea_token, get_github_token, get_last_selected_scope,
+    gitea_authorization_header, read_skill_lock, save_selected_agents, save_selected_scope,
+    DismissedPrompts, SkillLockEntry,
 };
 use std::fs;
 use std::path::{Path, MAIN_SEPARATOR};
@@ -238,6 +238,45 @@ fn skips_preference_writes_for_invalid_lock() {
 }
 
 #[test]
+fn rejects_array_skills_global_lock_without_dropping_entries() {
+    with_state_home(|home| {
+        let dir = home.join("skills");
+        fs::create_dir_all(&dir).unwrap();
+        let content = r#"{"version":3,"skills":[]}"#;
+        fs::write(dir.join(".skill-lock.json"), content).unwrap();
+        let err = add_skill_to_lock("gamma", &entry()).unwrap_err();
+        assert_eq!(err.code, "SKILLS_INVALID_GLOBAL_LOCK", "{err:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join(".skill-lock.json")).unwrap(),
+            content
+        );
+    });
+}
+
+#[test]
+fn rejects_null_global_lock_entry_with_sanitized_name() {
+    with_state_home(|home| {
+        let dir = home.join("skills");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".skill-lock.json"),
+            serde_json::json!({"version": 2, "skills": {"alpha\nnext line\u{1b}[31m": null}})
+                .to_string(),
+        )
+        .unwrap();
+        let err = read_skill_lock().unwrap_err();
+        assert_eq!(err.code, "SKILLS_INVALID_GLOBAL_LOCK", "{err:?}");
+        assert!(
+            err.message
+                .contains("skill entry \"alpha next line\" is not an object"),
+            "{}",
+            err.message
+        );
+        assert!(!err.message.contains('\u{1b}'), "{}", err.message);
+    });
+}
+
+#[test]
 fn replaces_lock_without_temp_files() {
     with_state_home(|home| {
         let dir = home.join("skills");
@@ -290,6 +329,40 @@ fn writes_all_lock_keys_sorted() {
             value["lastSelectedAgents"],
             serde_json::json!(["cursor", "claude-code"])
         );
+    });
+}
+
+#[test]
+fn remembers_the_last_selected_install_scope() {
+    with_state_home(|home| {
+        let dir = home.join("skills");
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(get_last_selected_scope().unwrap(), None);
+        save_selected_scope("global").unwrap();
+        assert_eq!(
+            get_last_selected_scope().unwrap().as_deref(),
+            Some("global")
+        );
+        save_selected_scope("project").unwrap();
+        assert_eq!(
+            get_last_selected_scope().unwrap().as_deref(),
+            Some("project")
+        );
+    });
+}
+
+#[test]
+fn ignores_an_invalid_remembered_install_scope() {
+    with_state_home(|home| {
+        let dir = home.join("skills");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".skill-lock.json"),
+            serde_json::json!({"version": 3, "skills": {}, "lastSelectedScope": "sideways"})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(get_last_selected_scope().unwrap(), None);
     });
 }
 

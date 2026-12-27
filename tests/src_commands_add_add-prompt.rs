@@ -702,3 +702,34 @@ fn choose_target_agents_passes_detected_agents_to_the_interactive_prompt() {
         "saved={saved:?}"
     );
 }
+
+#[test]
+fn skill_prompt_accepts_astral_characters_and_backspaces_whole_code_points() {
+    let f = Fixture::new();
+    make_skill(
+        &f.source.join(format!("skills{MAIN_SEPARATOR}other")),
+        "other",
+        "Other skill",
+    );
+    // Astral chars arrive as one UTF-8 sequence per keypress; C1 (NEL) and
+    // Zl (line separator) inputs are ignored; backspace removes a whole
+    // code point; Ctrl+C cancels.
+    let input = "😀𠮷\u{85}\u{2028}\u{7f}\u{7f}\u{3}";
+    let result = run_cli_with_input(
+        &["add", f.source.to_str().unwrap(), "--copy"],
+        input,
+        Some(&f.project),
+        Some(&f.env()),
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(result.stdout.contains("Search: 😀𠮷"), "{}", result.stdout);
+    assert!(!result.stdout.contains('\u{85}'), "{}", result.stdout);
+    assert!(!result.stdout.contains('\u{2028}'), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("Search: 😀\n")
+            || result.stdout.contains("Search: 😀│")
+            || result.stdout.contains("Search: 😀 "),
+        "{}",
+        result.stdout
+    );
+}

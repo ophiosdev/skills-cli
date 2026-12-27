@@ -1,6 +1,9 @@
 mod common;
 use common::assert_err_contains;
-use skills::sources::parser::{get_owner_repo, parse_add_source, parse_source, ParseSourceOptions};
+use skills::sources::parser::{
+    get_owner_repo, has_github_root_fragment_ref, parse_add_source, parse_source,
+    ParseSourceOptions,
+};
 use skills::types::{ParsedSource, SourceKind};
 
 fn parse(input: &str) -> skills::diagnostics::Result<ParsedSource> {
@@ -395,10 +398,53 @@ fn github_shorthand_pins_filters_aliases_and_prefixes() {
             None,
             None,
         ),
+        (
+            "owner/repo.git",
+            "https://github.com/owner/repo.git",
+            None,
+            None,
+            None,
+        ),
+        (
+            "github:owner/repo.git",
+            "https://github.com/owner/repo.git",
+            None,
+            None,
+            None,
+        ),
+        (
+            "owner/repo.git/skills/foo",
+            "https://github.com/owner/repo.git",
+            None,
+            Some("skills/foo"),
+            None,
+        ),
+        (
+            "owner/repo.git@my-skill",
+            "https://github.com/owner/repo.git",
+            None,
+            None,
+            Some("my-skill"),
+        ),
+        (
+            "https://x-access-token:SECRET@github.com/owner/repo/tree/main/skills",
+            "https://github.com/owner/repo.git",
+            Some("main"),
+            Some("skills"),
+            None,
+        ),
     ];
     for (input, url, r, sub, filter) in rows {
         fields(input, SourceKind::Github, url, r, sub, filter);
     }
+    fields(
+        "https://oauth2:SECRET@gitlab.com/group/repo",
+        SourceKind::Gitlab,
+        "https://gitlab.com/group/repo.git",
+        None,
+        None,
+        None,
+    );
     for tag in ["1.2.3", "v1.2", "2026.10.1", "1.0.0-rc.1"] {
         fields(
             &format!("owner/repo@{tag}"),
@@ -934,4 +980,28 @@ fn bare_domain_and_existing_local_target_cases() {
     assert_eq!(local.r#ref, None);
     assert_eq!(local.subpath, None);
     assert_eq!(local.skill_filter, None);
+}
+
+#[test]
+fn github_root_fragment_ref_cases() {
+    for url in [
+        "https://github.com/owner/repo#readme",
+        "https://github.com/owner/repo/#readme",
+        "https://github.com/owner/repo?tab=readme-ov-file#agent-skills",
+        "github.com/owner/repo#readme",
+    ] {
+        assert!(has_github_root_fragment_ref(url), "{url}");
+    }
+    for url in [
+        "https://github.com/owner/repo.git#foo",
+        "github.com/owner/repo.git#foo",
+        "https://github.com/owner/repo/tree/main/skills#readme",
+        "https://github.com/owner/repo#@skill",
+        "https://github.com/owner/repo#",
+        "https://gitlab.com/owner/repo#readme",
+        "owner/repo#readme",
+        "git@github.com:owner/repo#readme",
+    ] {
+        assert!(!has_github_root_fragment_ref(url), "{url}");
+    }
 }

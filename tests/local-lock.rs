@@ -55,6 +55,22 @@ fn returns_empty_lock_when_file_missing() {
 }
 
 #[test]
+fn rejects_lock_with_invalid_skill_entry_shapes() {
+    for (label, content) in [
+        ("array skills", r#"{"version":2,"skills":[]}"#),
+        ("null entry", r#"{"version":2,"skills":{"alpha":null}}"#),
+        ("array entry", r#"{"version":1,"skills":{"alpha":[]}}"#),
+        ("string entry", r#"{"version":2,"skills":{"alpha":"text"}}"#),
+        ("boolean entry", r#"{"version":2,"skills":{"alpha":false}}"#),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("skills-lock.json"), content).unwrap();
+        let err = read_local_lock(Some(dir.path()), false).unwrap_err();
+        assert_eq!(err.code, "SKILLS_INVALID_LOCAL_LOCK", "{label}: {err:?}");
+    }
+}
+
+#[test]
 fn reads_valid_lock_file_and_entry() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

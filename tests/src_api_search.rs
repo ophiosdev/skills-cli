@@ -215,7 +215,8 @@ fn returns_owner_repo_skill_source_when_source_is_missing() {
     let _env = EnvOverride::new(&[("SKILLS_API_URL", base.clone())]);
     let skills = fetch_search_matches("next", None).expect("fetch");
     assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].source, "");
+    // #3197: fetch layer derives the repository from the slug when source is absent.
+    assert_eq!(skills[0].source, "vercel/nextjs");
     assert_eq!(skills[0].slug, "vercel/nextjs/from-slug");
     let source = reconstruction(&skills[0]);
     assert_eq!(source, "vercel/nextjs@from-slug");

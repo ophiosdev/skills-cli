@@ -213,8 +213,23 @@ fn generic_git_shorthand_without_url_fails_closed() {
 fn appends_ref_fragment_when_present() {
     assert_eq!(
         format_source_input("https://github.com/owner/repo.git", Some("feature/install")),
-        "https://github.com/owner/repo.git#feature/install"
+        "https://github.com/owner/repo.git#feature%2Finstall"
     );
+}
+
+#[test]
+fn preserves_locked_ref_containing_at_without_skill_filter() {
+    let source = build_update_install_source(&entry(
+        "owner/repo",
+        Some("github"),
+        None,
+        Some("release/team@v2"),
+        None,
+    ))
+    .unwrap();
+    let parsed = skills::sources::parser::parse_source(&source, &Default::default()).unwrap();
+    assert_eq!(parsed.r#ref.as_deref(), Some("release/team@v2"), "{source}");
+    assert_eq!(parsed.skill_filter, None, "{source}");
 }
 
 #[test]
@@ -236,7 +251,7 @@ fn builds_root_install_source_without_trailing_slash() {
             Some("SKILL.md")
         ))
         .as_deref(),
-        Some("owner/repo#feature/install")
+        Some("owner/repo#feature%2Finstall")
     );
 }
 
@@ -251,7 +266,7 @@ fn builds_nested_install_source_with_ref() {
             Some("skills/my-skill/SKILL.md")
         ))
         .as_deref(),
-        Some("owner/repo/skills/my-skill#feature/install")
+        Some("owner/repo/skills/my-skill#feature%2Finstall")
     );
 }
 
@@ -295,7 +310,7 @@ fn falls_back_to_source_url_when_skill_path_missing() {
             None
         ))
         .as_deref(),
-        Some("https://github.com/owner/repo.git#feature/install")
+        Some("https://github.com/owner/repo.git#feature%2Finstall")
     );
 }
 

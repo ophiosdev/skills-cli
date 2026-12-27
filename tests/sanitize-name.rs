@@ -222,3 +222,34 @@ fn unicode_names_without_ascii_letters_or_digits() {
         assert_eq!(sanitize_name(&once), once);
     }
 }
+
+#[test]
+fn trims_leading_trailing_and_all_dot_hyphen_punctuation() {
+    assert_eq!(sanitize_name("my-skill"), "my-skill");
+    assert_eq!(sanitize_name("..leading"), "leading");
+    assert_eq!(sanitize_name("--leading"), "leading");
+    assert_eq!(sanitize_name("trailing.."), "trailing");
+    assert_eq!(sanitize_name("trailing--"), "trailing");
+    assert_eq!(sanitize_name("..a.b.."), "a.b");
+    assert_eq!(sanitize_name("-.-a_b-.-"), "a_b");
+    assert_eq!(sanitize_name(" .-.a.-.b.-. "), "a.-.b");
+    assert_eq!(sanitize_name("..."), "unnamed-skill");
+    assert_eq!(sanitize_name("---"), "unnamed-skill");
+    assert_eq!(sanitize_name(".-.--."), "unnamed-skill");
+    assert_eq!(sanitize_name(""), "unnamed-skill");
+}
+
+#[test]
+fn handles_long_dot_and_hyphen_runs() {
+    let dot_run = format!("a{}b", ".".repeat(100_000));
+    let alternating_run = format!("a{}b", ".-".repeat(50_000));
+    let all_dots = ".".repeat(100_000);
+    let all_alternating = ".-".repeat(50_000);
+    assert_eq!(sanitize_name(&dot_run), format!("a{}", ".".repeat(254)));
+    assert_eq!(
+        sanitize_name(&alternating_run),
+        format!("a{}", ".-".repeat(127))
+    );
+    assert_eq!(sanitize_name(&all_dots), "unnamed-skill");
+    assert_eq!(sanitize_name(&all_alternating), "unnamed-skill");
+}

@@ -312,7 +312,7 @@ fn run_row(row: Row) {
                 skills: vec!["example".to_string()],
                 ..SourceRequest::default()
             })?;
-            let mut placement = project_placement(&[AgentType::Codex], InstallMode::Symlink);
+            let mut placement = project_placement(&[AgentType::Codex], InstallMode::Symlink, None);
             placement.cwd = Some(fx.project.clone());
             install_from_source(&fetched, &["example".to_string()], &placement)
         })();

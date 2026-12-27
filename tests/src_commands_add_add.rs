@@ -3621,3 +3621,64 @@ fn exclude_respects_global_local_yaml_config_unions_with_cli_and_skips_on_no_con
         ))
         .exists());
 }
+
+#[test]
+fn add_rejects_distinct_names_sharing_a_folder_before_installing() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, project) =
+        create_skill_fixture(root.path(), &["other", "Code Review", "code-review"]);
+    let result = cli(
+        &["add", &s(&source), "--skill", "*", "-a", "universal", "-y"],
+        Some(&project),
+        None,
+    );
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(result.stdout.contains("Code Review"), "{}", result.stdout);
+    assert!(result.stdout.contains("code-review"), "{}", result.stdout);
+    let agents = project.join(format!(".agents{MAIN_SEPARATOR}skills"));
+    assert!(!agents.join("other").exists());
+    assert!(!agents.join("code-review").exists());
+    assert!(!project.join("skills-lock.json").exists());
+}
+
+#[test]
+fn add_keeps_installed_skill_when_later_add_targets_same_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, project) = create_skill_fixture(root.path(), &["Code Review", "code-review"]);
+    let add = |project: &Path, name: &str, extra: &[&str]| {
+        let mut args: Vec<String> = vec![
+            "add".into(),
+            s(&source),
+            "--skill".into(),
+            name.into(),
+            "-a".into(),
+            "universal".into(),
+            "-y".into(),
+        ];
+        args.extend(extra.iter().map(|e| e.to_string()));
+        let refs: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+        cli(&refs, Some(project), None)
+    };
+    assert_ok(&add(&project, "Code Review", &[]));
+    let file = project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}code-review{MAIN_SEPARATOR}SKILL.md"
+    ));
+    let lock = project.join("skills-lock.json");
+    let before = fs::read_to_string(&lock).unwrap();
+    let installed = fs::read_to_string(&file).unwrap();
+
+    let second = add(&project, "code-review", &[]);
+    assert_eq!(second.exit_code, 1, "{}", second.stdout);
+    assert_eq!(fs::read_to_string(&file).unwrap(), installed);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), before);
+
+    fs::write(&lock, "{not valid json").unwrap();
+    let batch = add(&project, "*", &["--no-lockfile"]);
+    assert_eq!(batch.exit_code, 1, "{}", batch.stdout);
+    assert!(
+        batch.stdout.contains("SKILLS_INSTALL_NAME_COLLISION"),
+        "{}",
+        batch.stdout
+    );
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "{not valid json");
+}

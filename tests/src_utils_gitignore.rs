@@ -542,3 +542,73 @@ fn creates_merges_and_skips_ignored_paths() {
         ".agents/skills/\n.claude/\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn refuses_to_read_or_write_through_symlinked_or_non_regular_gitignore() {
+    let d = tempfile::tempdir().unwrap();
+    let project = d.path().join("project");
+    let external = d.path().join("external");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&external).unwrap();
+    let external_file = external.join("gitconfig");
+    let original = "[user]\n\tname = keep\n";
+    write_file(&external_file, original);
+    let gitignore = project.join(".gitignore");
+    std::os::unix::fs::symlink(&external_file, &gitignore).unwrap();
+
+    let paths = vec![SyncedSkillPath {
+        rel_path: ".agents/skills/added-skill".to_string(),
+        is_dir: false,
+    }];
+    let res = add_paths_to_gitignore(&AddPathsToGitignoreOptions {
+        cwd: project.clone(),
+        paths: paths.clone(),
+    })
+    .unwrap();
+    assert_eq!(res.status, "unsafe");
+    assert!(res.added.is_empty() && res.removed.is_empty());
+    assert_eq!(std::fs::read_to_string(&external_file).unwrap(), original);
+    assert!(std::fs::symlink_metadata(&gitignore)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    // Dangling symlink must neither create the external target nor overwrite the link.
+    std::fs::remove_file(&gitignore).unwrap();
+    let dangling = external.join("created-via-dangling");
+    std::os::unix::fs::symlink(&dangling, &gitignore).unwrap();
+    let res = add_paths_to_gitignore(&AddPathsToGitignoreOptions {
+        cwd: project.clone(),
+        paths,
+    })
+    .unwrap();
+    assert_eq!(res.status, "unsafe");
+    assert!(!dangling.exists());
+    assert!(std::fs::symlink_metadata(&gitignore)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    // Non-regular entry (directory) is skipped cleanly without throwing.
+    std::fs::remove_file(&gitignore).unwrap();
+    std::fs::create_dir(&gitignore).unwrap();
+    let res = add_paths_to_gitignore(&AddPathsToGitignoreOptions {
+        cwd: project.clone(),
+        paths: vec![SyncedSkillPath {
+            rel_path: ".agents/skills/added-skill".to_string(),
+            is_dir: false,
+        }],
+    })
+    .unwrap();
+    assert_eq!(res.status, "unsafe");
+
+    // Nested symlinked .gitignore is ignored rather than followed by the checker.
+    let external_ignore = external.join("rules");
+    write_file(&external_ignore, "*\n");
+    let nested = project.join(format!(".agents{MAIN_SEPARATOR}skills"));
+    std::fs::create_dir_all(&nested).unwrap();
+    std::os::unix::fs::symlink(&external_ignore, nested.join(".gitignore")).unwrap();
+    let checker = UserGitignoreChecker::new(&project, Some(&project), None);
+    assert!(!checker.is_covered_by_user_rules(".agents/skills/foo", false));
+}

@@ -636,3 +636,49 @@ fn frozen_is_the_default_in_ci_and_no_frozen_lockfile_turns_it_off() {
         lock["skills"]["alpha"]["computedHash"].as_str().unwrap()
     ));
 }
+
+#[test]
+fn restores_each_skill_to_its_locked_eve_targets_on_reinstall_and_relink() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    write_skill(&dir.join(format!("src-a{MAIN_SEPARATOR}alpha")), "alpha");
+    write_skill(&dir.join(format!("src-a{MAIN_SEPARATOR}beta")), "beta");
+    let hash_a =
+        compute_skill_folder_hash(&dir.join(format!("src-a{MAIN_SEPARATOR}alpha"))).unwrap();
+    let hash_b =
+        compute_skill_folder_hash(&dir.join(format!("src-a{MAIN_SEPARATOR}beta"))).unwrap();
+    write_file(
+        &dir.join("skills-lock.json"),
+        &format!(
+            "{{\"version\":2,\"skills\":{{\"alpha\":{{\"source\":\"./src-a\",\"sourceType\":\"local\",\"computedHash\":{hash_a:?},\"subagents\":[\"implementer\"]}},\"beta\":{{\"source\":\"./src-a\",\"sourceType\":\"local\",\"computedHash\":{hash_b:?},\"subagents\":[\"\",\"reviewer\"]}}}}}}"
+        ),
+    );
+
+    let first = run_install(dir, &["--force", "-a", "claude-code"]);
+    assert_eq!(first.exit_code, 0, "{} {}", first.stdout, first.stderr);
+    assert!(!dir.join("agent").exists());
+
+    for args in [["--force"], ["--frozen-lockfile"]] {
+        let _ = std::fs::remove_dir_all(dir.join("agent"));
+        let result = run_install(dir, &["-a", "eve", args[0]]);
+        assert_eq!(
+            result.exit_code, 0,
+            "{args:?}: {} {}",
+            result.stdout, result.stderr
+        );
+        let has = |p: &str| dir.join("agent").join(p).join("SKILL.md").exists();
+        assert!(!has("skills/alpha"), "{args:?}");
+        assert!(has("subagents/implementer/skills/alpha"), "{args:?}");
+        assert!(has("skills/beta"), "{args:?}");
+        assert!(has("subagents/reviewer/skills/beta"), "{args:?}");
+        let lock = read_lock(dir);
+        assert_eq!(
+            lock["skills"]["alpha"]["subagents"],
+            serde_json::json!(["implementer"])
+        );
+        assert_eq!(
+            lock["skills"]["beta"]["subagents"],
+            serde_json::json!(["", "reviewer"])
+        );
+    }
+}

@@ -774,7 +774,7 @@ fn get_install_source_returns_full_url_and_ref() {
             "github",
             Some("feature/install")
         )),
-        "https://github.com/owner/repo.git#feature/install"
+        "https://github.com/owner/repo.git#feature%2Finstall"
     );
     assert_eq!(
         get_install_source(&skipped(
