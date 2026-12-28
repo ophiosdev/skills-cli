@@ -74,6 +74,23 @@ fn byte_offset(raw: &str, char_idx: usize) -> usize {
         .unwrap_or(raw.len())
 }
 
+/// End offset of a closing delimiter whose `---` starts at `at`, matching
+/// `---[ \t]*(?:\r?\n|$)`. `None` when other text follows on that line.
+pub(crate) fn match_closing_delimiter(s: &str, at: usize) -> Option<usize> {
+    let after = s.get(at..)?.strip_prefix("---")?;
+    let rest = after.trim_start_matches([' ', '\t']);
+    let end = s.len() - rest.len();
+    if rest.starts_with("\r\n") {
+        Some(end + 2)
+    } else if rest.starts_with('\n') {
+        Some(end + 1)
+    } else if rest.is_empty() {
+        Some(end)
+    } else {
+        None
+    }
+}
+
 /// (body_start, body_end, content_start) as byte offsets into `raw`.
 pub(crate) fn match_frontmatter_parts(raw: &str) -> Option<(usize, usize, usize)> {
     let offset = frontmatter_offset(raw);
@@ -90,23 +107,14 @@ pub(crate) fn match_frontmatter_parts(raw: &str) -> Option<(usize, usize, usize)
     } else {
         return None;
     }
-    // Find the first `\n---` at or after body_start.
+    // Find the first standalone closing `---` line at or after body_start.
     let mut p = body_start;
     while p < bytes.len() {
         if bytes[p] == b'\n' {
-            let after = p + 1;
-            if s[after..].starts_with("---") {
+            if let Some(content_start) = match_closing_delimiter(s, p + 1) {
                 let mut body_end = p;
                 if body_end > body_start && bytes[body_end - 1] == b'\r' {
                     body_end -= 1;
-                }
-                let mut content_start = after + 3;
-                if s[content_start..].starts_with("\r\n") {
-                    content_start += 2;
-                } else if s[content_start..].starts_with('\n')
-                    || s[content_start..].starts_with('\r')
-                {
-                    content_start += 1;
                 }
                 return Some((
                     offset + body_start,

@@ -76,6 +76,13 @@ fn installs_of(skill: &serde_json::Value) -> u64 {
         .unwrap_or(0)
 }
 
+fn search_failed(detail: &str) -> Diagnostic {
+    Diagnostic::new(
+        "SKILLS_SEARCH_FAILED",
+        format!("Could not search for skills: {detail}"),
+    )
+}
+
 pub fn fetch_search_matches(query: &str, owner: Option<&str>) -> Result<Vec<SearchSkill>> {
     let mut url = format!(
         "{}/api/search?q={}",
@@ -85,24 +92,13 @@ pub fn fetch_search_matches(query: &str, owner: Option<&str>) -> Result<Vec<Sear
     if let Some(owner) = owner.filter(|owner| !owner.is_empty()) {
         url.push_str(&format!("&owner={}", form_encode(owner)));
     }
-    let response = http::get(&url).map_err(|error| {
-        Diagnostic::new(
-            "SKILLS_SEARCH_FAILED",
-            format!("Could not search for skills: {}", error.message),
-        )
-    })?;
+    // Avoid printing response bodies from JSON parse errors or proxy pages.
+    let response = http::get(&url).map_err(|_| search_failed("Search request failed"))?;
     if !(200..300).contains(&response.status) {
-        return Err(Diagnostic::new(
-            "SKILLS_SEARCH_FAILED",
-            format!("Could not search for skills: HTTP {}", response.status),
-        ));
+        return Err(search_failed(&format!("HTTP {}", response.status)));
     }
-    let value: serde_json::Value = serde_json::from_slice(&response.body).map_err(|error| {
-        Diagnostic::new(
-            "SKILLS_SEARCH_FAILED",
-            format!("Could not search for skills: {error}"),
-        )
-    })?;
+    let value: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|_| search_failed("Invalid search response"))?;
     let field = |skill: &serde_json::Value, key: &str| {
         sanitize_metadata(
             skill

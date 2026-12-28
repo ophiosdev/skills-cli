@@ -19,13 +19,16 @@ use crate::skills::package_field::parse_skills_field;
 use crate::skills::pipeline::{
     clear_placement_side_channels, fetch_sources, get_project_lock_source, install_fetched_select,
     project_placement, record_project_lock_ex, release_source, rename_skill,
-    set_create_missing_roots, source_skill_hash, ResolvedSkills, SourceRequest,
+    set_create_missing_roots, ResolvedSkills, SourceRequest,
+};
+use crate::skills::targets::{
+    multiselect_answer, multiselect_frame, MultiselectFrame, PromptItem, PromptLockedSection,
 };
 use crate::types::{
     agent_allowed, agents_cfg, AgentType, InstallMode, ParsedSource, Skill, SkillsConfig,
 };
 use crate::ui::color::PC;
-use crate::ui::format::shorten_path;
+use crate::ui::format::{format_list, shorten_path};
 use crate::ui::prompts::{
     agent_detected_note, clack_blank_line, clack_cancel, clack_intro, clack_log_error,
     clack_log_info, clack_log_message, clack_log_success, clack_log_warn, clack_note, clack_outro,
@@ -38,7 +41,6 @@ use crate::utils::gitignore::{
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -193,15 +195,10 @@ fn is_under_node_modules(path_str: &str) -> bool {
     path_str.split(['/', '\\']).any(|seg| seg == "node_modules")
 }
 
-struct SelectItem {
-    value: String,
-    label: String,
-}
-
 fn prompt_search_multiselect(
     message: &str,
-    items: &[SelectItem],
-    locked: &[SelectItem],
+    items: &[PromptItem],
+    locked: &PromptLockedSection,
     initial: &HashSet<String>,
 ) -> Option<Vec<String>> {
     let _raw_guard = crate::ui::prompts::RawModeGuard::new();
@@ -224,53 +221,20 @@ fn prompt_search_multiselect(
             .collect()
     };
     let tty = crate::ui::prompts::stdout_is_tty();
-    let eol = if tty { "\r\n" } else { "\n" };
-    let render = |selected: &HashSet<String>, query: &str, cursor: usize, filtered: &[usize]| {
-        // TTY: frame-managed in-place redraw. Pipe: stacked prints (unchanged).
-        let mut lines: Vec<String> = vec![format!("◆  {message}")];
-        if !locked.is_empty() {
-            lines.push("│".to_string());
-            lines.push(
-                "│  ── Universal (.agents/skills) ── always included ────────────".to_string(),
-            );
-            for item in locked {
-                lines.push(format!("│    • {}", item.label));
-            }
-            lines.push("│".to_string());
-            lines.push("│  ── Additional agents ──────────────────────────────".to_string());
-        }
-        if tty {
-            lines.push(format!(
-                "│  Search: {}{}",
-                query,
-                crate::ui::color::PC.inverse(" ")
-            ));
-        } else {
-            lines.push(format!("│  Search: {query}"));
-        }
-        lines.push("│  ↑↓ move, space select, ctrl+a select all, enter confirm".to_string());
-        lines.push("│".to_string());
-        for (pos, idx) in filtered.iter().enumerate() {
-            let item = &items[*idx];
-            let pointer = if pos == cursor { "❯" } else { " " };
-            let mark = if selected.contains(&item.value) {
-                "●"
-            } else {
-                "○"
-            };
-            lines.push(format!("│ {} {} {}", pointer, mark, item.label));
-        }
-        if tty {
-            crate::ui::prompts::print_frame_tty(&lines);
-        } else {
-            for line in &lines {
-                print!("{line}{eol}");
-            }
-            let _ = std::io::stdout().flush();
-        }
+    let render = |selected: &HashSet<String>, query: &str, cursor: usize| {
+        crate::ui::prompts::print_frame_tty(&multiselect_frame(&MultiselectFrame {
+            message,
+            items,
+            locked: Some(locked),
+            is_selected: &|value| selected.contains(value),
+            query,
+            cursor,
+            error: None,
+            window: None,
+        }));
     };
     let mut filtered_list = filtered(&query);
-    render(&selected, &query, cursor, &filtered_list);
+    render(&selected, &query, cursor);
     loop {
         match prompt_read_key() {
             Key::CtrlC | Key::Eof | Key::Escape => {
@@ -280,24 +244,19 @@ fn prompt_search_multiselect(
                 return None;
             }
             Key::Enter => {
-                let mut out: Vec<String> = locked.iter().map(|i| i.value.clone()).collect();
+                let mut out: Vec<String> = locked.items.iter().map(|i| i.value.clone()).collect();
                 for item in items {
                     if selected.contains(&item.value) {
                         out.push(item.value.clone());
                     }
                 }
                 if tty {
-                    let mut labels: Vec<&str> = locked.iter().map(|i| i.label.as_str()).collect();
-                    labels.extend(
-                        items
-                            .iter()
-                            .filter(|i| selected.contains(&i.value))
-                            .map(|i| i.label.as_str()),
-                    );
-                    crate::ui::prompts::finish_frame_tty(&[
-                        format!("◆  {message}"),
-                        format!("│  {}", labels.join(", ")),
-                    ]);
+                    crate::ui::prompts::finish_frame_tty(&multiselect_answer(
+                        message,
+                        items,
+                        Some(locked),
+                        &|value| selected.contains(value),
+                    ));
                 }
                 return Some(out);
             }
@@ -346,7 +305,7 @@ fn prompt_search_multiselect(
             }
             _ => continue,
         }
-        render(&selected, &query, cursor, &filtered_list);
+        render(&selected, &query, cursor);
     }
 }
 
@@ -358,20 +317,24 @@ fn prompt_agents_sync(
 ) -> Option<Vec<AgentType>> {
     let _raw_guard = crate::ui::prompts::RawModeGuard::new();
     crate::ui::prompts::discard_pending_terminal_events();
-    let items: Vec<SelectItem> = selectable
+    let to_item = |agent: &AgentType| PromptItem {
+        value: agent.as_str().to_string(),
+        label: agent_display_name(*agent),
+        ..Default::default()
+    };
+    let items: Vec<PromptItem> = selectable
         .iter()
-        .map(|a| SelectItem {
-            value: a.as_str().to_string(),
-            label: agent_display_name(*a),
+        .map(|agent| PromptItem {
+            hint: get_agent(*agent).map(|a| a.skills_dir),
+            ..to_item(agent)
         })
         .collect();
-    let locked: Vec<SelectItem> = get_visible_universal_agents()
-        .iter()
-        .map(|a| SelectItem {
-            value: a.as_str().to_string(),
-            label: agent_display_name(*a),
-        })
-        .collect();
+    let visible = get_visible_universal_agents();
+    let locked = PromptLockedSection {
+        title: "Universal (.agents/skills)".to_string(),
+        items: visible.iter().map(to_item).collect(),
+        hidden_count: get_universal_agents().len().saturating_sub(visible.len()),
+    };
     let valid_values: HashSet<String> = items.iter().map(|i| i.value.clone()).collect();
     let history = get_last_selected_agents()
         .ok()
@@ -1940,7 +1903,19 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
         spinner.start_with("Loading agents…");
         let installed_agents =
             filter_allowed(&detect_installed_agents(Some(&cwd)).unwrap_or_default());
-        spinner.stop(&format!("{} agents", get_agent_ids().len()));
+        if installed_agents.len() > 1 {
+            let names: Vec<String> = installed_agents
+                .iter()
+                .map(|agent| agent_display_name(*agent))
+                .collect();
+            spinner.stop(&format!(
+                "Detected {} agents: {}",
+                names.len(),
+                format_list(&names, 5)
+            ));
+        } else {
+            spinner.clear();
+        }
         if installed_agents.is_empty() && yes {
             let targets = filter_allowed(&universal_agents);
             clack_log_info("Installing to universal agents");
@@ -2171,14 +2146,17 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
             "{} {}",
             PC.cyan(&cached.skill.name),
             PC.dim(&format!(
-                "← {} (cached), link to {}",
+                "← {} (cached), {} to {}",
                 cached.source,
-                cached
-                    .agents
-                    .iter()
-                    .map(|a| a.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                if use_copy { "copy" } else { "link" },
+                format_list(
+                    &cached
+                        .agents
+                        .iter()
+                        .map(|a| agent_display_name(*a))
+                        .collect::<Vec<_>>(),
+                    5
+                )
             ))
         ));
     }
@@ -2226,7 +2204,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
             for agent in &cached.agents {
                 record_planned(
                     &get_install_path(&cached.skill.name, *agent, &proj_opts),
-                    false,
+                    use_copy,
                     &mut planned_flags,
                 );
             }
@@ -2381,7 +2359,7 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 *agent,
                 &InstallOptions {
                     cwd: Some(cwd.clone()),
-                    mode: Some(InstallMode::Symlink),
+                    mode: Some(mode),
                     create_missing_agent_root: true,
                     ..Default::default()
                 },
@@ -2570,19 +2548,17 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 exit_code = 1;
                 continue;
             }
-            let Some(resolved) = &fetched.resolved else {
+            if fetched.resolved.is_none() {
                 clack_log_error(&format!(
                     "Failed to install from {}: source could not be fetched",
                     PC.cyan(&label)
                 ));
                 exit_code = 1;
                 continue;
-            };
+            }
 
             // Select operates on the pipeline-filtered skills (by request
             // skill names), applying allowed/blocked/claimed/rename rules.
-            let wellknown_names: HashSet<String> =
-                resolved.well_known_skills.keys().cloned().collect();
             let frozen_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
             let request_ref = request;
             let lock_ref = &local_lock;
@@ -2592,9 +2568,10 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
             let skipped_ref = &skipped_stale;
             let label_ref = &label;
             let claimed_ref = &claimed;
-            let wellknown_ref = &wellknown_names;
             let frozen_error_ref = &frozen_error;
-            let select = move |found_skills: &[Skill], _resolved: &ResolvedSkills| -> Vec<Skill> {
+            let placement = project_placement(&target_agents, mode, None);
+            let first_agent = placement.targets.first().map(|t| t.agent);
+            let select = move |found_skills: &[Skill], resolved: &ResolvedSkills| -> Vec<Skill> {
                 let mut selected: Vec<Skill> = Vec::new();
                 for found in found_skills {
                     let base_name = sanitize_name(&found.name);
@@ -2644,23 +2621,19 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                     }
                 }
                 if frozen {
-                    let changes = crate::lock::local::frozen_lockfile_changes(
+                    if let Err(error) = crate::skills::pipeline::check_frozen_selection(
                         &selected,
-                        wellknown_ref,
+                        resolved,
                         lock_ref,
-                        |s| source_skill_hash(s, None),
-                        crate::skills::discovery::get_skill_display_name,
-                    );
-                    if !changes.is_empty() {
-                        *frozen_error_ref.borrow_mut() =
-                            Some(frozen_lockfile_error(&changes).message);
+                        first_agent,
+                    ) {
+                        *frozen_error_ref.borrow_mut() = Some(error.message);
                         return Vec::new();
                     }
                 }
                 selected
             };
 
-            let placement = project_placement(&target_agents, mode, None);
             let roots: HashSet<AgentType> = placement.targets.iter().map(|t| t.agent).collect();
             set_create_missing_roots(roots);
             let outcome =

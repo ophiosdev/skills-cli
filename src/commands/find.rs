@@ -2,12 +2,15 @@ use crate::agents::detect::is_running_in_agent;
 use crate::diagnostics::format_error;
 use crate::diagnostics::Diagnostic as Diag;
 use crate::diagnostics::Result;
+use crate::sources::parser::{parse_source, ParseSourceOptions};
 use crate::sources::search::{
     fetch_search_matches, get_search_api_base, search_ranked_with, SearchSkill,
 };
+use crate::types::SourceKind;
 use crate::ui::color::{color_enabled, BOLD, CYAN, DIM, RESET, TEXT};
-use crate::ui::prompts::{prompt_read_key, Key};
+use crate::ui::prompts::{prompt_input_pending, prompt_read_key, Key};
 use crate::utils::args::{parse_cli_args, value_last, ParseCliArgsOptions};
+use crate::utils::url::encode_uri_component;
 use std::io::IsTerminal;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -45,7 +48,7 @@ pub fn parse_find_options(args: &[String]) -> Result<ParseFindOptionsResult> {
 // upstream `normalizeSearchOwner` (sources/search is a later batch's stub):
 // trim, lowercase, ^[a-z0-9](?:[a-z0-9-]{0,38})$ case-insensitive.
 pub fn search_skills_api(query: &str, owner: Option<&str>) -> Result<Vec<SearchSkill>> {
-    Ok(fetch_search_matches(query, owner).unwrap_or_default())
+    fetch_search_matches(query, owner)
 }
 pub fn search_skills(query: &str, owner: Option<&str>) -> Result<Vec<SearchSkill>> {
     Ok(search_ranked_with(query, |term| search_skills_api(term, owner))?.skills)
@@ -70,6 +73,23 @@ fn cyan(value: &str) -> String {
         format!("{CYAN}{value}{RESET}")
     } else {
         value.to_string()
+    }
+}
+
+/// The argument for `skills add` that installs this search result.
+fn format_install_arg(skill: &SearchSkill) -> String {
+    let pkg = if skill.source.is_empty() {
+        skill.slug.as_str()
+    } else {
+        skill.source.as_str()
+    };
+    // A malformed search result should not prevent rendering the remaining rows.
+    match parse_source(pkg, &ParseSourceOptions::default()) {
+        Ok(source) if source.kind == SourceKind::WellKnown => {
+            let base = source.url.split('#').next().unwrap_or_default();
+            format!("{base}#@{}", encode_uri_component(&skill.name))
+        }
+        _ => format!("{pkg}@{}", skill.name),
     }
 }
 
@@ -119,8 +139,16 @@ fn run_search_prompt(owner: Option<&str>) -> Option<SearchSkill> {
     let mut results: Vec<SearchSkill> = Vec::new();
     let mut selected_index: usize = 0;
     let mut loading = false;
+    let mut failure: Option<String> = None;
+    // Searches block, so keys typed during one are read after it finishes. An
+    // Enter among them was pressed before the current results were visible.
+    let mut typed_ahead = false;
 
-    let render = |query: &[char], results: &[SearchSkill], selected_index: usize, loading: bool| {
+    let render = |query: &[char],
+                  results: &[SearchSkill],
+                  selected_index: usize,
+                  loading: bool,
+                  failure: Option<&str>| {
         let query_str: String = query.iter().collect();
         let mut lines: Vec<String> = vec![
             format!(
@@ -131,6 +159,8 @@ fn run_search_prompt(owner: Option<&str>) -> Option<SearchSkill> {
         ];
         if query.len() < 2 {
             lines.push(dim("Start typing to search (min 2 chars)"));
+        } else if let Some(failure) = failure {
+            lines.extend(failure.lines().map(str::to_string));
         } else if results.is_empty() {
             lines.push(dim(if loading {
                 "Searching…"
@@ -140,10 +170,19 @@ fn run_search_prompt(owner: Option<&str>) -> Option<SearchSkill> {
         } else {
             let max_rows = 8usize;
             let start = selected_index.saturating_sub(max_rows - 1);
-            for (offset, skill) in results.iter().skip(start).take(max_rows).enumerate() {
+            let visible = &results[start..results.len().min(start + max_rows)];
+            let column = |value: fn(&SearchSkill) -> &str| {
+                let widest = visible.iter().map(|s| value(s).chars().count()).max();
+                widest.unwrap_or(0).min(32)
+            };
+            let pad =
+                |value: &str, width: usize| " ".repeat(width.saturating_sub(value.chars().count()));
+            let name_width = column(|s| &s.name);
+            let source_width = column(|s| &s.source);
+            for (offset, skill) in visible.iter().enumerate() {
                 let is_selected = start + offset == selected_index;
                 let arrow = if is_selected {
-                    format!("{BOLD}>{RESET}")
+                    cyan("❯")
                 } else {
                     " ".to_string()
                 };
@@ -152,16 +191,21 @@ fn run_search_prompt(owner: Option<&str>) -> Option<SearchSkill> {
                 } else {
                     format!("{TEXT}{}{RESET}", skill.name)
                 };
-                let source = if skill.source.is_empty() {
+                let name = format!("{name}{}", pad(&skill.name, name_width));
+                let source = if source_width == 0 {
                     String::new()
                 } else {
-                    format!(" {}", dim(&skill.source))
+                    format!(
+                        "  {}{}",
+                        dim(&skill.source),
+                        pad(&skill.source, source_width)
+                    )
                 };
                 let installs = format_installs(skill.installs);
                 let badge = if installs.is_empty() {
                     String::new()
                 } else {
-                    format!(" {}", cyan(&installs))
+                    format!("  {}", cyan(&installs))
                 };
                 let loading_indicator = if loading && offset == 0 {
                     format!(" {}", dim("…"))
@@ -172,57 +216,108 @@ fn run_search_prompt(owner: Option<&str>) -> Option<SearchSkill> {
                     "  {arrow} {name}{source}{badge}{loading_indicator}"
                 ));
             }
+            let hidden_after = results.len() - (start + visible.len());
+            let mut hidden: Vec<String> = Vec::new();
+            if start > 0 {
+                hidden.push(format!("↑ {start} more"));
+            }
+            if hidden_after > 0 {
+                hidden.push(format!("↓ {hidden_after} more"));
+            }
+            if !hidden.is_empty() {
+                lines.push(format!("    {}", dim(&hidden.join("  "))));
+            }
         }
         lines.push(String::new());
-        lines.push(dim("up/down navigate | enter select | esc cancel"));
+        lines.push(dim("↑↓ navigate · enter select · esc cancel"));
         crate::ui::prompts::print_frame_tty(&lines);
     };
 
     let trigger = |query: &[char],
                    results: &mut Vec<SearchSkill>,
                    selected: &mut usize,
-                   loading: &mut bool| {
+                   loading: &mut bool,
+                   failure: &mut Option<String>| {
+        *failure = None;
         if query.len() < 2 {
             results.clear();
             *selected = 0;
             *loading = false;
         } else {
             *loading = true;
-            render(query, results, *selected, *loading);
+            render(query, results, *selected, *loading, None);
             let q: String = query.iter().collect();
-            *results = search_skills(&q, owner).unwrap_or_default();
+            *results = search_skills(&q, owner).unwrap_or_else(|error| {
+                *failure = Some(format_error(&error));
+                Vec::new()
+            });
             *selected = 0;
             *loading = false;
         }
-        render(query, results, *selected, *loading);
+        render(query, results, *selected, *loading, failure.as_deref());
     };
 
-    render(&query, &results, selected_index, loading);
+    render(&query, &results, selected_index, loading, None);
     loop {
+        typed_ahead = typed_ahead && prompt_input_pending();
         match prompt_read_key() {
             Key::Escape | Key::CtrlC | Key::Eof => return None,
+            Key::Enter if typed_ahead => {}
             Key::Enter => return results.get(selected_index).cloned(),
             Key::Up => {
                 selected_index = selected_index.saturating_sub(1);
-                render(&query, &results, selected_index, loading);
+                render(
+                    &query,
+                    &results,
+                    selected_index,
+                    loading,
+                    failure.as_deref(),
+                );
             }
             Key::Down | Key::CtrlN => {
                 let max = results.len().saturating_sub(1);
                 selected_index = (selected_index + 1).min(max);
-                render(&query, &results, selected_index, loading);
+                render(
+                    &query,
+                    &results,
+                    selected_index,
+                    loading,
+                    failure.as_deref(),
+                );
             }
             Key::Backspace => {
                 if query.pop().is_some() {
-                    trigger(&query, &mut results, &mut selected_index, &mut loading);
+                    trigger(
+                        &query,
+                        &mut results,
+                        &mut selected_index,
+                        &mut loading,
+                        &mut failure,
+                    );
+                    typed_ahead = true;
                 }
             }
             Key::Space => {
                 query.push(' ');
-                trigger(&query, &mut results, &mut selected_index, &mut loading);
+                trigger(
+                    &query,
+                    &mut results,
+                    &mut selected_index,
+                    &mut loading,
+                    &mut failure,
+                );
+                typed_ahead = true;
             }
             Key::Char(c) if !c.is_control() && c != '\u{2028}' && c != '\u{2029}' => {
                 query.push(c);
-                trigger(&query, &mut results, &mut selected_index, &mut loading);
+                trigger(
+                    &query,
+                    &mut results,
+                    &mut selected_index,
+                    &mut loading,
+                    &mut failure,
+                );
+                typed_ahead = true;
             }
             _ => {}
         }
@@ -242,7 +337,13 @@ pub fn run_find(args: &[String]) -> Result<i32> {
     let query = &parsed.query;
     let owner = parsed.options.owner.as_deref();
     if !query.is_empty() {
-        let ranked = search_ranked_with(query, |term| search_skills_api(term, owner))?;
+        let ranked = match search_ranked_with(query, |term| search_skills_api(term, owner)) {
+            Ok(ranked) => ranked,
+            Err(error) => {
+                eprintln!("{}", format_error(&error));
+                return Ok(1);
+            }
+        };
         let results = &ranked.skills;
         if results.is_empty() {
             let owner_suffix = owner
@@ -256,7 +357,7 @@ pub fn run_find(args: &[String]) -> Result<i32> {
         }
 
         let base = get_search_api_base();
-        println!("{} skills add <owner/repo@skill>\n", dim("Install with"));
+        println!("{} skills add <source>\n", dim("Install with"));
         for (index, skill) in results.iter().enumerate() {
             if index == ranked.exact_count {
                 let heading = if ranked.exact_count == 0 {
@@ -266,11 +367,6 @@ pub fn run_find(args: &[String]) -> Result<i32> {
                 };
                 println!("{}\n", dim(&heading));
             }
-            let pkg = if skill.source.is_empty() {
-                skill.slug.as_str()
-            } else {
-                skill.source.as_str()
-            };
             let installs = format_installs(skill.installs);
             let badge = if installs.is_empty() {
                 String::new()
@@ -279,7 +375,7 @@ pub fn run_find(args: &[String]) -> Result<i32> {
             };
             println!(
                 "{}{}\n{}\n",
-                text(&format!("{pkg}@{}", skill.name)),
+                text(&format_install_arg(skill)),
                 badge,
                 dim(&format!("└ {}/{}", base, skill.slug))
             );

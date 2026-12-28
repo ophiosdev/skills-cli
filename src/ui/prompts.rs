@@ -62,7 +62,12 @@ pub fn with_clack_warnings<T>(f: impl FnOnce() -> T) -> T {
     });
     let _guard = ClackFlowGuard(previous);
     let result = crate::diagnostics::with_warning_handler(
-        |warning| clack_warn_detail(&crate::diagnostics::format_error(warning)),
+        |warning| {
+            eprint_clack_log(
+                &crate::ui::color::PC.yellow("▲"),
+                &crate::diagnostics::format_error(warning),
+            )
+        },
         || Ok(f()),
     );
     match result {
@@ -349,6 +354,22 @@ impl ClackSpinner {
         }
         print!("{}", crate::ui::color::HIDE_CURSOR);
         // Best-effort flush: a broken pipe must not fail prompt startup.
+        let _ = std::io::stdout().flush();
+    }
+    /// End without a result line (upstream `spinner.clear()`).
+    pub fn clear(&mut self) {
+        use std::io::Write;
+        if !std::mem::take(&mut self.active) || is_quiet() {
+            self.anim = None;
+            return;
+        }
+        if let Some(anim) = self.anim.take() {
+            anim.clear();
+            return;
+        }
+        println!("{}", crate::ui::color::PC.gray("│"));
+        print!("{}", crate::ui::color::SHOW_CURSOR);
+        // Best-effort flush, as in `stop`.
         let _ = std::io::stdout().flush();
     }
     pub fn stop(&mut self, message: &str) {
@@ -671,6 +692,12 @@ pub fn discard_pending_terminal_events() {
             _ => break,
         }
     }
+}
+
+/// Whether input is already waiting, so the next read would not block.
+pub fn prompt_input_pending() -> bool {
+    PROMPT_QUEUE.with(|q| !q.borrow().is_empty())
+        || (raw_mode_active() && crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false))
 }
 
 pub fn prompt_unread_byte(b: u8) {

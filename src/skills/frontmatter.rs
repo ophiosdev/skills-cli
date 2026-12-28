@@ -1,7 +1,8 @@
 //! Port of `src/skills/frontmatter`.
 use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::frontmatter_fast::{
-    frontmatter_offset, match_frontmatter_parts, try_fast_parse_simple_yaml,
+    frontmatter_offset, match_closing_delimiter, match_frontmatter_parts,
+    try_fast_parse_simple_yaml,
 };
 use serde_json::{Map, Value};
 
@@ -324,7 +325,7 @@ pub(crate) fn js_split_lines(body: &str) -> Vec<String> {
 pub fn set_frontmatter_name(raw: &str, name: &str) -> Result<String> {
     let offset = frontmatter_offset(raw);
     let tail = &raw[offset..];
-    // Match `^(---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))`.
+    // Match `^(---(\r?\n))([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))`.
     let open_end = if tail.starts_with("---\r\n") {
         Some(5)
     } else if tail.starts_with("---\n") {
@@ -345,18 +346,8 @@ pub fn set_frontmatter_name(raw: &str, name: &str) -> Result<String> {
     let mut close: Option<(usize, usize)> = None; // (sep_start, match_end)
     let mut p = open_end;
     while p < bytes.len() {
-        if bytes[p] == b'\n' && tail[p + 1..].starts_with("---") {
-            let after = p + 1 + 3;
-            let match_end = if tail[after..].starts_with("\r\n") {
-                Some(after + 2)
-            } else if tail[after..].starts_with('\n') {
-                Some(after + 1)
-            } else if after == tail.len() {
-                Some(after)
-            } else {
-                None
-            };
-            if let Some(match_end) = match_end {
+        if bytes[p] == b'\n' {
+            if let Some(match_end) = match_closing_delimiter(tail, p + 1) {
                 let sep_start = if p > open_end && bytes[p - 1] == b'\r' {
                     p - 1
                 } else {

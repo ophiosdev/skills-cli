@@ -810,57 +810,130 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     lines
 }
 
+/// `Critical`, `High`, … (or the status when the severity is unknown).
+fn format_severity_badge(finding: &AuditFinding) -> String {
+    let severity = finding.severity.to_lowercase();
+    let known = !severity.is_empty() && severity != "unknown";
+    let source = if known { &severity } else { &finding.status };
+    let mut chars = source.chars();
+    let text = match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    };
+    if severity == "critical" {
+        PC.red(&PC.bold(&text))
+    } else if severity == "high" || finding.status.eq_ignore_ascii_case("fail") {
+        PC.red(&text)
+    } else {
+        PC.yellow(&text)
+    }
+}
+
+/// One block per skill: name, each finding with its wrapped summary, and one
+/// review URL (upstream `formatFlaggedFindings`).
 fn format_flagged_entries(
-    entries: &[(String, Vec<AuditFinding>)],
+    entries: &[(String, Vec<AuditFinding>, Option<String>)],
     heading: Option<&str>,
 ) -> Vec<String> {
-    let mut items: Vec<(&str, &AuditFinding)> = Vec::new();
-    for (display_name, findings) in entries {
-        for finding in findings {
-            items.push((display_name.as_str(), finding));
-        }
-    }
-    if items.is_empty() {
-        return Vec::new();
-    }
+    const MAX_LINE_WIDTH: usize = 80;
     let mut out = Vec::new();
-    if let Some(heading) = heading {
-        out.push(PC.yellow(&PC.bold(heading)));
-    }
-    for (display_name, finding) in items {
-        let category_suffix = if finding.categories.is_empty() {
-            String::new()
-        } else {
-            PC.dim(&format!(
-                " · {}",
-                finding.categories.join(", ").replace('_', " ")
-            ))
-        };
-        out.push(format!(
-            "{} {} {} {} {}{}",
-            PC.cyan(&sanitize_metadata(display_name)),
-            PC.dim("·"),
-            finding.provider,
-            PC.dim("·"),
-            PC.yellow(&finding.label),
-            category_suffix
-        ));
-        for line in wrap_text(&finding.summary, 88) {
-            out.push(format!("  {line}"));
+    let flagged = entries
+        .iter()
+        .filter(|(_, findings, _)| !findings.is_empty());
+    for (index, (display_name, findings, review_url)) in flagged.enumerate() {
+        if index == 0 {
+            if let Some(heading) = heading {
+                out.push(PC.yellow(&PC.bold(heading)));
+            }
         }
-        if !finding.review_url.is_empty() {
-            out.push(format!(
-                "  {} {}",
-                PC.dim("Review:"),
-                PC.dim(&finding.review_url)
-            ));
+        if index > 0 || heading.is_some() {
+            out.push(String::new());
+        }
+        out.push(PC.cyan(&sanitize_metadata(display_name)));
+        for finding in findings {
+            let head = format!(
+                "  {} {} {}",
+                finding.provider,
+                PC.dim("·"),
+                format_severity_badge(finding)
+            );
+            let categories = finding.categories.join(", ").replace('_', " ");
+            let head_width = strip_terminal_escapes(&head).chars().count();
+            if categories.is_empty() {
+                out.push(head);
+            } else if head_width + 3 + categories.chars().count() <= MAX_LINE_WIDTH {
+                out.push(format!("{head}{}", PC.dim(&format!(" · {categories}"))));
+            } else {
+                out.push(head);
+                for line in wrap_text(&categories, MAX_LINE_WIDTH - 4) {
+                    out.push(format!("    {}", PC.dim(&line)));
+                }
+            }
+            for line in wrap_text(&finding.summary, MAX_LINE_WIDTH - 4) {
+                out.push(format!("    {}", PC.dim(&line)));
+            }
+        }
+        let url = review_url.as_deref().unwrap_or(&findings[0].review_url);
+        if !url.is_empty() {
+            out.push(format!("  {}", PC.dim(url)));
         }
     }
     out
 }
 
 pub fn format_flagged_findings(entries: &[(String, Vec<AuditFinding>)]) -> Vec<String> {
-    format_flagged_entries(entries, None)
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(name, findings)| (name.clone(), findings.clone(), None))
+        .collect();
+    format_flagged_entries(&entries, None)
+}
+
+/// `Risk: MEDIUM · 2 issues` -> `2 issues` (the diagnostic already names the
+/// risk).
+fn strip_risk_prefix(summary: &str) -> &str {
+    let strip = || {
+        let head = summary.get(..5)?;
+        if !head.eq_ignore_ascii_case("risk:") {
+            return None;
+        }
+        let rest = summary[5..].trim_start();
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        if after.len() == rest.len() {
+            return None;
+        }
+        after.trim_start().strip_prefix(['·', ':', '-'])
+    };
+    strip().unwrap_or(summary).trim()
+}
+
+fn format_compact_finding(finding: &AuditFinding) -> Vec<String> {
+    let summary = strip_risk_prefix(&finding.summary);
+    let categories = finding.categories.join(", ").replace('_', " ");
+    if !summary.is_empty() && summary.chars().count() <= 56 && categories.is_empty() {
+        return vec![format!(
+            "{} {} {}",
+            finding.provider,
+            PC.dim("·"),
+            PC.dim(summary)
+        )];
+    }
+    let mut lines = vec![if categories.is_empty() {
+        finding.provider.clone()
+    } else {
+        format!(
+            "{} {} {}",
+            finding.provider,
+            PC.dim("·"),
+            PC.dim(&categories)
+        )
+    }];
+    lines.extend(
+        wrap_text(summary, 76)
+            .iter()
+            .map(|line| format!("  {}", PC.dim(line))),
+    );
+    lines
 }
 
 fn pad_visible(text: &str, width: usize) -> String {
@@ -885,10 +958,10 @@ fn format_audit_cell(audit: Option<&PartnerAudit>, is_socket: bool) -> String {
         };
     }
     match audit.risk.as_str() {
-        "critical" => PC.red(&PC.bold("Critical Risk")),
-        "high" => PC.red("High Risk"),
-        "medium" => PC.yellow("Med Risk"),
-        "low" => PC.green("Low Risk"),
+        "critical" => PC.red(&PC.bold("Critical")),
+        "high" => PC.red("High"),
+        "medium" => PC.yellow("Medium"),
+        "low" => PC.green("Low"),
         "safe" => PC.green("Safe"),
         _ => PC.dim("--"),
     }
@@ -918,12 +991,13 @@ pub fn build_security_lines(
         .unwrap_or(0)
         .min(36);
 
-    let flagged_entries: Vec<(String, Vec<AuditFinding>)> = skills
+    let flagged_entries: Vec<(String, Vec<AuditFinding>, Option<String>)> = skills
         .iter()
         .map(|(slug, display)| {
             (
                 display.clone(),
                 extract_skill_findings(data.skills.get(slug), Some(source), slug),
+                Some(skill_audit_url(source, slug)),
             )
         })
         .collect();
@@ -932,8 +1006,8 @@ pub fn build_security_lines(
     let mut lines = vec![format!(
         "{}{}{}{}",
         pad_visible("", name_column_width + 2),
-        pad_visible(&PC.dim("Gen"), 18),
-        pad_visible(&PC.dim("Socket"), 18),
+        pad_visible(&PC.dim("Gen"), 11),
+        pad_visible(&PC.dim("Socket"), 12),
         PC.dim("Snyk")
     )];
 
@@ -957,22 +1031,22 @@ pub fn build_security_lines(
         lines.push(format!(
             "{}{}{}{}",
             pad_visible(&PC.cyan(&label), name_column_width + 2),
-            pad_visible(&format_audit_cell(by_key.get("ath").copied(), false), 18),
-            pad_visible(&format_audit_cell(by_key.get("socket").copied(), true), 18),
+            pad_visible(&format_audit_cell(by_key.get("ath").copied(), false), 11),
+            pad_visible(&format_audit_cell(by_key.get("socket").copied(), true), 12),
             format_audit_cell(by_key.get("snyk").copied(), false)
         ));
     }
 
-    if !flagged_lines.is_empty() {
-        lines.push(String::new());
+    lines.push(String::new());
+    if flagged_lines.is_empty() {
+        lines.push(format!(
+            "{} {}",
+            PC.dim("Details:"),
+            PC.dim(&source_audit_base_url(source))
+        ));
+    } else {
         lines.extend(flagged_lines);
     }
-    lines.push(String::new());
-    lines.push(format!(
-        "{} {}",
-        PC.dim("Details:"),
-        PC.dim(&source_audit_base_url(source))
-    ));
     lines
 }
 
@@ -1037,13 +1111,11 @@ pub fn report_flagged_audit(flagged_audit: &FlaggedSkillAudit) {
     if let Some(diagnostic) = flagged_audit.diagnostic.as_ref() {
         warn(diagnostic);
     }
-    let display_name = flagged_audit
-        .skill
-        .as_ref()
-        .map(audit_skill_display_name)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| flagged_audit.slug.clone());
-    let lines = format_flagged_findings(&[(display_name, flagged_audit.findings.clone())]);
+    let lines: Vec<String> = flagged_audit
+        .findings
+        .iter()
+        .flat_map(format_compact_finding)
+        .collect();
     if lines.is_empty() {
         return;
     }
@@ -1077,7 +1149,7 @@ pub fn confirm_flagged_skill(
     );
 
     if prompt {
-        report_flagged_audit(flagged_audit);
+        crate::ui::prompts::with_clack_warnings(|| report_flagged_audit(flagged_audit));
         let message = message.replacen("{}", &skill_name, 1);
         let confirmed = crate::ui::prompts::prompt_confirm(&message, false);
         if confirmed == Some(true) {

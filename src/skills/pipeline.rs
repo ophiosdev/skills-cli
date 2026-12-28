@@ -37,7 +37,8 @@ use crate::sources::git::{
 };
 use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
 use crate::sources::update_source::{
-    build_local_clone_source, build_local_update_source, LocalUpdateSourceEntry,
+    build_local_clone_source, build_local_update_source, locked_subpath_for_update,
+    LocalUpdateSourceEntry,
 };
 use crate::sources::wellknown::{
     compute_well_known_skill_digest, WellKnownSkill, WELL_KNOWN_PROVIDER,
@@ -88,6 +89,9 @@ pub struct InstallPlacement {
     pub targets: Vec<InstallTarget>,
     pub mode: InstallMode,
     pub cwd: Option<PathBuf>,
+    /// Agents whose missing project folder may be created (upstream
+    /// `createMissingAgentRoot`), on top of `set_create_missing_roots`.
+    pub create_missing_roots: Vec<AgentType>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1553,9 +1557,7 @@ fn canonical_path_for(
     placement: &InstallPlacement,
     cwd: &Path,
 ) -> PathBuf {
-    let owns = crate::agents::definitions::get_agent(agent)
-        .and_then(|a| a.owns_canonical_dir)
-        .unwrap_or(false);
+    let owns = crate::agents::definitions::owns_canonical_dir(agent);
     if owns && placement.mode == InstallMode::Symlink {
         crate::agents::installer::get_agent_base_dir(agent, placement.global, Some(cwd), None)
             .join(sanitize_name(skill_name))
@@ -1646,6 +1648,15 @@ fn derive_skip_state(
             false,
         );
     }
+    if should_skip && crate::agents::definitions::owns_canonical_dir(target.agent) {
+        // Nothing was written, so there is no canonical copy to report.
+        return (
+            true,
+            Some("missing-agent-project-directory".to_string()),
+            None,
+            false,
+        );
+    }
     if should_skip && returned_path == canonical {
         return (
             true,
@@ -1684,7 +1695,9 @@ pub fn install_to_targets(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let create_roots: HashSet<AgentType> = CREATE_MISSING_ROOTS.with(|c| c.borrow().clone());
     let skip_pairs: HashSet<(String, String)> = SKIP_PAIRS.with(|c| c.borrow().clone());
-    let creates_root = |agent: AgentType| create_roots.contains(&agent);
+    let creates_root = |agent: AgentType| {
+        create_roots.contains(&agent) || placement.create_missing_roots.contains(&agent)
+    };
 
     let mut results: Vec<TargetInstallResult> = Vec::new();
     for skill in skills {
@@ -1716,12 +1729,11 @@ pub fn install_to_targets(
                 mode: Some(placement.mode),
                 create_missing_agent_root: create_missing,
             };
-            let install_result: crate::diagnostics::Result<PathBuf> = if let Some(wk) = resolved
-                .well_known_skills
-                .get(&get_skill_display_name(skill))
+            let install_result: crate::diagnostics::Result<PathBuf> = if let Some(wk) =
+                well_known_payload(resolved, skill)
             {
                 crate::agents::installer::install_well_known_skill_for_agent(
-                    wk,
+                    &wk,
                     target.agent,
                     &options,
                 )
@@ -1844,6 +1856,72 @@ pub fn install_to_targets(
         }
     }
     Ok(results)
+}
+
+/// The in-memory files of a well-known skill, under its (possibly renamed)
+/// install name. Restores rename a skill after resolving it, so the payload is
+/// looked up by source name first.
+fn well_known_payload(resolved: &ResolvedSkills, skill: &Skill) -> Option<WellKnownSkill> {
+    let display = get_skill_display_name(skill);
+    let mut payload = skill
+        .renamed_from
+        .as_ref()
+        .and_then(|original| resolved.well_known_skills.get(original))
+        .or_else(|| resolved.well_known_skills.get(&display))?
+        .clone();
+    payload.name = display;
+    Some(payload)
+}
+
+/// Folder hash a well-known skill will have once installed for `agent`,
+/// computed in a temporary directory.
+fn staged_well_known_hash(
+    payload: &WellKnownSkill,
+    skill: &Skill,
+    agent: AgentType,
+) -> Result<String> {
+    let dir = crate::sources::notion::mkdtemp_prefix("skills-frozen-")?;
+    let hash =
+        crate::agents::installer::write_well_known_files(&dir, payload, agent).and_then(|()| {
+            if skill.renamed_from.is_some() {
+                crate::agents::installer::set_installed_skill_name(&dir, &skill.name)?;
+            }
+            compute_skill_folder_hash(&dir)
+        });
+    let _ = std::fs::remove_dir_all(&dir);
+    hash
+}
+
+/// Under `--frozen-lockfile`, verify the whole selection against the lock
+/// before any project file or link is replaced.
+pub(crate) fn check_frozen_selection(
+    selected: &[Skill],
+    resolved: &ResolvedSkills,
+    lock: &crate::lock::local::LocalSkillLockFile,
+    first_agent: Option<AgentType>,
+) -> Result<()> {
+    let mut changes: Vec<String> = Vec::new();
+    for skill in selected {
+        let computed_hash = match well_known_payload(resolved, skill) {
+            Some(payload) => {
+                let Some(agent) = first_agent else { continue };
+                staged_well_known_hash(&payload, skill, agent)?
+            }
+            None => source_skill_hash(skill, None),
+        };
+        let compare = LocalSkillLockEntry {
+            computed_hash,
+            ..Default::default()
+        };
+        if let Some(reason) = crate::lock::local::lock_change_reason(lock, &skill.name, &compare) {
+            changes.push(reason);
+        }
+    }
+    if changes.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::lock::local::frozen_lockfile_error(&changes))
+    }
 }
 
 /// Repo-relative SKILL.md path map (internal, name -> path).
@@ -2728,6 +2806,7 @@ pub fn project_placement(
         targets: crate::skills::targets::build_install_targets(agents, &subs),
         mode,
         cwd: None,
+        create_missing_roots: Vec::new(),
     }
 }
 
@@ -2836,11 +2915,8 @@ pub(crate) fn build_project_lock_entries(
                 computed_hash: item.hash.clone(),
                 ..Default::default()
             };
-        } else if let Some(wk) = resolved
-            .well_known_skills
-            .get(&get_skill_display_name(skill))
-        {
-            entry = well_known_lock_entry(&fetched.parsed.url, wk, &item.hash);
+        } else if let Some(wk) = well_known_payload(resolved, skill) {
+            entry = well_known_lock_entry(&fetched.parsed.url, &wk, &item.hash);
             // Restore flows carry the logical source in the existing lock
             // entry while sourceUrl may be a transport endpoint; preserve it.
             if let Ok(existing) = crate::lock::local::read_local_lock(cwd, false) {
@@ -3340,12 +3416,14 @@ pub(crate) fn find_restorable_project_skill(
     }
 
     let source_name = source_name_of(name, entry.skill_name.as_deref());
+    let subpath = locked_subpath_for_update(&local_entry_to_local_source(entry))
+        .or_else(|| restore.subpath.clone());
     let fetched = fetch_source(&SourceRequest {
         parsed: ParsedSourceT {
             kind: SourceKind::Local,
             url: temp_dir.to_string_lossy().into_owned(),
             local_path: Some(temp_dir.to_string_lossy().into_owned()),
-            subpath: restore.subpath.clone(),
+            subpath,
             ..Default::default()
         },
         skills: vec![source_name.to_string()],

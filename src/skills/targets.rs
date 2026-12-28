@@ -100,171 +100,6 @@ pub(crate) fn err_line(message: &str) {
 // suppressed, warn/error/detail/cancel/error-outro to stderr.
 // ---------------------------------------------------------------------------
 
-fn visible_width(s: &str) -> usize {
-    crate::ui::search_multiselect::approx_string_width(&strip_terminal_escapes(s))
-}
-
-fn note_columns() -> usize {
-    if std::io::stdout().is_terminal() {
-        std::env::var("COLUMNS")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&c| c > 0)
-            .unwrap_or(80)
-    } else {
-        80
-    }
-}
-
-fn wrap_word_into(rows: &mut Vec<String>, word: &str, columns: usize) {
-    // Tokenize into escape sequences (zero width) and single chars.
-    let mut tokens: Vec<(String, usize)> = Vec::new();
-    let bytes = word.as_bytes();
-    let mut i = 0;
-    while i < word.len() {
-        if bytes[i] == 0x1b {
-            let start = i;
-            i += 1;
-            if i < word.len() && bytes[i] == b'[' {
-                i += 1;
-                while i < word.len() && !(0x40..=0x7e).contains(&bytes[i]) {
-                    i += 1;
-                }
-                if i < word.len() {
-                    i += 1;
-                }
-            } else if i < word.len() && bytes[i] == b']' {
-                i += 1;
-                while i < word.len() && bytes[i] != 0x07 && bytes[i] != 0x1b {
-                    i += 1;
-                }
-                if i < word.len() && bytes[i] == 0x07 {
-                    i += 1;
-                } else if i + 1 < word.len() && bytes[i] == 0x1b && bytes[i + 1] == b'\\' {
-                    i += 2;
-                }
-            } else if i < word.len() {
-                let ch_len = word[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-                i += ch_len;
-                if start + 1 < word.len() && bytes.get(start + 1) == Some(&b'(') && i < word.len() {
-                    let ch_len = word[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-                    i += ch_len;
-                }
-            }
-            tokens.push((word[start..i].to_string(), 0));
-        } else {
-            let Some(ch) = word[i..].chars().next() else {
-                break;
-            };
-            tokens.push((ch.to_string(), visible_width(&ch.to_string())));
-            i += ch.len_utf8();
-        }
-    }
-    let mut visible = rows.last().map(|r| visible_width(r)).unwrap_or(0);
-    let mut iter = tokens.into_iter().peekable();
-    while let Some((tok, width)) = iter.next() {
-        if width == 0 {
-            if let Some(last) = rows.last_mut() {
-                last.push_str(&tok);
-            }
-            continue;
-        }
-        if visible + width <= columns {
-            if let Some(last) = rows.last_mut() {
-                last.push_str(&tok);
-            }
-        } else {
-            rows.push(tok);
-            visible = 0;
-        }
-        visible += width;
-        if visible == columns && iter.peek().is_some() {
-            rows.push(String::new());
-            visible = 0;
-        }
-    }
-    if visible == 0 && rows.len() > 1 && rows.last().is_some_and(|r| !r.is_empty()) {
-        if let Some(popped) = rows.pop() {
-            if let Some(last) = rows.last_mut() {
-                last.push_str(&popped);
-            }
-        }
-    }
-}
-
-/// One logical line through clack's `wrapAnsi` with `{hard: true, trim: false}`.
-fn wrap_ansi_line(line: &str, columns: usize) -> Vec<String> {
-    let columns = columns.max(1);
-    let mut rows: Vec<String> = vec![String::new()];
-    let mut row_len: usize = 0;
-    for (index, word) in line.split(' ').enumerate() {
-        if index > 0 {
-            if row_len >= columns {
-                rows.push(String::new());
-                row_len = 0;
-            }
-            if let Some(last) = rows.last_mut() {
-                last.push(' ');
-            }
-            row_len += 1;
-        }
-        let word_len = visible_width(word);
-        if word_len > columns {
-            let remaining = columns as i64 - row_len as i64;
-            let breaks_starting = 1 + (word_len as i64 - remaining - 1).div_euclid(columns as i64);
-            let breaks_formula = ((word_len - 1) / columns) as i64;
-            if breaks_formula < breaks_starting {
-                rows.push(String::new());
-            }
-            wrap_word_into(&mut rows, word, columns);
-            row_len = rows.last().map(|r| visible_width(r)).unwrap_or(0);
-            continue;
-        }
-        if row_len + word_len > columns && row_len > 0 && word_len > 0 {
-            rows.push(String::new());
-            row_len = 0;
-        }
-        if let Some(last) = rows.last_mut() {
-            last.push_str(word);
-        }
-        row_len += word_len;
-    }
-    rows
-}
-
-/// Clack `note` box: width = max wrapped-line/title width + 2.
-pub(crate) fn format_note(message: &str, title: &str) -> String {
-    let wrap_width = note_columns().saturating_sub(6).max(1);
-    let mut g: Vec<String> = vec![String::new()];
-    for line in message.split('\n') {
-        g.extend(wrap_ansi_line(line, wrap_width));
-    }
-    g.push(String::new());
-    let title_w = visible_width(title);
-    let t = g
-        .iter()
-        .map(|l| visible_width(l))
-        .max()
-        .unwrap_or(0)
-        .max(title_w)
-        + 2;
-    let mut out = String::from("│");
-    out.push_str(&format!(
-        "\n◇  {} {}╮",
-        title,
-        "─".repeat((t as i64 - title_w as i64 - 1).max(1) as usize)
-    ));
-    for line in &g {
-        out.push_str(&format!(
-            "\n│  {}{}│",
-            line,
-            " ".repeat(t - visible_width(line))
-        ));
-    }
-    out.push_str(&format!("\n├{}╯", "─".repeat(t + 2)));
-    out
-}
-
 pub fn format_project_exclusive_prompt_message(agent: AgentType, skills: &[Skill]) -> String {
     let names: Vec<String> = skills
         .iter()
@@ -415,25 +250,47 @@ pub(crate) fn clack_cancel(message: &str) {
     }
 }
 
-/// Clack `confirmationNote`: box unless quiet without `required`.
-pub(crate) fn print_clack_note(message: &str, title: &str, required: bool) {
+/// Title with the message indented below it, for an open Clack rail section.
+pub(crate) fn format_rail_section(title: &str, message: &str) -> String {
+    let mut out = title.to_string();
+    for line in message.split('\n') {
+        out.push('\n');
+        if !line.is_empty() {
+            out.push_str("  ");
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// upstream `confirmationNote`: shown unless quiet without `required`.
+pub(crate) fn print_confirmation_note(message: &str, title: &str, required: bool) {
     if is_quiet() && !required {
         return;
     }
+    let block = log_block(&format_rail_section(title, message), "◇");
     if is_json_mode() {
-        eprintln!("{title}\n{message}");
-        return;
+        eprintln!("{block}");
+    } else {
+        println!("{block}");
     }
-    println!("{}", format_note(message, title));
 }
 
-/// upstream `securityNote` routing with the pre-existing plain quiet/json text.
+/// upstream `securityNote`: always shown, on stderr when quiet.
 pub(crate) fn print_security_note(message: &str, title: &str) {
-    if is_quiet() || is_json_mode() {
-        eprintln!("{title}\n{message}");
+    emit_err_block(&log_block(&format_rail_section(title, message), "◇"));
+}
+
+/// Clack `p.log.success` (◆).
+pub(crate) fn log_success(message: &str) {
+    if is_json_mode() {
+        out_line(message);
         return;
     }
-    println!("{}", format_note(message, title));
+    if is_quiet() {
+        return;
+    }
+    println!("{}", log_block(message, "◆"));
 }
 
 thread_local! {
@@ -645,6 +502,12 @@ pub struct PromptLockedSection {
     pub hidden_count: usize,
 }
 
+impl PromptLockedSection {
+    fn total(&self) -> usize {
+        self.items.len() + self.hidden_count
+    }
+}
+
 fn filter_items<'a>(items: &'a [PromptItem], query: &str) -> Vec<&'a PromptItem> {
     if query.is_empty() {
         return items.iter().collect();
@@ -656,6 +519,198 @@ fn filter_items<'a>(items: &'a [PromptItem], query: &str) -> Vec<&'a PromptItem>
             item.label.to_lowercase().contains(&lower) || item.value.to_lowercase().contains(&lower)
         })
         .collect()
+}
+
+pub(crate) const SELECT_REQUIRED_MESSAGE: &str = "Select at least one option";
+
+/// What one redraw of the searchable multiselect shows.
+pub struct MultiselectFrame<'a> {
+    pub message: &'a str,
+    pub items: &'a [PromptItem],
+    pub locked: Option<&'a PromptLockedSection>,
+    pub is_selected: &'a dyn Fn(&str) -> bool,
+    pub query: &'a str,
+    pub cursor: usize,
+    pub error: Option<&'a str>,
+    /// Range of filtered rows to show (`None` shows all of them).
+    pub window: Option<std::ops::Range<usize>>,
+}
+
+/// Labels of the selected items, each value counted once.
+fn selected_labels(items: &[PromptItem], is_selected: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    items
+        .iter()
+        .filter(|item| is_selected(&item.value) && seen.insert(&item.value))
+        .map(|item| item.label.clone())
+        .collect()
+}
+
+/// Lines of the active prompt (upstream `searchMultiselect` render).
+pub fn multiselect_frame(frame: &MultiselectFrame) -> Vec<String> {
+    use crate::ui::color::PC;
+    use crate::ui::search_multiselect::approx_string_width;
+    let paint = |symbol: &str| match frame.error {
+        Some(_) => PC.yellow(symbol),
+        None => PC.cyan(symbol),
+    };
+    let bar = paint("│");
+    let icon = paint(if frame.error.is_some() { "▲" } else { "◆" });
+    let mut lines = vec![format!("{icon}  {}", PC.bold(frame.message))];
+    let locked = frame.locked.filter(|l| !l.items.is_empty());
+    if let Some(locked) = locked {
+        let shown: Vec<&str> = locked
+            .items
+            .iter()
+            .take(2)
+            .map(|i| i.label.as_str())
+            .collect();
+        let mut list = shown.join(", ");
+        let remaining = locked.total() - shown.len();
+        if remaining > 0 {
+            list.push_str(&format!(" +{remaining} more"));
+        }
+        lines.push(format!(
+            "{bar}  {} {} {}",
+            PC.green("●"),
+            PC.dim(&locked.title),
+            PC.dim(&format!("· {list}"))
+        ));
+    }
+    let input = if frame.query.is_empty() {
+        format!("{}{}", PC.inverse("T"), PC.dim("ype to filter…"))
+    } else {
+        format!("{}{}", frame.query, PC.inverse(" "))
+    };
+    lines.push(format!("{bar}  {} {input}", PC.dim("Search:")));
+    lines.push(bar.clone());
+
+    let filtered = filter_items(frame.items, frame.query);
+    if filtered.is_empty() {
+        let included: Vec<&str> = locked
+            .map(|l| filter_items(&l.items, frame.query))
+            .unwrap_or_default()
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect();
+        let message = if included.is_empty() {
+            "No matches found".to_string()
+        } else {
+            format!("Already included: {}", included.join(", "))
+        };
+        lines.push(format!("{bar}  {}", PC.dim(&message)));
+    } else {
+        let window = frame.window.clone().unwrap_or(0..filtered.len());
+        let visible = &filtered[window.clone()];
+        let label_width = visible
+            .iter()
+            .map(|item| approx_string_width(&item.label))
+            .max()
+            .unwrap_or(0)
+            .min(32);
+        let has_groups = filtered.iter().any(|i| i.group.is_some());
+        let mut last_group: Option<&str> = None;
+        for (offset, item) in visible.iter().enumerate() {
+            if has_groups {
+                let group = item.group.as_deref().unwrap_or("Other");
+                if last_group != Some(group) {
+                    lines.push(format!("{bar}  {}", PC.bold(group)));
+                    last_group = Some(group);
+                }
+            }
+            let is_cursor = window.start + offset == frame.cursor;
+            let pointer = if is_cursor {
+                PC.cyan("❯")
+            } else {
+                " ".to_string()
+            };
+            let marker = if (frame.is_selected)(&item.value) {
+                PC.green("●")
+            } else {
+                PC.dim("○")
+            };
+            let label = if is_cursor {
+                PC.underline(&item.label)
+            } else {
+                item.label.clone()
+            };
+            let mut line = format!("{bar} {pointer} {marker} {label}");
+            if let Some(hint) = item.hint.as_deref().filter(|h| !h.is_empty()) {
+                let pad = (label_width + 2).saturating_sub(approx_string_width(&item.label));
+                line.push_str(&" ".repeat(pad.max(2)));
+                line.push_str(&PC.dim(hint));
+            }
+            lines.push(line);
+        }
+        let mut hidden: Vec<String> = Vec::new();
+        if window.start > 0 {
+            hidden.push(format!("↑ {} more", window.start));
+        }
+        if window.end < filtered.len() {
+            hidden.push(format!("↓ {} more", filtered.len() - window.end));
+        }
+        if !hidden.is_empty() {
+            lines.push(format!("{bar}  {}", PC.dim(&hidden.join("  "))));
+        }
+    }
+
+    let selected = selected_labels(frame.items, frame.is_selected);
+    if let Some(locked) = locked {
+        let mut count = format!("{} universal", locked.total());
+        if !selected.is_empty() {
+            count.push_str(&format!(" + {} selected", selected.len()));
+        }
+        lines.push(bar.clone());
+        lines.push(format!("{bar}  {}", PC.dim(&count)));
+    } else if !selected.is_empty() {
+        lines.push(bar.clone());
+        lines.push(format!(
+            "{bar}  {} {}",
+            PC.green("Selected:"),
+            format_list(&selected, 3)
+        ));
+    }
+    let footer = match frame.error {
+        Some(error) => PC.yellow(error),
+        None => PC.dim("↑↓ move · space toggle · ctrl+a all · enter confirm"),
+    };
+    lines.push(format!("{}  {footer}", paint("└")));
+    lines
+}
+
+/// Lines that replace the prompt once it is answered.
+pub fn multiselect_answer(
+    message: &str,
+    items: &[PromptItem],
+    locked: Option<&PromptLockedSection>,
+    is_selected: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    use crate::ui::color::PC;
+    let selected = format_list(&selected_labels(items, is_selected), 5);
+    let summary = match locked.filter(|l| !l.items.is_empty()) {
+        Some(locked) => {
+            let label = if locked.hidden_count > 0 {
+                let title = locked
+                    .title
+                    .split_once(" (")
+                    .map_or(locked.title.as_str(), |(title, _)| title);
+                format!("{title} ({})", locked.total())
+            } else {
+                let labels: Vec<String> = locked.items.iter().map(|i| i.label.clone()).collect();
+                format_list(&labels, 3)
+            };
+            if selected.is_empty() {
+                label
+            } else {
+                format!("{label} + {selected}")
+            }
+        }
+        None => selected,
+    };
+    vec![
+        format!("{}  {}", PC.green("◇"), PC.bold(message)),
+        format!("{}  {}", PC.gray("│"), PC.dim(&summary)),
+    ]
 }
 
 /// Searchable multiselect: typing filters, space toggles the cursor item,
@@ -698,201 +753,57 @@ fn multiselect_prompt(
     let mut cursor: usize = 0;
 
     let tty_window_start = std::cell::Cell::new(0usize);
-    let render = |selected: &[String], query: &str, cursor: usize| {
-        let tty = crate::ui::prompts::stdout_is_tty();
-        let mut lines: Vec<String> = Vec::new();
-        if tty {
-            lines.push(format!(
-                "{}  {}",
-                crate::ui::color::PC.cyan("◆"),
-                crate::ui::color::PC.bold(message)
-            ));
-        } else {
-            lines.push(format!("◇  {message}"));
-        }
-        if let Some(locked) = locked {
-            if !locked.items.is_empty() {
-                lines.push("│".to_string());
-                lines.push(format!(
-                    "│  ── {} ── always included ──────────────",
-                    locked.title
-                ));
-                for item in &locked.items {
-                    lines.push(format!("│    ● {}", item.label));
-                }
-                if locked.hidden_count > 0 {
-                    lines.push(format!("│    …and {} more", locked.hidden_count));
-                }
-                lines.push("│".to_string());
-                lines.push("│  ── Additional agents ─────────────────────────────".to_string());
-            }
-        }
-        if !query.is_empty() || true {
-            if tty {
-                lines.push(format!(
-                    "│  Search: {query}{}",
-                    crate::ui::color::PC.inverse(" ")
-                ));
-            } else {
-                lines.push(format!("│  Search: {query}"));
-            }
-            lines.push("│  ↑↓ move, space select, ctrl+a select all, enter confirm".to_string());
-            lines.push("│".to_string());
-        }
+    let mut error: Option<&str> = None;
+    let render = |selected: &[String], query: &str, cursor: usize, error: Option<&str>| {
         let filtered = filter_items(items, query);
-        if filtered.is_empty() {
-            let locked_matches: Vec<&PromptItem> = locked
-                .map(|l| filter_items(&l.items, query))
-                .unwrap_or_default();
-            if !query.is_empty() && !locked_matches.is_empty() {
-                let labels: Vec<&str> = locked_matches.iter().map(|i| i.label.as_str()).collect();
-                lines.push(format!("│  Already included: {}", labels.join(", ")));
-            } else {
-                lines.push("│  No matches found".to_string());
-            }
-        } else if tty && !filtered.iter().any(|i| i.group.is_some()) {
-            // Clack TTY viewport: 7 rows with scroll indicators.
+        // The terminal shows 7 rows at a time; a pipe gets every row.
+        let window = (crate::ui::prompts::stdout_is_tty()
+            && !filtered.iter().any(|i| i.group.is_some()))
+        .then(|| {
             const WINDOW: usize = 7;
-            let total = filtered.len();
-            let mut start = tty_window_start.get().min(total.saturating_sub(WINDOW));
+            let mut start = tty_window_start
+                .get()
+                .min(filtered.len().saturating_sub(WINDOW));
             if cursor < start {
                 start = cursor;
             } else if cursor >= start + WINDOW {
                 start = cursor + 1 - WINDOW;
             }
             tty_window_start.set(start);
-            if start > 0 {
-                lines.push(format!("│  ↑ {start} more"));
-            }
-            let end = (start + WINDOW).min(total);
-            for (index, item) in filtered.iter().enumerate().take(end).skip(start) {
-                let is_cursor = index == cursor;
-                let pointer = if is_cursor {
-                    crate::ui::color::PC.cyan("❯")
-                } else {
-                    " ".to_string()
-                };
-                let marker = if selected.contains(&item.value) {
-                    crate::ui::color::PC.green("●")
-                } else {
-                    crate::ui::color::PC.dim("○")
-                };
-                let label: std::borrow::Cow<str> = if is_cursor {
-                    crate::ui::color::PC.underline(&item.label).into()
-                } else {
-                    item.label.as_str().into()
-                };
-                let mut line = format!("│ {pointer} {marker} {label}");
-                if let Some(hint) = &item.hint {
-                    line.push_str(&crate::ui::color::PC.dim(&format!(" ({hint})")));
-                }
-                lines.push(line);
-            }
-            if end < total {
-                lines.push(format!("│  ↓ {} more", total - end));
-            }
-            lines.push("│".to_string());
-        } else {
-            // Group headings when any item carries a group.
-            let mut last_group: Option<&str> = None;
-            let has_groups = filtered.iter().any(|i| i.group.is_some());
-            for (index, item) in filtered.iter().enumerate() {
-                if has_groups {
-                    let group = item.group.as_deref().unwrap_or("Other");
-                    if last_group != Some(group) {
-                        lines.push(format!("│  {group}"));
-                        last_group = Some(group);
-                    }
-                }
-                let marker = if selected.contains(&item.value) {
-                    "●"
-                } else {
-                    "○"
-                };
-                let pointer = if index == cursor { "❯" } else { " " };
-                let mut line = format!("│ {pointer} {marker} {}", item.label);
-                if let Some(hint) = &item.hint {
-                    line.push_str(&format!(" ({hint})"));
-                }
-                lines.push(line);
-            }
-        }
-        // Selected summary footer.
-        let mut summary_labels: Vec<&str> = Vec::new();
-        if let Some(locked) = locked {
-            summary_labels.extend(locked.items.iter().map(|i| i.label.as_str()));
-        }
-        for item in items {
-            if selected.contains(&item.value) {
-                summary_labels.push(item.label.as_str());
-            }
-        }
-        if summary_labels.is_empty() {
-            lines.push("│  Selected: (none)".to_string());
-        } else if summary_labels.len() <= 3 {
-            lines.push(format!("│  Selected: {}", summary_labels.join(", ")));
-        } else {
-            lines.push(format!(
-                "│  Selected: {} +{} more",
-                summary_labels[..3].join(", "),
-                summary_labels.len() - 3
-            ));
-        }
-        lines.push("└".to_string());
-        if tty {
-            for line in lines.iter_mut().skip(1) {
-                if let Some(rest) = line.strip_prefix("│") {
-                    *line = format!("{}{rest}", crate::ui::color::PC.gray("│"));
-                } else if line == "└" {
-                    *line = crate::ui::color::PC.dim("└");
-                }
-                if let Some(pos) = line.find("Selected:") {
-                    *line = format!(
-                        "{}  {}{}",
-                        &line[..pos],
-                        crate::ui::color::PC.green("Selected:"),
-                        &line[pos + "Selected:".len()..]
-                    );
-                }
-            }
-        }
-        crate::ui::prompts::print_frame_tty(&lines);
+            start..(start + WINDOW).min(filtered.len())
+        });
+        crate::ui::prompts::print_frame_tty(&multiselect_frame(&MultiselectFrame {
+            message,
+            items,
+            locked,
+            is_selected: &|value| selected.iter().any(|v| v == value),
+            query,
+            cursor,
+            error,
+            window,
+        }));
     };
 
-    render(&selected, &query, cursor);
+    render(&selected, &query, cursor, error);
     loop {
         match prompt_read_key() {
             Key::Eof | Key::CtrlC | Key::Escape => exit_installation_cancelled(),
             Key::Enter => {
                 if required && selected.is_empty() && locked_values.is_empty() {
-                    render(&selected, &query, cursor);
+                    error = Some(SELECT_REQUIRED_MESSAGE);
+                    render(&selected, &query, cursor, error);
                     continue;
+                }
+                if crate::ui::prompts::stdout_is_tty() {
+                    crate::ui::prompts::finish_frame_tty(&multiselect_answer(
+                        message,
+                        items,
+                        locked,
+                        &|value| selected.iter().any(|v| v == value),
+                    ));
                 }
                 let mut result = locked_values;
                 result.extend(selected);
-                if crate::ui::prompts::stdout_is_tty() {
-                    let mut labels: Vec<&str> = Vec::new();
-                    if let Some(l) = locked {
-                        labels.extend(l.items.iter().map(|i| i.label.as_str()));
-                    }
-                    for item in items {
-                        if result.contains(&item.value) && !labels.contains(&item.label.as_str()) {
-                            labels.push(item.label.as_str());
-                        }
-                    }
-                    crate::ui::prompts::finish_frame_tty(&[
-                        format!(
-                            "{}  {}",
-                            crate::ui::color::PC.green("◇"),
-                            crate::ui::color::PC.bold(message)
-                        ),
-                        format!(
-                            "{}  {}",
-                            crate::ui::color::PC.gray("│"),
-                            crate::ui::color::PC.dim(&labels.join(", "))
-                        ),
-                    ]);
-                }
                 return result;
             }
             Key::Up => {
@@ -970,7 +881,8 @@ fn multiselect_prompt(
             Key::Char(_) => {}
             Key::Left | Key::Right | Key::Tab | Key::Other => {}
         }
-        render(&selected, &query, cursor);
+        error = None;
+        render(&selected, &query, cursor, error);
     }
 }
 
@@ -1715,11 +1627,15 @@ pub(crate) fn resolve_install_mode(
     Ok((mode, locked))
 }
 
-pub(crate) fn confirm_proceed_with(yes: Option<bool>, initial_value: Option<bool>) -> Result<bool> {
+pub(crate) fn confirm_proceed_with(
+    yes: Option<bool>,
+    initial_value: Option<bool>,
+    message: &str,
+) -> Result<bool> {
     if yes == Some(true) {
         return Ok(true);
     }
-    let confirmed = confirm_prompt("Proceed with installation?", initial_value.unwrap_or(true));
+    let confirmed = confirm_prompt(message, initial_value.unwrap_or(true));
     if !confirmed {
         exit_installation_cancelled();
     }
@@ -1794,12 +1710,14 @@ pub fn select_agents_interactive(
         }
     };
     let is_locked = |agent: AgentType| is_available(agent) && is_covered(agent);
-    let other_agents: Vec<AgentType> = get_agent_ids()
+    let mut other_agents: Vec<AgentType> = get_agent_ids()
         .into_iter()
         .filter(|agent| {
             !is_project_exclusive(*agent) && is_available(*agent) && !is_covered(*agent)
         })
         .collect();
+    // Detected agents first.
+    other_agents.sort_by_key(|agent| !installed_agents.contains(agent));
     let universal_agents: Vec<AgentType> = get_universal_agents()
         .into_iter()
         .filter(|a| is_locked(*a))
@@ -1823,14 +1741,12 @@ pub(crate) fn detect_agents_with_spinner(
 ) -> Result<Vec<AgentType>> {
     spinner_start("Loading agents…");
     let installed = detect_installed_agents(None)?;
-    let total = get_agent_ids().len();
     if installed.len() > 1 {
         let names: Vec<String> = installed.iter().map(|a| agent_display_name(*a)).collect();
         spinner_stop(&format!(
-            "Detected {} of {} supported agents: {}",
+            "Detected {} agents: {}",
             installed.len(),
-            total,
-            names.join(", ")
+            format_list(&names, 5)
         ));
     } else {
         spinner_clear();

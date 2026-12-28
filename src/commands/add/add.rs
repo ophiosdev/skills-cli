@@ -1,6 +1,7 @@
 use crate::commands::add::output::{
-    apply_results_gitignore, finish_add_install, log_auto_selected_skills, render_install_summary,
-    result_rows, show_skill_list, start_update_notice, SummaryItem,
+    apply_results_gitignore, finish_add_install, format_confirm_proceed_message,
+    log_auto_selected_skills, render_install_summary, result_rows, show_skill_list,
+    start_update_notice, SummaryItem,
 };
 use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
 use crate::diagnostics::{format_error, Diagnostic, Result};
@@ -568,11 +569,19 @@ fn run_add_inner(runner: &mut AddRunner, args: &[String]) -> i32 {
             let is_clone =
                 crate::diagnostics::GIT_CLONE_DIAGNOSTIC_CODES.contains(&error.code.as_str());
             if is_clone {
-                let fragment_hint = if error.code == "SKILLS_GIT_CLONE_FAILED"
-                    && crate::sources::git::is_missing_ref_error(&error.message)
+                let missing_ref = error.code == "SKILLS_GIT_CLONE_FAILED"
+                    && crate::sources::git::is_missing_ref_error(&error.message);
+                let missing_ref_hint = if missing_ref
                     && crate::sources::parser::has_github_root_fragment_ref(&source)
                 {
                     "The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part."
+                } else if missing_ref
+                    && crate::sources::parser::may_have_unencoded_ref_slash(
+                        &source,
+                        &Default::default(),
+                    )
+                {
+                    "Only the first path segment after /tree/ was treated as the Git ref. If the branch or tag name contains slashes, write each one as %2F, for example /tree/feature%2Flogin."
                 } else {
                     ""
                 };
@@ -581,8 +590,8 @@ fn run_add_inner(runner: &mut AddRunner, args: &[String]) -> i32 {
                     .lines()
                     .map(|line| crate::ui::color::PC.dim(line))
                     .collect();
-                if !fragment_hint.is_empty() {
-                    detail_lines.push(crate::ui::color::PC.dim(fragment_hint));
+                if !missing_ref_hint.is_empty() {
+                    detail_lines.push(crate::ui::color::PC.dim(missing_ref_hint));
                 }
                 diagnostic_detail(&detail_lines.join("\n"));
                 runner.show_tip();
@@ -592,10 +601,10 @@ fn run_add_inner(runner: &mut AddRunner, args: &[String]) -> i32 {
                     Some(format!(
                         "Failed to clone repository\n{}{}",
                         error.message,
-                        if fragment_hint.is_empty() {
+                        if missing_ref_hint.is_empty() {
                             String::new()
                         } else {
-                            format!("\n{fragment_hint}")
+                            format!("\n{missing_ref_hint}")
                         }
                     )),
                 )
@@ -1013,12 +1022,7 @@ fn run_add_main(
                 },
             })
             .collect();
-        let message = if has_groups {
-            "Select skills to install (space to toggle)"
-        } else {
-            "Select skills to install"
-        };
-        let picked = prompt_multiselect(message, &items, &[], None, true);
+        let picked = prompt_multiselect("Select skills to install", &items, &[], None, true);
         let mut seen_picked: std::collections::HashSet<usize> = std::collections::HashSet::new();
         selected_skills = picked
             .iter()
@@ -1215,6 +1219,7 @@ fn run_add_main(
     confirm_proceed_with(
         runner.options.yes,
         if has_flagged_risk { Some(false) } else { None },
+        &format_confirm_proceed_message(&plan, has_flagged_risk),
     )
     .map_err(FlowError::Diag)?;
 
@@ -1245,12 +1250,12 @@ fn run_add_main(
             targets: install_targets,
             mode: install_mode,
             cwd: Some(cwd.clone()),
+            create_missing_roots: Vec::new(),
         },
     );
     clear_placement_side_channels();
     let results = results.map_err(FlowError::Diag)?;
     spinner_stop("Installation complete");
-    out_line("");
 
     let successful: Vec<_> = results.iter().filter(|r| r.success).cloned().collect();
     let failed: Vec<_> = results.iter().filter(|r| !r.success).cloned().collect();

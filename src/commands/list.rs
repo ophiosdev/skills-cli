@@ -1,13 +1,15 @@
 use crate::agents::definitions::{get_agent, get_agent_ids};
-use crate::agents::installer::{list_installed_skills, InstalledSkill, ListInstalledOptions};
+use crate::agents::installer::{
+    get_canonical_skills_dir, list_installed_skills, InstalledSkill, ListInstalledOptions,
+};
 use crate::config::loader::{get_raw_config_value, load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::local::{get_locked_skill_state, read_local_lock, LocalSkillLockEntry};
 use crate::skills::list_state::ListLockEntry;
-use crate::skills::sanitize::{sanitize_metadata, sanitize_name};
+use crate::skills::sanitize::{sanitize_metadata, sanitize_name, strip_terminal_escapes};
 use crate::types::AgentType;
-use crate::ui::color::{color_enabled, DIM, PC, RESET};
-use crate::ui::format::{format_list, kebab_to_title, shorten_path};
+use crate::ui::color::{color_enabled, BOLD, CYAN, DIM, PC, RESET, YELLOW};
+use crate::ui::format::{format_display_path, format_list, kebab_to_title};
 use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -108,19 +110,6 @@ fn read_lock_or_warn(is_global: bool, cwd: &Path) -> Result<HashMap<String, List
                 Err(error)
             }
         }
-    }
-}
-
-fn char_len(s: &str) -> usize {
-    s.chars().count()
-}
-
-fn pad_to(s: &str, width: usize) -> String {
-    let len = char_len(s);
-    if len >= width {
-        s.to_string()
-    } else {
-        format!("{}{}", s, " ".repeat(width - len))
     }
 }
 
@@ -246,6 +235,7 @@ pub fn run_list(args: &[String]) -> Result<i32> {
                 "path": skill.canonical_path,
                 "scope": skill.scope,
                 "agents": agents,
+                "agentIds": skill.agents.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
                 "source": entry.as_ref().map(|e| e.source.clone()),
                 "sourceUrl": entry.as_ref().and_then(|e| e.source_url.clone()),
                 "sourceType": entry.as_ref().map(|e| e.source_type.clone()),
@@ -259,6 +249,7 @@ pub fn run_list(args: &[String]) -> Result<i32> {
                 "path": serde_json::Value::Null,
                 "scope": scope_name,
                 "agents": serde_json::json!([]),
+                "agentIds": serde_json::json!([]),
                 "source": entry.source,
                 "sourceUrl": entry.source_url,
                 "sourceType": entry.source_type,
@@ -308,18 +299,13 @@ pub fn run_list(args: &[String]) -> Result<i32> {
         }
     };
 
+    let canonical_dir = get_canonical_skills_dir(is_global, Some(&cwd));
+    let is_canonical =
+        |skill: &InstalledSkill| Path::new(&skill.canonical_path).parent() == Some(&canonical_dir);
+
     let print_skills = |skills: &[InstalledSkill], indent: bool| {
         let prefix = if indent { "  " } else { "" };
-        let max_name = skills
-            .iter()
-            .map(|s| char_len(&sanitize_metadata(&s.name)))
-            .max()
-            .unwrap_or(0);
-        let max_path = skills
-            .iter()
-            .map(|s| char_len(&shorten_path(Path::new(&s.canonical_path), &cwd)))
-            .max()
-            .unwrap_or(0);
+        let mut rows: Vec<(bool, String)> = Vec::new();
         for skill in skills {
             let lock_entry = get_lock_entry(&skill.name);
             let display_names: Vec<String> = skill
@@ -328,9 +314,9 @@ pub fn run_list(args: &[String]) -> Result<i32> {
                 .filter_map(|a| get_agent(*a).map(|c| c.display_name))
                 .collect();
             let agent_info = if display_names.is_empty() {
-                "not linked".to_string()
+                format!("{YELLOW}not linked{RESET}")
             } else {
-                format_list(&display_names, 5)
+                format_list(&display_names, 3)
             };
             let source_label = match &lock_entry {
                 Some(e) if !e.source.is_empty() => {
@@ -340,33 +326,53 @@ pub fn run_list(args: &[String]) -> Result<i32> {
                         renamed_label(&lock_entry)
                     )
                 }
-                _ => "untracked".to_string(),
+                _ => format!("{YELLOW}untracked{RESET}"),
             };
-            let modified_label = if status_of(skill) == "modified" {
-                "  modified (differs from the lock)"
+            let modified_badge = if status_of(skill) == "modified" {
+                format!("  {YELLOW}modified{RESET}")
             } else {
-                ""
+                String::new()
             };
-            let padded_name = pad_to(&sanitize_metadata(&skill.name), max_name);
-            let padded_path = pad_to(
-                &shorten_path(Path::new(&skill.canonical_path), &cwd),
-                max_path,
-            );
-            println!(
-                "{}{} {}\n{}  Agents: {}  Source: {}{}",
-                prefix,
-                PC.cyan(&padded_name),
-                PC.dim(&padded_path),
-                prefix,
-                agent_info,
-                source_label,
-                modified_label
-            );
+            let path_suffix = if is_canonical(skill) {
+                String::new()
+            } else {
+                let path = format_display_path(Path::new(&skill.canonical_path), &cwd);
+                format!("  {DIM}{path}{RESET}")
+            };
+            let agents_part = format!("{DIM}Agents:{RESET} {agent_info}");
+            let source_part = format!("{DIM}Source:{RESET} {source_label}");
+            let single_line = format!("{prefix}  {agents_part}  {DIM}·{RESET}  {source_part}");
+            let wrapped = strip_terminal_escapes(&single_line).encode_utf16().count() > 88;
+            let meta_block = if wrapped {
+                format!("{prefix}  {agents_part}\n{prefix}  {source_part}")
+            } else {
+                single_line
+            };
+            let name = sanitize_metadata(&skill.name);
+            rows.push((
+                wrapped,
+                format!("{prefix}{CYAN}{name}{RESET}{modified_badge}{path_suffix}\n{meta_block}"),
+            ));
+        }
+        let any_wrapped = rows.iter().any(|(wrapped, _)| *wrapped);
+        for (index, (_, text)) in rows.iter().enumerate() {
+            if any_wrapped && index > 0 {
+                println!();
+            }
+            println!("{text}");
         }
         println!();
     };
 
-    println!("{} Skills\n", scope_label);
+    let dir_header = if installed_skills.iter().any(is_canonical) {
+        format!(
+            "  {DIM}{}{RESET}",
+            format_display_path(&canonical_dir, &cwd)
+        )
+    } else {
+        String::new()
+    };
+    println!("{BOLD}{scope_label} Skills{RESET}{dir_header}\n");
 
     let mut grouped: HashMap<String, Vec<InstalledSkill>> = HashMap::new();
     let mut ungrouped: Vec<InstalledSkill> = Vec::new();
@@ -383,22 +389,22 @@ pub fn run_list(args: &[String]) -> Result<i32> {
         print_skills(&installed_skills, false);
     } else {
         for group in &group_names {
-            println!("{}", kebab_to_title(group));
+            println!("{BOLD}{}{RESET}", kebab_to_title(group));
             if let Some(skill_list) = grouped.get(group) {
                 print_skills(skill_list, true);
             }
         }
         if !ungrouped.is_empty() {
-            println!("General");
+            println!("{BOLD}General{RESET}");
             print_skills(&ungrouped, true);
         }
     }
 
     if !missing.is_empty() {
-        println!("Missing (in the lock file, not on disk)");
+        println!("{BOLD}Missing{RESET} {DIM}(not on disk){RESET}");
         for (name, entry) in &missing {
             println!(
-                "  {}  Source: {}{}",
+                "  {}  {DIM}Source:{RESET} {}{}",
                 PC.cyan(&sanitize_metadata(name)),
                 sanitize_metadata(&entry.source),
                 renamed_label(&Some(entry.clone()))

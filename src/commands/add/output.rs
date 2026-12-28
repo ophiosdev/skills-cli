@@ -9,18 +9,25 @@ use crate::agents::installer::{
 use crate::diagnostics::{warn, Diagnostic, Result};
 use crate::skills::pipeline::{note_exit_code, TargetInstallResult};
 use crate::skills::targets::{
-    clack_outro, diagnostic_detail, log_error, log_info, log_message, log_step, log_warn, out_line,
-    print_clack_note, target_display_name, target_key, InstallTarget,
+    clack_outro, format_rail_section, log_error, log_info, log_message, log_step, log_success,
+    log_warn, out_line, print_confirmation_note, target_display_name, target_key, InstallTarget,
 };
 use crate::types::{AgentType, InstallMode, Skill};
 use crate::ui::color::PC;
-use crate::ui::format::{format_list, kebab_to_title, shorten_path};
+use crate::ui::format::{
+    format_display_path, format_list, kebab_to_title, pluralize, shorten_path,
+};
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-pub const DONE_OUTRO: &str =
-    "Done!  Review skills before use; they run with full agent permissions.";
+pub fn done_outro() -> String {
+    format!(
+        "{}{}",
+        PC.green("Done!"),
+        PC.dim(" Review skills before use; they run with full agent permissions.")
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CategoryConflict {
@@ -101,16 +108,31 @@ fn skipped_dir_suffix() -> String {
     format!(" {}", PC.dim("(project directory not found)"))
 }
 
-type LabeledLine<'a> = (&'a str, &'a [String], &'a str);
+/// Label, label color, items, suffix.
+type LabeledLine<'a> = (&'a str, fn(&str) -> String, &'a [String], &'a str);
+
+const GREEN: fn(&str) -> String = |text| PC.green(text);
+const YELLOW: fn(&str) -> String = |text| PC.yellow(text);
+const DIM: fn(&str) -> String = |text| PC.dim(text);
 
 fn format_labeled_lines(rows: &[LabeledLine]) -> Vec<String> {
-    let mut out = Vec::new();
-    for (label, items, suffix) in rows {
-        if !items.is_empty() {
-            out.push(format!("  {label} {}{suffix}", format_list(items, 5)));
-        }
-    }
-    out
+    const MAX_SHOW: usize = 3;
+    rows.iter()
+        .filter(|(_, _, items, _)| !items.is_empty())
+        .map(|(label, color, items, suffix)| {
+            let count = if items.len() > MAX_SHOW {
+                PC.dim(&format!(" ({})", items.len()))
+            } else {
+                String::new()
+            };
+            format!(
+                "  {}{count}{} {}{suffix}",
+                color(label),
+                color(":"),
+                format_list(items, MAX_SHOW)
+            )
+        })
+        .collect()
 }
 
 fn agent_display_name(agent: AgentType) -> String {
@@ -260,32 +282,32 @@ pub fn build_target_summary_lines(
         .map(|t| t.agent)
         .collect();
     let (universal, symlinked) = split_agents_by_canonical(&root_agents, is_global);
-    let mode_label = PC.dim(if install_mode == InstallMode::Symlink {
-        "symlink →"
+    let mode_label = if install_mode == InstallMode::Symlink {
+        "symlink"
     } else {
-        "copy →"
-    });
+        "copy"
+    };
     let subagent_names: Vec<String> = targets
         .iter()
         .filter(|t| t.subagent.is_some())
         .map(|t| target_display_name(t))
         .collect();
-    let copy_label = PC.dim("copy →");
     format_labeled_lines(&[
-        (&PC.green("universal:"), &universal, ""),
-        (&mode_label, &symlinked, ""),
-        (&copy_label, &subagent_names, ""),
+        ("universal", GREEN, &universal, ""),
+        (mode_label, DIM, &symlinked, ""),
+        ("copy", DIM, &subagent_names, ""),
     ])
 }
 
-pub fn build_summary_path_lines(
+/// Distinct destination folders of one skill, in target order.
+fn dest_paths(
     skill_name: &str,
     targets: &[InstallTarget],
     install_mode: InstallMode,
     is_global: bool,
     cwd: &Path,
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
     for target in targets {
         let opts = InstallOptions {
             global: is_global,
@@ -305,12 +327,98 @@ pub fn build_summary_path_lines(
         } else {
             get_canonical_path(skill_name, &opts)
         };
-        let line = PC.cyan(&shorten_path(&dest, cwd));
-        if !out.contains(&line) {
-            out.push(line);
+        if !out.contains(&dest) {
+            out.push(dest);
         }
     }
     out
+}
+
+pub fn build_summary_path_lines(
+    skill_name: &str,
+    targets: &[InstallTarget],
+    install_mode: InstallMode,
+    is_global: bool,
+    cwd: &Path,
+) -> Vec<String> {
+    let mut lines: Vec<String> = dest_paths(skill_name, targets, install_mode, is_global, cwd)
+        .iter()
+        .map(|dest| PC.cyan(&shorten_path(dest, cwd)))
+        .collect();
+    if lines.len() > 4 {
+        let more = PC.dim(&format!("… +{} more paths", lines.len() - 3));
+        lines.truncate(3);
+        lines.push(more);
+    }
+    lines
+}
+
+/// The lines every group has in common, when there are several equal groups.
+fn common_lines(groups: &[&Vec<String>]) -> Option<Vec<String>> {
+    let first = *groups.first()?;
+    (groups.len() > 1 && !first.is_empty() && groups.iter().all(|lines| *lines == first))
+        .then(|| first.clone())
+}
+
+fn count_overwritten_skills(plan: &InstallPlan) -> usize {
+    plan.overwrite_status
+        .iter()
+        .filter(|(skill_name, by_target)| {
+            let conflicts = plan.category_conflicts.get(*skill_name);
+            by_target.iter().any(|(key, overwrites)| {
+                *overwrites && !conflicts.is_some_and(|m| m.contains_key(key))
+            })
+        })
+        .count()
+}
+
+pub fn format_confirm_proceed_message(plan: &InstallPlan, has_flagged_risk: bool) -> String {
+    if has_flagged_risk {
+        return "Security findings flagged above. Proceed with installation anyway?".to_string();
+    }
+    match count_overwritten_skills(plan) {
+        0 => "Proceed with installation?".to_string(),
+        count => format!(
+            "Proceed with installation? ({} will be overwritten)",
+            pluralize(count, "existing skill")
+        ),
+    }
+}
+
+/// Entries grouped by folder label, both in first-seen order.
+fn push_by_dir<T>(by_dir: &mut Vec<(String, Vec<T>)>, dir: String, entry: T) {
+    match by_dir.iter_mut().find(|(label, _)| *label == dir) {
+        Some((_, bucket)) => bucket.push(entry),
+        None => by_dir.push((dir, vec![entry])),
+    }
+}
+
+/// Folder and leaf name of a skill path, as shown in the summary tree.
+fn split_display_path(path: &Path, cwd: &Path) -> (String, String) {
+    (
+        path.parent()
+            .map(|dir| format_display_path(dir, cwd))
+            .unwrap_or_default(),
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+/// Dimmed plugin title aligned after the longest leaf name.
+fn plugin_suffix(plugin: Option<&str>, leaf: &str, max_leaf_width: usize) -> String {
+    plugin.map_or_else(String::new, |plugin| {
+        let gap = (max_leaf_width + 2).saturating_sub(leaf.chars().count());
+        format!(
+            "{}{}",
+            " ".repeat(gap.max(2)),
+            PC.dim(&kebab_to_title(plugin))
+        )
+    })
+}
+
+fn max_width<'a>(names: impl Iterator<Item = &'a String>) -> usize {
+    names.map(|name| name.chars().count()).max().unwrap_or(0)
 }
 
 fn group_items<'a, T>(
@@ -353,25 +461,17 @@ fn group_items_multi<'a, T>(
     (groups, ungrouped)
 }
 
-fn push_by_plugin_lines<T>(
-    lines: &mut Vec<String>,
-    items: &[T],
-    plugin_of: impl Fn(&T) -> Option<&str>,
-    render_group: &mut dyn FnMut(&mut Vec<String>, &[&T]),
-) {
+/// Items ordered by plugin group, ungrouped ones last.
+fn order_by_plugin<'a, T>(
+    items: &'a [T],
+    plugin_of: impl Fn(&'a T) -> Option<&'a str>,
+) -> Vec<&'a T> {
     let (groups, ungrouped) = group_items(items, plugin_of);
-    for (title, group) in &groups {
-        lines.push(String::new());
-        lines.push(PC.bold(title));
-        render_group(lines, group);
-    }
-    if !ungrouped.is_empty() {
-        if !groups.is_empty() {
-            lines.push(String::new());
-            lines.push(PC.bold("General"));
-        }
-        render_group(lines, &ungrouped);
-    }
+    groups
+        .into_iter()
+        .flat_map(|(_, group)| group)
+        .chain(ungrouped)
+        .collect()
 }
 
 pub fn render_install_summary(
@@ -383,83 +483,149 @@ pub fn render_install_summary(
     interactive: bool,
     by_plugin: bool,
 ) -> InstallPlan {
-    let skill_names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
-    let plan = check_install_plan(&skill_names, targets, is_global);
-    let mut summary_lines: Vec<String> = Vec::new();
-
-    let render_items = |lines: &mut Vec<String>, group: &[&SummaryItem]| {
-        for item in group {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.extend(build_summary_path_lines(
-                &item.name,
-                targets,
-                install_mode,
-                is_global,
-                cwd,
-            ));
-            let conflicts_for_skill = plan.category_conflicts.get(&item.name);
-            let overwrites_for_skill = plan.overwrite_status.get(&item.name);
-            let planned_targets: Vec<&InstallTarget> = targets
-                .iter()
-                .filter(|t| !conflicts_for_skill.is_some_and(|m| m.contains_key(&target_key(t))))
-                .collect();
-            let agent_lines = build_target_summary_lines(&planned_targets, install_mode, is_global);
-            let overwriting: Vec<String> = planned_targets
-                .iter()
-                .filter(|t| {
-                    overwrites_for_skill
-                        .is_some_and(|m| m.get(&target_key(t)).copied().unwrap_or(false))
-                })
-                .map(|t| target_display_name(t))
-                .collect();
-            lines.extend(agent_lines);
-            lines.extend(item.extra.iter().cloned());
-            lines.extend(format_labeled_lines(&[(
-                &PC.yellow("overwrites:"),
-                &overwriting,
-                "",
-            )]));
-            for target in targets {
-                if let Some(conflict) = conflicts_for_skill.and_then(|m| m.get(&target_key(target)))
-                {
-                    lines.push(category_conflict_line(
-                        &target_display_name(target),
-                        conflict,
-                    ));
-                }
-            }
-        }
-    };
-
-    if by_plugin {
-        let mut render = |lines: &mut Vec<String>, group: &[&SummaryItem]| {
-            render_items(lines, group);
-        };
-        push_by_plugin_lines(
-            &mut summary_lines,
-            items,
-            |item: &SummaryItem| item.plugin_name.as_deref(),
-            &mut render,
-        );
-    } else {
-        let refs: Vec<&SummaryItem> = items.iter().collect();
-        render_items(&mut summary_lines, &refs);
-    }
-
-    out_line("");
-    print_note(
-        &summary_lines.join("\n"),
-        "Installation Summary",
-        interactive,
-    );
+    let (plan, lines) =
+        build_install_summary(items, targets, install_mode, is_global, cwd, by_plugin);
+    print_confirmation_note(&lines.join("\n"), "Installation Summary", interactive);
+    let _ = std::io::stdout().flush();
     plan
 }
 
-fn print_note(message: &str, title: &str, required: bool) {
-    print_clack_note(message, title, required);
-    let _ = std::io::stdout().flush();
+/// The install plan and the summary tree that describes it.
+pub fn build_install_summary(
+    items: &[SummaryItem],
+    targets: &[InstallTarget],
+    install_mode: InstallMode,
+    is_global: bool,
+    cwd: &Path,
+    by_plugin: bool,
+) -> (InstallPlan, Vec<String>) {
+    struct TreeEntry<'a> {
+        leaf: String,
+        extra_paths: Vec<String>,
+        plugin: Option<&'a str>,
+        details: Vec<String>,
+    }
+
+    let skill_names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+    let plan = check_install_plan(&skill_names, targets, is_global);
+    let ordered: Vec<&SummaryItem> = if by_plugin {
+        order_by_plugin(items, |item: &SummaryItem| item.plugin_name.as_deref())
+    } else {
+        items.iter().collect()
+    };
+
+    let planned: Vec<(Vec<&InstallTarget>, Vec<String>)> = ordered
+        .iter()
+        .map(|item| {
+            let conflicts = plan.category_conflicts.get(&item.name);
+            let planned_targets: Vec<&InstallTarget> = targets
+                .iter()
+                .filter(|t| !conflicts.is_some_and(|m| m.contains_key(&target_key(t))))
+                .collect();
+            let lines = build_target_summary_lines(&planned_targets, install_mode, is_global);
+            (planned_targets, lines)
+        })
+        .collect();
+
+    // Agent lines that apply to every skill are shown once, below the tree.
+    let shared_agent_lines = match (ordered.as_slice(), planned.as_slice()) {
+        ([item], [(_, lines)]) => {
+            let has_conflict = plan
+                .category_conflicts
+                .get(&item.name)
+                .is_some_and(|m| !m.is_empty());
+            let overwrites = plan
+                .overwrite_status
+                .get(&item.name)
+                .is_some_and(|m| m.values().any(|overwrites| *overwrites));
+            (!lines.is_empty() && !has_conflict && !overwrites).then(|| lines.clone())
+        }
+        _ => common_lines(&planned.iter().map(|(_, lines)| lines).collect::<Vec<_>>()),
+    };
+
+    let mut by_dir: Vec<(String, Vec<TreeEntry>)> = Vec::new();
+    for (item, (planned_targets, agent_lines)) in ordered.iter().zip(&planned) {
+        let paths = dest_paths(&item.name, targets, install_mode, is_global, cwd);
+        let (dir, leaf) = match paths.first() {
+            Some(path) => split_display_path(path, cwd),
+            None => (String::new(), item.name.clone()),
+        };
+        let conflicts = plan.category_conflicts.get(&item.name);
+        let overwrites = plan.overwrite_status.get(&item.name);
+        let overwriting: Vec<String> = planned_targets
+            .iter()
+            .filter(|t| overwrites.is_some_and(|m| m.get(&target_key(t)) == Some(&true)))
+            .map(|t| target_display_name(t))
+            .collect();
+
+        let mut details = Vec::new();
+        if shared_agent_lines.is_none() {
+            details.extend(agent_lines.iter().cloned());
+        }
+        details.extend(item.extra.iter().cloned());
+        details.extend(format_labeled_lines(&[(
+            "overwrites",
+            YELLOW,
+            &overwriting,
+            "",
+        )]));
+        for target in targets {
+            if let Some(conflict) = conflicts.and_then(|m| m.get(&target_key(target))) {
+                details.push(category_conflict_line(
+                    &target_display_name(target),
+                    conflict,
+                ));
+            }
+        }
+        let entry = TreeEntry {
+            leaf,
+            extra_paths: paths
+                .iter()
+                .skip(1)
+                .map(|path| format_display_path(path, cwd))
+                .collect(),
+            plugin: item.plugin_name.as_deref().filter(|_| by_plugin),
+            details,
+        };
+        push_by_dir(&mut by_dir, dir, entry);
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for (dir_index, (dir, entries)) in by_dir.iter().enumerate() {
+        if dir_index > 0 {
+            lines.push(String::new());
+        }
+        if !dir.is_empty() {
+            lines.push(PC.dim(dir));
+        }
+        let max_leaf_width = max_width(entries.iter().map(|entry| &entry.leaf));
+        for (index, entry) in entries.iter().enumerate() {
+            if index > 0 && (shared_agent_lines.is_none() || !entry.details.is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!(
+                "  {}{}",
+                PC.cyan(&entry.leaf),
+                plugin_suffix(entry.plugin, &entry.leaf, max_leaf_width)
+            ));
+            let extra = &entry.extra_paths;
+            let shown = if extra.len() <= 3 { extra.len() } else { 2 };
+            for path in &extra[..shown] {
+                lines.push(format!("    {}", PC.dim(&format!("+ {path}"))));
+            }
+            if extra.len() > shown {
+                let more = format!("… +{} more paths", extra.len() - shown);
+                lines.push(format!("    {}", PC.dim(&more)));
+            }
+            lines.extend(entry.details.iter().map(|line| format!("  {line}")));
+        }
+    }
+    if let Some(shared) = shared_agent_lines {
+        lines.push(String::new());
+        lines.extend(shared.iter().map(|line| line.trim_start().to_string()));
+    }
+
+    (plan, lines)
 }
 
 pub fn build_copy_result_lines(
@@ -482,13 +648,25 @@ pub fn build_copy_result_lines(
         }
         let short_path = shorten_path(Path::new(&result.path), cwd);
         if !seen_paths.contains(&short_path) {
-            seen_paths.push(short_path.clone());
-            lines.push(format!("  {} {short_path}", PC.dim("→")));
+            seen_paths.push(short_path);
         }
+    }
+    let shown = if seen_paths.len() <= 4 {
+        seen_paths.len()
+    } else {
+        3
+    };
+    for short_path in &seen_paths[..shown] {
+        lines.push(format!("  {} {short_path}", PC.dim("→")));
+    }
+    if seen_paths.len() > shown {
+        let more = format!("… +{} more paths", seen_paths.len() - shown);
+        lines.push(format!("  {}", PC.dim(&more)));
     }
     let suffix = skipped_dir_suffix();
     lines.extend(format_labeled_lines(&[(
-        &PC.yellow("skipped:"),
+        "skipped",
+        YELLOW,
         &skipped_agents,
         &suffix,
     )]));
@@ -499,8 +677,14 @@ pub fn build_result_lines(
     results: &[&InstallResultRow],
     target_agents: &[AgentType],
     is_global: bool,
+    failed_agents: &HashSet<&str>,
 ) -> Vec<String> {
     let (universal, symlinked) = split_agents_by_canonical(target_agents, is_global);
+    let installed_universal: Vec<String> = universal
+        .iter()
+        .filter(|name| !failed_agents.contains(name.as_str()))
+        .cloned()
+        .collect();
     let symlinked_agents: Vec<String> = results
         .iter()
         .filter(|r| !r.symlink_failed && !r.skipped && !universal.contains(&r.agent))
@@ -522,10 +706,10 @@ pub fn build_result_lines(
         .collect();
     let suffix = skipped_dir_suffix();
     format_labeled_lines(&[
-        (&PC.green("universal:"), &universal, ""),
-        (&PC.dim("symlinked:"), &symlinked_agents, ""),
-        (&PC.yellow("copied:"), &copied_agents, ""),
-        (&PC.yellow("skipped:"), &skipped_agents, &suffix),
+        ("universal", GREEN, &installed_universal, ""),
+        ("symlinked", DIM, &symlinked_agents, ""),
+        ("copied", YELLOW, &copied_agents, ""),
+        ("skipped", YELLOW, &skipped_agents, &suffix),
     ])
 }
 
@@ -638,6 +822,123 @@ pub fn push_by_plugin(map: &mut HashMap<Option<String>, Vec<Skill>>, skill: &Ski
     }
 }
 
+/// The tree of installed skills below the `Installed N skills` title. Empty
+/// when no result succeeded.
+pub fn build_install_result_lines(
+    results: &[InstallResultRow],
+    target_agents: &[AgentType],
+    is_global: bool,
+    cwd: &Path,
+) -> Vec<String> {
+    let successful: Vec<&InstallResultRow> = results.iter().filter(|r| r.success).collect();
+    let failed: Vec<&InstallResultRow> = results.iter().filter(|r| !r.success).collect();
+    // One entry per skill drives the tree: its first result that names a
+    // canonical folder, else its first result.
+    let mut skill_order: Vec<&str> = Vec::new();
+    let mut by_skill: HashMap<&str, Vec<&InstallResultRow>> = HashMap::new();
+    for r in &successful {
+        let rows = by_skill.entry(r.skill.as_str()).or_default();
+        if rows.is_empty() {
+            skill_order.push(r.skill.as_str());
+        }
+        rows.push(r);
+    }
+    let representatives: Vec<InstallResultRow> = skill_order
+        .iter()
+        .map(|skill| {
+            let rows = &by_skill[skill];
+            let row = rows
+                .iter()
+                .find(|r| r.canonical_path.is_some())
+                .unwrap_or(&rows[0]);
+            (*row).clone()
+        })
+        .collect();
+
+    let symlink_details: Vec<(&str, Vec<String>)> = representatives
+        .iter()
+        .filter(|r| r.mode != "copy")
+        .map(|r| {
+            let failed_agents: HashSet<&str> = failed
+                .iter()
+                .filter(|f| f.skill == r.skill)
+                .map(|f| f.agent.as_str())
+                .collect();
+            let rows = &by_skill[r.skill.as_str()];
+            (
+                r.skill.as_str(),
+                build_result_lines(rows, target_agents, is_global, &failed_agents),
+            )
+        })
+        .collect();
+    let shared_details = if symlink_details.len() == representatives.len() {
+        common_lines(&symlink_details.iter().map(|(_, l)| l).collect::<Vec<_>>())
+    } else {
+        None
+    };
+
+    let mut by_dir: Vec<(String, Vec<(String, &InstallResultRow)>)> = Vec::new();
+    let mut copied: Vec<&InstallResultRow> = Vec::new();
+    for row in order_by_plugin(&representatives, |r: &InstallResultRow| {
+        r.plugin_name.as_deref()
+    }) {
+        if row.mode == "copy" {
+            copied.push(row);
+            continue;
+        }
+        let (dir, leaf) = match &row.canonical_path {
+            Some(path) => split_display_path(Path::new(path), cwd),
+            None => (String::new(), row.skill.clone()),
+        };
+        push_by_dir(&mut by_dir, dir, (leaf, row));
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for (dir, entries) in &by_dir {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        if !dir.is_empty() {
+            lines.push(PC.dim(dir));
+        }
+        let max_leaf_width = max_width(entries.iter().map(|(leaf, _)| leaf));
+        for (index, (leaf, row)) in entries.iter().enumerate() {
+            if index > 0 && shared_details.is_none() {
+                lines.push(String::new());
+            }
+            let suffix = plugin_suffix(row.plugin_name.as_deref(), leaf, max_leaf_width);
+            lines.push(format!("  {} {leaf}{suffix}", PC.green("✓")));
+            if shared_details.is_none() {
+                let details = symlink_details
+                    .iter()
+                    .find(|(skill, _)| *skill == row.skill);
+                for line in details.map_or(&[][..], |(_, lines)| lines.as_slice()) {
+                    lines.push(format!("  {line}"));
+                }
+            }
+        }
+    }
+    for row in copied {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        let rows: Vec<CopyResultRow> = by_skill[row.skill.as_str()]
+            .iter()
+            .map(|r| CopyResultRow {
+                agent: r.agent.clone(),
+                path: r.path.clone(),
+                skip_reason: r.skip_reason.clone(),
+            })
+            .collect();
+        lines.extend(build_copy_result_lines(&row.skill, &rows, cwd));
+    }
+    if let Some(shared) = shared_details {
+        lines.push(String::new());
+        lines.extend(shared.iter().map(|line| line.trim_start().to_string()));
+    }
+    lines
+}
+
 pub fn report_install_results(
     results: &[InstallResultRow],
     target_agents: &[AgentType],
@@ -648,97 +949,54 @@ pub fn report_install_results(
     let failed: Vec<&InstallResultRow> = results.iter().filter(|r| !r.success).collect();
 
     if !successful.is_empty() {
-        // One entry per skill (its first result) drives plugin grouping.
-        let mut skill_order: Vec<&str> = Vec::new();
-        let mut seen_skills: HashSet<&str> = HashSet::new();
-        let mut representatives: Vec<&InstallResultRow> = Vec::new();
-        for r in &successful {
-            if seen_skills.insert(r.skill.as_str()) {
-                skill_order.push(r.skill.as_str());
-                representatives.push(r);
-            }
-        }
-        let mut by_skill: HashMap<&str, Vec<&InstallResultRow>> = HashMap::new();
-        for r in &successful {
-            by_skill.entry(r.skill.as_str()).or_default().push(r);
-        }
-
-        let mut result_lines: Vec<String> = Vec::new();
-        let by_skill_ref = &by_skill;
-        let mut render = |lines: &mut Vec<String>, group: &[&InstallResultRow]| {
-            for first in group {
-                let skill_results = &by_skill_ref[first.skill.as_str()];
-                if first.mode == "copy" {
-                    let rows: Vec<CopyResultRow> = skill_results
-                        .iter()
-                        .map(|r| CopyResultRow {
-                            agent: r.agent.clone(),
-                            path: r.path.clone(),
-                            skip_reason: r.skip_reason.clone(),
-                        })
-                        .collect();
-                    lines.extend(build_copy_result_lines(&first.skill, &rows, cwd));
-                } else {
-                    let display_path: std::borrow::Cow<str> = match &first.canonical_path {
-                        Some(canonical) => shorten_path(Path::new(canonical), cwd).into(),
-                        None => first.skill.as_str().into(),
-                    };
-                    lines.push(format!("{} {display_path}", PC.green("✓")));
-                    lines.extend(build_result_lines(skill_results, target_agents, is_global));
-                }
-            }
-        };
-        let reps_owned: Vec<InstallResultRow> =
-            representatives.iter().map(|r| (*r).clone()).collect();
-        push_by_plugin_lines(
-            &mut result_lines,
-            &reps_owned,
-            |r: &InstallResultRow| r.plugin_name.as_deref(),
-            &mut render,
-        );
-
+        let lines = build_install_result_lines(results, target_agents, is_global, cwd);
+        let installed: HashSet<&str> = successful.iter().map(|r| r.skill.as_str()).collect();
         let title = PC.green(&format!(
-            "Installed {} skill{}",
-            skill_order.len(),
-            if skill_order.len() != 1 { "s" } else { "" }
+            "Installed {}",
+            pluralize(installed.len(), "skill")
         ));
-        print_clack_note(&result_lines.join("\n"), &title, false);
+        log_success(&format_rail_section(&title, &lines.join("\n")));
         let _ = std::io::stdout().flush();
 
-        let symlink_failures: Vec<&InstallResultRow> = successful
-            .iter()
-            .copied()
-            .filter(|r| r.mode == "symlink" && r.symlink_failed)
-            .collect();
+        let mut symlink_failures: Vec<String> = Vec::new();
+        for r in &successful {
+            if r.mode == "symlink" && r.symlink_failed && !symlink_failures.contains(&r.agent) {
+                symlink_failures.push(r.agent.clone());
+            }
+        }
         if !symlink_failures.is_empty() {
-            let names: Vec<String> = symlink_failures.iter().map(|r| r.agent.clone()).collect();
-            log_warn(&PC.yellow(&format!("Symlinks failed for: {}", format_list(&names, 5))));
-            diagnostic_detail(&PC.dim(
-                "  Files were copied instead. On Windows, enable Developer Mode for symlink support.",
+            log_warn(&format!(
+                "{}\n{}",
+                PC.yellow(&format!(
+                    "Symlinks failed for: {}",
+                    format_list(&symlink_failures, 5)
+                )),
+                PC.dim(
+                    "Files were copied instead. On Windows, enable Developer Mode for symlink support."
+                )
             ));
         }
     }
 
     if !failed.is_empty() {
-        out_line("");
-        log_error(&PC.red(&format!("Failed to install {}", failed.len())));
-        for result in &failed {
-            diagnostic_detail(&format!(
-                "  {} {} → {}: {}",
+        let mut lines = vec![PC.red(&format!("Failed to install {}", failed.len()))];
+        lines.extend(failed.iter().map(|result| {
+            format!(
+                "{} {} → {}: {}",
                 PC.red("✗"),
                 result.skill,
                 result.agent,
                 PC.dim(result.error.as_deref().unwrap_or(""))
-            ));
-        }
+            )
+        }));
+        log_error(&lines.join("\n"));
         note_exit_code(1);
     }
 }
 
 pub fn print_done(update_notice: Option<String>) {
     print_update_notice(update_notice);
-    out_line("");
-    clack_outro(DONE_OUTRO);
+    clack_outro(&done_outro());
 }
 
 pub fn finish_add_install(

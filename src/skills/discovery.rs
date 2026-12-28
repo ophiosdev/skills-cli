@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const CONTAINER_SKIP_DIRS: &[&str] = &["node_modules", ".git", "__pycache__"];
-const SKIP_DIRS: &[&str] = &["node_modules", ".git", "__pycache__", "dist", "build"];
+pub const FALLBACK_SKIP_DIRS: &[&str] = &["node_modules", ".git", "__pycache__", "dist", "build"];
 const STANDARD_SKILL_DIRS: &[&str] = &[
     "skills",
     "skills/.curated",
@@ -1525,7 +1525,7 @@ impl<'a> DiscoverCtx<'a> {
             out.push(contained);
         }
         for entry in &entries {
-            if entry.is_dir && !SKIP_DIRS.contains(&entry.name.as_str()) {
+            if entry.is_dir && !FALLBACK_SKIP_DIRS.contains(&entry.name.as_str()) {
                 out.extend(self.find_skill_dirs(&dir.join(&entry.name), depth + 1, max_depth));
             }
         }

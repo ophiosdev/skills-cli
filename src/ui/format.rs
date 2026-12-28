@@ -28,6 +28,26 @@ pub fn shorten_path(full_path: &Path, cwd: &Path) -> String {
     full_path.display().to_string()
 }
 
+/// Like `shorten_path`, but omits the leading `./` for project-relative
+/// paths (e.g. `.agents/skills`).
+pub fn format_display_path(full_path: &Path, cwd: &Path) -> String {
+    let shortened = shorten_path(full_path, cwd);
+    match shortened.strip_prefix("./") {
+        Some(rest) => rest.to_string(),
+        None => shortened,
+    }
+}
+
+/// `1 skill`, `2 skills`.
+pub fn pluralize(count: usize, singular: &str) -> String {
+    pluralize_as(count, singular, &format!("{singular}s"))
+}
+
+/// `pluralize` for words that do not just take an `s`.
+pub fn pluralize_as(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
 fn join_display(prefix: &str, rest: &Path) -> String {
     if rest.as_os_str().is_empty() {
         prefix.to_string()

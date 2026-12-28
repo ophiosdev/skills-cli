@@ -630,7 +630,7 @@ pub fn prepare_notion_skill_source(page_id: &str) -> Result<PreparedNotionSkillS
     })
 }
 
-fn mkdtemp_prefix(prefix: &str) -> Result<PathBuf> {
+pub(crate) fn mkdtemp_prefix(prefix: &str) -> Result<PathBuf> {
     let base = std::env::temp_dir();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

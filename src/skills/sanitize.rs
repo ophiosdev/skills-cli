@@ -182,7 +182,7 @@ fn compose_pair(a: char, b: char) -> Option<char> {
 }
 
 /// NFC normalization via canonical ordering and composition.
-fn nfc(s: &str) -> String {
+pub(crate) fn nfc(s: &str) -> String {
     let mut chars: Vec<char> = s.chars().collect();
     let mut i = 1usize;
     while i < chars.len() {
@@ -229,7 +229,7 @@ fn nfc(s: &str) -> String {
 }
 
 /// Upstream lowercasing (Unicode default casing, incl. final-sigma rule).
-fn lowercase_js(s: &str) -> String {
+pub(crate) fn lowercase_js(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     for (idx, &c) in chars.iter().enumerate() {

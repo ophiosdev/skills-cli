@@ -4,9 +4,9 @@
 
 use crate::commands::add::add::AddOptions;
 use crate::commands::add::output::{
-    apply_add_gitignore, apply_results_gitignore, finish_add_install, log_auto_selected_skills,
-    print_done, render_install_summary, result_rows, show_skill_list, start_update_notice,
-    SummaryItem,
+    apply_add_gitignore, apply_results_gitignore, finish_add_install,
+    format_confirm_proceed_message, log_auto_selected_skills, print_done, render_install_summary,
+    result_rows, show_skill_list, start_update_notice, SummaryItem,
 };
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::global::get_skill_lock_path;
@@ -266,6 +266,7 @@ fn install_pack_pointer_skills(
         targets: targets.to_vec(),
         mode,
         cwd: None,
+        create_missing_roots: Vec::new(),
     };
 
     let mut summary_lines: Vec<String> = Vec::new();
@@ -750,13 +751,18 @@ pub fn handle_well_known_skills(
         .map(|s| (s.name.clone(), Some(s.name.clone())))
         .collect();
     let update_notice = start_update_notice(install_globally, &installing);
+    let config_mode = options
+        .config
+        .as_ref()
+        .and_then(|c| crate::config::loader::get_raw_config_value(c, "mode"))
+        .and_then(|v| v.as_str().map(|s| s.to_string()));
     let (install_mode, locked_mode) = resolve_install_mode(
         &install_targets,
         install_globally,
         options.copy,
-        None,
+        options.symlink,
         options.yes == Some(true),
-        None,
+        config_mode.as_deref(),
     )?;
 
     let summary_items: Vec<SummaryItem> = selected_skills
@@ -796,7 +802,11 @@ pub fn handle_well_known_skills(
         false,
     );
 
-    confirm_proceed_with(options.yes, None)?;
+    confirm_proceed_with(
+        options.yes,
+        None,
+        &format_confirm_proceed_message(&plan, false),
+    )?;
 
     let should_update_gitignore = match options.gitignore {
         Some(value) => value,
@@ -910,6 +920,7 @@ pub fn handle_well_known_skills(
             targets: install_targets,
             mode: install_mode,
             cwd: Some(cwd.clone()),
+            create_missing_roots: Vec::new(),
         },
     );
     clear_placement_side_channels();

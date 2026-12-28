@@ -61,83 +61,57 @@ fn show_logo() {
     }
 }
 
+/// `(command, argument, description)` rows of the banner, by group.
+const BANNER_GROUPS: &[&[(&str, &str, &str)]] = &[
+    &[
+        ("add", "<package>", "Add a new skill"),
+        ("use", "<package>@<skill>", "Use a skill without installing"),
+        ("remove", "", "Remove installed skills"),
+        ("list", "", "List installed skills"),
+        ("find", "[query]", "Search for skills"),
+    ],
+    &[
+        ("update", "", "Update installed skills"),
+        (
+            "migrate",
+            "",
+            "Migrate legacy agent skills to .agents/skills",
+        ),
+    ],
+    &[
+        ("install", "", "Restore from skills-lock.json"),
+        ("init", "[name]", "Create a new skill"),
+        ("sync", "", "Sync skills from node_modules"),
+        ("config", "", "View and edit YAML configuration"),
+    ],
+];
+
 fn show_banner() {
+    let row_width = |command: &str, arg: &str| {
+        let arg_width = if arg.is_empty() { 0 } else { arg.len() + 1 };
+        "skills ".len() + command.len() + arg_width
+    };
+    let width = BANNER_GROUPS
+        .iter()
+        .flat_map(|group| group.iter())
+        .map(|(command, arg, _)| row_width(command, arg))
+        .max()
+        .unwrap_or(0);
+
     show_logo();
     println!();
     println!("{}", dim("The open agent skills ecosystem"));
-    println!();
-    println!(
-        "  {} {} {}        {}",
-        dim("$"),
-        text("skills add"),
-        dim("<package>"),
-        dim("Add a new skill")
-    );
-    println!(
-        "  {} {} {} {}",
-        dim("$"),
-        text("skills use"),
-        dim("<package>@<skill>"),
-        dim("Use a skill without installing")
-    );
-    println!(
-        "  {} {}               {}",
-        dim("$"),
-        text("skills remove"),
-        dim("Remove installed skills")
-    );
-    println!(
-        "  {} {}                 {}",
-        dim("$"),
-        text("skills list"),
-        dim("List installed skills")
-    );
-    println!(
-        "  {} {} {}         {}",
-        dim("$"),
-        text("skills find"),
-        dim("[query]"),
-        dim("Search for skills")
-    );
-    println!();
-    println!(
-        "  {} {}               {}",
-        dim("$"),
-        text("skills update"),
-        dim("Update installed skills")
-    );
-    println!(
-        "  {} {}              {}",
-        dim("$"),
-        text("skills migrate"),
-        dim("Migrate legacy agent skills to .agents/skills")
-    );
-    println!();
-    println!(
-        "  {} {}              {}",
-        dim("$"),
-        text("skills install"),
-        dim("Restore from skills-lock.json")
-    );
-    println!(
-        "  {} {} {}          {}",
-        dim("$"),
-        text("skills init"),
-        dim("[name]"),
-        dim("Create a new skill")
-    );
-    println!(
-        "  {} {}                 {}",
-        dim("$"),
-        text("skills sync"),
-        dim("Sync skills from node_modules")
-    );
-    println!(
-        "  {} {}               {}",
-        dim("$"),
-        text("skills config"),
-        dim("View and edit YAML configuration")
-    );
+    for group in BANNER_GROUPS {
+        println!();
+        for (command, arg, description) in *group {
+            let mut row = format!("{} {}", dim("skills"), text(command));
+            if !arg.is_empty() {
+                row.push_str(&format!(" {}", dim(arg)));
+            }
+            let pad = " ".repeat(width - row_width(command, arg) + 2);
+            println!("  {row}{pad}{}", dim(description));
+        }
+    }
     println!();
     println!("{} skills add vercel-labs/agent-skills", dim("try:"));
     println!();
@@ -231,23 +205,23 @@ fn show_help() {
 {u} skills <command> [options]
 
 {manage}
-  add <package>        Add a skill package (alias: a)
-                       e.g. vercel-labs/agent-skills
-                            notion
-                            https://notion.so/<skill-page>
-                            https://github.com/vercel-labs/agent-skills
-  use <package>@<skill>
-                       Generate a prompt for using one skill without installing it
-  remove [skills]      Remove installed skills
-  list, ls             List installed skills
-  find [query]         Search for skills interactively
+  add <package>           Add a skill package (alias: a)
+                          e.g. vercel-labs/agent-skills
+                               notion
+                               https://notion.so/<skill-page>
+                               https://github.com/vercel-labs/agent-skills
+  use <package>@<skill>   Generate a prompt for using one skill without installing it
+  remove [skills]         Remove installed skills
+  list, ls                List installed skills
+  find [query]            Search for skills interactively
 
 {find_options}
-  --owner <owner>        Search only repositories from a GitHub owner
+  --owner <owner>         Search only repositories from a GitHub owner
 
 {updates}
-  update [skills...]   Update skills to latest versions (alias: upgrade)
-  migrate              Copy legacy agent skills into .agents/skills
+  check [skills...]       Check for updates and local changes without installing
+  update [skills...]      Update skills to latest versions (alias: upgrade)
+  migrate                 Copy legacy agent skills into .agents/skills
 
 {migrate_options}
   -g, --global           Migrate global skills into ~/.agents/skills
@@ -264,17 +238,18 @@ fn show_help() {
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
-  --json                 Output update results as JSON (requires -y; not for check)
+  --json                 Output check or update results as JSON (update requires -y)
 
 {project}
-  install              Restore skills from skills-lock.json (alias: i)
-                       With a package, works like add
-  init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
-  sync                 Sync skills from node_modules into agent directories
-  config [subcommand]  View, edit, and validate local/global YAML configuration
+  install                 Restore skills from skills-lock.json (alias: i)
+                          With a package, works like add
+  init [name]             Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
+  sync                    Sync skills from node_modules into agent directories
+  config [subcommand]     View, edit, and validate local/global YAML configuration
 
 {install_options}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
+  --copy                 Copy skills into agent directories instead of linking them
   --dry-run              Show what would be restored without installing anything
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
   --no-frozen-lockfile   Allow skills-lock.json to change in CI
@@ -341,8 +316,8 @@ fn show_help() {
   --json                 Output as JSON (machine-readable, no ANSI codes)
 
 {options}
-  --help, -h        Show this help message
-  --version, -v     Show version number
+  --help, -h              Show this help message
+  --version, -v           Show version number
 
 {examples_header}
 {formatted_examples}
@@ -398,7 +373,7 @@ fn show_remove_help() {
   {dollar} skills remove my-skill                   {c2}
   {dollar} skills remove skill1 skill2 -y           {c3}
   {dollar} skills remove --global my-skill          {c4}
-  {dollar} skills rm --agent claude-code my-skill   {c5}
+  {dollar} skills rm my-skill --agent claude-code   {c5}
   {dollar} skills remove --all                      {c6}
   {dollar} skills remove --skill '*' -a cursor      {c7}
 
