@@ -12,7 +12,7 @@ use skills::security::audit::{build_security_lines, AuditResponse};
 use skills::skills::targets::InstallTarget;
 use skills::types::{AgentType, InstallMode};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR_STR};
 
 fn item(name: &str, plugin: Option<&str>) -> SummaryItem {
     SummaryItem {
@@ -20,6 +20,16 @@ fn item(name: &str, plugin: Option<&str>) -> SummaryItem {
         plugin_name: plugin.map(str::to_string),
         extra: Vec::new(),
     }
+}
+
+/// Upstream's snapshots use `/`; paths are printed with the native separator.
+fn native(path: &str) -> String {
+    path.replace('/', MAIN_SEPARATOR_STR)
+}
+
+/// `expected` below the shared `.agents/skills` folder line.
+fn in_agents_dir(expected: &str) -> String {
+    format!("{}\n{expected}", native(".agents/skills"))
 }
 
 fn agent(id: &str) -> AgentType {
@@ -69,14 +79,14 @@ fn summary_shows_each_folder_and_the_shared_agents_once() {
             InstallMode::Symlink,
             cwd.path(),
         ),
-        "\
-.agents/skills
-  vercel-react-best-practices  Vercel Web
+        in_agents_dir(
+            "  vercel-react-best-practices  Vercel Web
   web-design-guidelines        Vercel Web
   release-notes
 
 universal: Codex, Cursor, Windsurf
 symlink: Claude Code"
+        )
     );
     assert_eq!(
         summary(
@@ -85,7 +95,7 @@ symlink: Claude Code"
             InstallMode::Copy,
             cwd.path(),
         ),
-        ".agents/skills\n  vercel-react-best-practices\n\nuniversal: Codex"
+        in_agents_dir("  vercel-react-best-practices\n\nuniversal: Codex")
     );
     assert!(summary(
         &[item("one", None), item("two", None)],
@@ -154,7 +164,10 @@ fn summary_lists_overwrites_and_category_conflicts_per_skill() {
         assert!(stdout.contains(block), "missing:\n{block}\nin:\n{stdout}");
     }
     assert!(
-        stdout.contains("│\n◇  Installation Summary\n│    .agents/skills\n"),
+        stdout.contains(&format!(
+            "│\n◇  Installation Summary\n│    {}\n",
+            native(".agents/skills")
+        )),
         "{stdout}"
     );
     assert!(
@@ -207,9 +220,8 @@ fn results_list_agents_per_skill_unless_every_skill_shares_them() {
     let lines = build_install_result_lines(&mixed, &agents, false, cwd);
     assert_eq!(
         strip_ansi(&lines.join("\n")),
-        "\
-.agents/skills
-  ✓ vercel-react-best-practices
+        in_agents_dir(
+            "  ✓ vercel-react-best-practices
     universal: Codex, Kilo Code
     symlinked: Claude Code
     copied: Trae
@@ -217,6 +229,7 @@ fn results_list_agents_per_skill_unless_every_skill_shares_them() {
 
   ✓ web-design-guidelines
     universal: Codex"
+        )
     );
 
     let shared: Vec<InstallResultRow> = ["one", "two"]
@@ -229,13 +242,13 @@ fn results_list_agents_per_skill_unless_every_skill_shares_them() {
     let lines = build_install_result_lines(&shared, &agents, false, cwd);
     assert_eq!(
         strip_ansi(&lines.join("\n")),
-        "\
-.agents/skills
-  ✓ one
+        in_agents_dir(
+            "  ✓ one
   ✓ two
 
 universal (10): Codex, Cursor, OpenCode +7 more
 symlinked: Claude Code, Continue, Trae"
+        )
     );
 }
 
@@ -256,9 +269,14 @@ fn copied_results_show_at_most_four_paths() {
     };
     assert_eq!(
         render(&rows),
-        "✓ one (copied)\n  → ./.a/skills/one\n  → ./.b/skills/one\n  → ./.c/skills/one\n  … +2 more paths"
+        format!(
+            "✓ one (copied)\n  → ./{}\n  → ./{}\n  → ./{}\n  … +2 more paths",
+            native(".a/skills/one"),
+            native(".b/skills/one"),
+            native(".c/skills/one"),
+        )
     );
-    assert!(render(&rows[..4]).ends_with("  → ./.d/skills/one"));
+    assert!(render(&rows[..4]).ends_with(&format!("  → ./{}", native(".d/skills/one"))));
 }
 
 #[test]

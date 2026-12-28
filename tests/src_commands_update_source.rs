@@ -915,9 +915,9 @@ fn reinstall(name: &str, skill_name: Option<&str>) -> ReinstallSkill {
 fn omits_reinstall_commands_with_unsafe_sources_names_or_renames() {
     let alpha = reinstall("alpha", None);
     for (source, windows) in [("owner/repo$x&calc", true), ("--no-config", false)] {
-        let hints = build_reinstall_commands(source, &[alpha.clone()], false, windows);
+        let hints = build_reinstall_commands(source, std::slice::from_ref(&alpha), false, windows);
         assert!(hints.commands.is_empty());
-        assert_eq!(hints.omitted, [alpha.clone()]);
+        assert_eq!(hints.omitted, std::slice::from_ref(&alpha));
     }
 
     let unsafe_windows = [

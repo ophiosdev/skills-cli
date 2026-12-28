@@ -7,6 +7,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn imports_registry_without_eager_filesystem_observable_contract() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ids = get_agent_ids();
     assert_eq!(agents().len(), ids.len());
     assert!(ids.contains(&AgentType::Openclaw));
@@ -22,6 +23,7 @@ fn imports_registry_without_eager_filesystem_observable_contract() {
 
 #[test]
 fn supports_registry_lookup_contract() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ids = get_agent_ids();
     assert_eq!(
         agents()
