@@ -1519,12 +1519,13 @@ fn looks_like_git_source(input: &str) -> bool {
         || lower.starts_with("gitlab:")
         || lower.starts_with("gitea:")
         || lower.starts_with("git@")
+        || lower.starts_with("ssh://")
     {
         return true;
     }
-    for scheme in ["ssh://", "http://", "https://"] {
+    for scheme in ["http://", "https://"] {
         if let Some(after) = lower.strip_prefix(scheme) {
-            // (?:ssh|https?):\/\/.+\.git(?:$|[/?])
+            // https?:\/\/.+\.git(?:$|[/?])
             for (idx, _) in after.match_indices(".git") {
                 if idx >= 1 {
                     let tail = &after[idx + 4..];
@@ -1538,10 +1539,10 @@ fn looks_like_git_source(input: &str) -> bool {
     if input.starts_with("http://") || input.starts_with("https://") {
         if let Some(parsed) = try_parse_url(input) {
             let pathname = parsed.pathname.as_str();
-            if is_github_host(&parsed.host) {
+            if is_github_host(&parsed.host) || parsed.hostname == "www.github.com" {
                 return match_github_host_path(pathname);
             }
-            if parsed.hostname == "gitlab.com" {
+            if parsed.hostname == "gitlab.com" || parsed.hostname == "www.gitlab.com" {
                 return match_gitlab_com_path(pathname);
             }
             if is_gitea_host(&parsed.hostname) {
@@ -1632,6 +1633,31 @@ pub fn has_github_root_fragment_ref(input: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// Whether a web tree URL may contain a ref with an unencoded slash: only the
+/// first path segment after `/tree/` was read as the ref, and more path follows.
+pub fn may_have_unencoded_ref_slash(input: &str, options: &ParseSourceOptions) -> bool {
+    let without_fragment = parse_fragment_ref(input).input_without_fragment;
+    let Ok(parsed) = parse_source(&without_fragment, options) else {
+        return false;
+    };
+    let Some(reference) = parsed.r#ref.as_deref() else {
+        return false;
+    };
+    if !has_http_scheme_i(&parsed.url)
+        || parsed.subpath.is_none()
+        || reference.contains('/')
+        || is_commit_sha(reference)
+    {
+        return false;
+    }
+    let segments = split_web_url(&without_fragment, false)
+        .map(|url| url.segments)
+        .unwrap_or_default();
+    segments
+        .windows(2)
+        .any(|pair| pair[0] == "tree" && decode_percent_encoded(&pair[1]) == reference)
 }
 
 /// `owner/repo@name` selects a skill, except a version tag (`v1.2.3`, `1.2.3`, `v1.2`)
@@ -1839,7 +1865,7 @@ fn parse_ssh_tree_url(
     fragment_skill_filter: Option<&str>,
     configured_host: Option<&str>,
 ) -> Result<Option<ParsedSource>> {
-    // /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+)(?:\/(.+))?$/
+    // /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
     let Some(rest) = input.strip_prefix("git@") else {
         return Ok(None);
     };
@@ -1863,20 +1889,13 @@ fn parse_ssh_tree_url(
     if repo.is_empty() {
         return Ok(None);
     }
-    let subpath = if parts.len() > 4 {
-        let joined = parts[4..].join("/");
-        if joined.is_empty() {
-            None
-        } else {
-            Some(sanitize_subpath(&joined)?)
-        }
-    } else {
-        None
-    };
+    // Split before decoding, so `%2F` in the ref stays part of the ref.
+    let tree: Vec<String> = parts[3..].iter().map(|s| s.to_string()).collect();
+    let (reference, subpath) = tree_ref_and_subpath(&tree)?;
     Ok(Some(build_parsed_source(
         SourceKind::Git,
         format!("git@{host}:{}/{repo}.git", parts[0]),
-        Some(parts[3].to_owned()),
+        Some(reference),
         subpath,
         fragment_skill_filter.map(str::to_owned),
     )))

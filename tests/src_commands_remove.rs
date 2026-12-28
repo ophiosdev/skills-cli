@@ -224,7 +224,7 @@ fn should_clean_stale_lock_entry_even_when_no_skills_are_installed_on_disk() {
     let result = run_remove(d.path(), &["remove", "stale-skill", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(!lock_has(&lock_path, "stale-skill"));
     assert_eq!(lock_keys(&lock_path), Vec::<String>::new());
 }
@@ -237,7 +237,7 @@ fn should_clean_all_stale_lock_entries_with_all() {
     let result = run_remove(d.path(), &["remove", "--all", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(!lock_has(&lock_path, "stale-skill"));
     assert_eq!(lock_keys(&lock_path), Vec::<String>::new());
 }
@@ -319,7 +319,7 @@ fn keeps_the_selected_skill_visible_before_an_interactive_quiet_confirmation() {
     let result = run_remove_with_input(d.path(), &["remove", "managed", "--quiet"], "n");
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Are you sure");
+    assert_stdout_contains(&result, "Remove 1 skill?");
     assert_stderr_contains(&result, "managed");
     assert_stderr_contains(&result, "Skills to remove:");
     assert!(skills_dir(d.path())
@@ -338,7 +338,7 @@ fn should_remove_specific_skill_by_name_with_y_flag() {
     let result = run_remove(d.path(), &["remove", "skill-one", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
 
     assert!(gone(&skills_dir(d.path()).join("skill-one")));
     assert!(gone(&d.path().join(format!(
@@ -371,7 +371,7 @@ fn should_remove_multiple_skills_by_name() {
     let result = run_remove(d.path(), &["remove", "skill-one", "skill-two", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 2 skill(s)");
+    assert_stdout_contains(&result, "Removed 2 skills");
 
     assert!(gone(&skills_dir(d.path()).join("skill-one")));
     assert!(gone(&skills_dir(d.path()).join("skill-two")));
@@ -386,7 +386,7 @@ fn should_remove_all_skills_with_all_flag() {
     let result = run_remove(d.path(), &["remove", "--all", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 3 skill(s)");
+    assert_stdout_contains(&result, "Removed 3 skills");
 
     assert!(gone(&skills_dir(d.path()).join("skill-one")));
     assert!(gone(&skills_dir(d.path()).join("skill-two")));
@@ -428,7 +428,7 @@ fn should_remove_a_skill_specified_with_skill_flag() {
     let result = run_remove(d.path(), &["remove", "--skill", "skill-two", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(skills_dir(d.path()).join("skill-one").exists());
     assert!(gone(&skills_dir(d.path()).join("skill-two")));
     assert!(skills_dir(d.path()).join("skill-three").exists());
@@ -455,7 +455,7 @@ fn should_remove_a_skill_directory_that_is_a_symlinked_directory() {
     let result = run_remove(p, &["remove", "linked-pet", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
     assert!(gone(&skill_link));
     assert!(gone(&claude_link));
     // Only the links go; the directory they pointed at is left untouched.
@@ -486,7 +486,7 @@ fn should_unlink_not_delete_a_symlinked_skill_that_only_exists_in_an_agent_dir_o
 
     assert_ok(&result);
     // skill-one..three from the fixture plus the linked one.
-    assert_stdout_contains(&result, "Successfully removed 4 skill(s)");
+    assert_stdout_contains(&result, "Removed 4 skills");
     assert!(gone(&claude_link));
     assert!(source_dir.join("SKILL.md").exists());
     assert_eq!(lock_keys(&p.join("skills-lock.json")), Vec::<String>::new());
@@ -533,7 +533,7 @@ fn should_remove_skill_that_is_missing_from_disk_but_exists_in_local_lock_file()
     let result = run_remove(d.path(), &["remove", "stale-skill", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
     assert!(!lock_has(&lock_path, "stale-skill"));
     assert_eq!(lock_keys(&lock_path), Vec::<String>::new());
 }
@@ -562,7 +562,7 @@ fn should_remove_a_sanitized_folder_using_its_exact_local_lock_key() {
     let result = run_remove(p, &["remove", "ce:review", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&skills_dir(p).join("ce-review")));
     assert!(!lock_has(&lock_path, "ce:review"));
     assert_eq!(lock_keys(&lock_path), Vec::<String>::new());
@@ -575,7 +575,7 @@ fn should_be_case_insensitive_when_matching_skill_names() {
     let result = run_remove(d.path(), &["remove", "SKILL-ONE", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&skills_dir(d.path()).join("skill-one")));
     assert!(skills_dir(d.path()).join("skill-two").exists());
 }
@@ -594,7 +594,7 @@ fn should_remove_all_skills_from_an_exact_lock_source() {
     let result = run_remove(p, &["remove", "mattpocock/skills", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 2 skill(s)");
+    assert_stdout_contains(&result, "Removed 2 skills");
     assert!(gone(&skills_dir(p).join("skill-one")));
     assert!(gone(&skills_dir(p).join("skill-two")));
     assert!(skills_dir(p).join("skill-three").exists());
@@ -624,7 +624,7 @@ fn should_list_skills_to_remove_before_confirmation() {
     assert_stdout_contains(&result, "Skills to remove");
     assert_stdout_contains(&result, "skill-one");
     assert_stdout_contains(&result, "skill-two");
-    assert_stdout_contains(&result, "uninstall");
+    assert_stdout_contains(&result, "Remove 2 skills?");
 
     // Skills should NOT be removed since we cancelled.
     assert!(skills_dir(d.path()).join("skill-one").exists());
@@ -706,7 +706,7 @@ fn should_remove_a_skill_from_the_isolated_global_home() {
     );
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&global_skill_dir));
     assert!(gone(&skills_dir(d.path()).join("global-skill")));
 }
@@ -744,7 +744,7 @@ fn should_remove_a_sanitized_folder_and_its_exact_global_lock_key() {
     );
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&global_skill_dir));
     assert!(!lock_has(&lock_path, "ce:review"));
     assert_eq!(lock_keys(&lock_path), Vec::<String>::new());
@@ -814,7 +814,7 @@ fn removes_a_skill_tracked_in_a_project_lock_that_lives_in_home() {
     );
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
     assert!(gone(&skill_dir));
     assert!(!lock_has(&local_lock_path, "grilling"));
     assert_eq!(lock_keys(&local_lock_path), Vec::<String>::new());
@@ -852,9 +852,9 @@ fn should_not_offer_an_agent_internal_dot_directory_as_an_installed_skill() {
     );
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Found 1 unique installed skill(s)");
+    assert_stdout_contains(&result, "Found 1 installed skill");
     assert_stdout_contains(&result, "No matching skills found");
-    assert_stdout_not_contains(&result, "Successfully removed");
+    assert_stdout_not_contains(&result, "◆  Removed ");
     assert!(codex_system_dir.exists());
     assert!(real_skill_dir.exists());
 }
@@ -886,7 +886,7 @@ fn should_still_remove_a_lock_tracked_skill_whose_skill_md_is_missing() {
     let result = run_remove(p, &["remove", "broken-skill", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&broken_dir));
     assert!(!lock_has(&lock_path, "broken-skill"));
     assert_eq!(lock_keys(&lock_path), Vec::<String>::new());
@@ -920,7 +920,7 @@ fn should_ignore_directories_without_a_skill_md_when_scanning_agent_skill_dirs()
     let result = run_remove(p, &["remove", "--all"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Found 1 unique installed skill(s)");
+    assert_stdout_contains(&result, "Found 1 installed skill");
     assert!(p
         .join(format!(
             "skills{MAIN_SEPARATOR}templates{MAIN_SEPARATOR}base.md"
@@ -961,7 +961,7 @@ fn all_removes_tracked_and_lock_only_entries_skips_untracked_dirs() {
     let result = run_remove(p, &["remove", "--all", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 2 skill(s)");
+    assert_stdout_contains(&result, "Removed 2 skills");
     let combined = format!("{}{}", result.stdout, result.stderr);
     assert!(
         combined.contains(
@@ -1014,7 +1014,7 @@ fn all_still_removes_an_untracked_skill_by_name() {
     let result = run_remove(p, &["remove", "mine", "-y"]);
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
     assert!(gone(&mine_dir));
     assert!(skills_dir(p).join("tracked-skill").exists());
     assert_eq!(
@@ -1117,7 +1117,7 @@ fn should_support_rm_alias() {
         None,
     );
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&skills_dir(d.path()).join("alias-test-skill")));
 }
 
@@ -1137,7 +1137,7 @@ fn should_support_r_alias() {
         None,
     );
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&skills_dir(d.path()).join("alias-test-skill")));
 }
 
@@ -1161,7 +1161,7 @@ fn should_handle_skill_names_with_special_characters() {
 
     let result = run_remove(d.path(), &["remove", "skill-with-dashes", "-y"]);
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
     assert!(gone(&skills_dir(d.path()).join("skill-with-dashes")));
     assert!(skills_dir(d.path()).join("skill_with_underscores").exists());
 }
@@ -1177,7 +1177,7 @@ fn should_handle_removing_last_remaining_skill() {
 
     let result = run_remove(d.path(), &["remove", "last-skill", "-y"]);
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
 
     let remaining: Vec<_> = std::fs::read_dir(skills_dir(d.path())).unwrap().collect();
     assert_eq!(remaining.len(), 0);
@@ -1199,7 +1199,7 @@ fn should_handle_directory_without_skill_md_file() {
 
     let result = run_remove(p, &["remove", "valid-skill", "-y"]);
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed");
+    assert_stdout_contains(&result, "◆  Removed ");
 
     // upstream asserts the invalid directory still exists after removing valid-skill.
     assert!(invalid_skill_dir.exists());
@@ -1262,7 +1262,7 @@ fn should_parse_yes_flag() {
     let d = with_parse_test_skill();
     let result = run_remove(d.path(), &["remove", "parse-test-skill", "--yes"]);
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
     assert!(gone(&skills_dir(d.path()).join("parse-test-skill")));
 }
 
@@ -1411,7 +1411,7 @@ fn subset_removes_canonical_copy_and_lock_entry_when_g_a_targets_a_canonical_age
     );
 
     assert_ok(&result);
-    assert_stdout_contains(&result, "Successfully removed 1 skill(s)");
+    assert_stdout_contains(&result, "Removed 1 skill");
     assert!(gone(&claude_link));
     assert!(gone(&canonical));
     assert!(!lock_has(&lock_path, skill_name));
@@ -1471,7 +1471,7 @@ fn subset_reports_keeping_canonical_copy_when_another_non_canonical_agent_still_
     );
 
     assert_ok(&result);
-    assert_stdout_not_contains(&result, "Successfully removed");
+    assert_stdout_not_contains(&result, "◆  Removed ");
     assert!(
         result
             .stdout

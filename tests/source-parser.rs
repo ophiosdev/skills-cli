@@ -1,8 +1,8 @@
 mod common;
 use common::assert_err_contains;
 use skills::sources::parser::{
-    get_owner_repo, has_github_root_fragment_ref, parse_add_source, parse_source,
-    ParseSourceOptions,
+    get_owner_repo, has_github_root_fragment_ref, may_have_unencoded_ref_slash, parse_add_source,
+    parse_source, ParseSourceOptions,
 };
 use skills::types::{ParsedSource, SourceKind};
 
@@ -519,6 +519,8 @@ fn github_shorthand_pins_filters_aliases_and_prefixes() {
 #[test]
 fn fragment_filter_cases() {
     let rows = [
+        ("https://www.github.com/owner/repo", None),
+        ("https://www.gitlab.com/group/subgroup/repo", None),
         ("https://github.com/owner/repo", None),
         ("https://gitlab.com/group/subgroup/repo", None),
         ("https://gitlab.example.com/group/repo/-/tree/main", None),
@@ -527,6 +529,7 @@ fn fragment_filter_cases() {
             Some("skills"),
         ),
         ("https://git.example.com/owner/repo.git", None),
+        ("ssh://git@example.com:2222/owner/repo", None),
         ("ssh://git@example.com/owner/repo.git", None),
         ("git@example.com:owner/repo.git", None),
         ("git@github.com:owner/repo/tree/main", None),
@@ -1004,4 +1007,81 @@ fn github_root_fragment_ref_cases() {
     ] {
         assert!(!has_github_root_fragment_ref(url), "{url}");
     }
+}
+
+#[test]
+fn ssh_tree_ref_and_subpath_are_decoded_after_splitting() {
+    fields(
+        "git@github.com:owner/repo.git/tree/feature%2Fx/my%20skill#@review",
+        SourceKind::Git,
+        "git@github.com:owner/repo.git",
+        Some("feature/x"),
+        Some("my skill"),
+        Some("review"),
+    );
+    // An encoded slash must not smuggle a traversal past the split.
+    assert_err_contains(
+        parse("git@github.com:owner/repo/tree/main/..%2F..%2Fetc"),
+        "Unsafe subpath",
+        "encoded traversal",
+    );
+}
+
+#[test]
+fn prefixed_shorthand_preserves_pinned_github_host() {
+    let source = "github:acme/agent-skills/skills/review#release%2Fv1";
+    for host in ["github.example.com", "github.com"] {
+        let got = parse_source(
+            source,
+            &ParseSourceOptions {
+                cwd: None,
+                github_host: Some(host.into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(got.url, format!("https://{host}/acme/agent-skills.git"));
+        assert_eq!(got.r#ref.as_deref(), Some("release/v1"));
+        assert_eq!(got.subpath.as_deref(), Some("skills/review"));
+    }
+}
+
+#[test]
+fn unencoded_ref_slash_cases() {
+    let options = ParseSourceOptions::default();
+    for url in [
+        "https://github.com/owner/repo/tree/feature/foo",
+        "https://github.com/owner/repo/tree/feature/foo/skills/x#@review",
+        "github.com/owner/repo/tree/feature/foo",
+        "https://gitlab.com/group/subgroup/repo/-/tree/feature/foo/skills?ref_type=heads",
+        "https://gitlab.example.com/group/repo/-/tree/feature/foo",
+        "gitlab:group/repo/-/tree/feature/foo",
+        "https://proxy.example.com/https://github.com/owner/repo/tree/feature/foo",
+    ] {
+        assert!(may_have_unencoded_ref_slash(url, &options), "{url}");
+    }
+    let sha_url = format!(
+        "https://github.com/owner/repo/tree/{}/skills",
+        "a".repeat(40)
+    );
+    for url in [
+        "https://github.com/owner/repo/tree/feature%2Ffoo/skills",
+        "https://github.com/owner/repo/tree/feature",
+        "https://github.com/owner/repo/tree/feature/",
+        sha_url.as_str(),
+        "https://github.com/owner/repo#feature",
+        "owner/repo/tree/feature/foo#feature",
+        "https://dev.azure.com/org/project/_git/repo?path=/tree/feature&version=GBfeature",
+        "git@github.com:owner/repo/tree/feature/foo",
+        "./tree/feature/foo",
+    ] {
+        assert!(!may_have_unencoded_ref_slash(url, &options), "{url}");
+    }
+    let enterprise = ParseSourceOptions {
+        cwd: None,
+        github_host: Some("github.example.com".into()),
+    };
+    assert!(may_have_unencoded_ref_slash(
+        "https://github.example.com/owner/repo/tree/feature/foo",
+        &enterprise
+    ));
 }

@@ -32,7 +32,7 @@ use crate::skills::relocation::{
     normalize_skill_path, resolve_skill_locations, resolve_tree_skill_path,
     DiscoveredSkillLocation, LockSkillLocation, SkillLocationResolution,
 };
-use crate::skills::sanitize::{sanitize_metadata, sanitize_name};
+use crate::skills::sanitize::{lowercase_js, nfc, sanitize_metadata, sanitize_name};
 use crate::skills::targets::{
     build_install_targets, default_install_mode, non_interactive_target_agents_filtered,
     skip_agents_without_global_dir, target_display_name, InstallTarget,
@@ -49,9 +49,9 @@ use crate::sources::gitea_host::is_gitea_host;
 use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
 use crate::sources::update_source::{
     build_github_compare_url, build_local_clone_source, build_local_update_source,
-    build_update_install_source, format_source_input, locked_subpath_for_update,
-    matches_update_source, should_use_full_depth_for_update, LocalUpdateSourceEntry,
-    UpdateSourceEntry,
+    build_reinstall_commands, build_update_install_source, format_source_input,
+    locked_subpath_for_update, matches_update_source, should_use_full_depth_for_update,
+    LocalUpdateSourceEntry, ReinstallSkill, UpdateSourceEntry,
 };
 use crate::sources::wellknown::{
     compute_well_known_skill_digest, get_well_known_max_index_bytes, WellKnownFileContent,
@@ -96,60 +96,36 @@ macro_rules! println {
     };
 }
 
-/// Per-skill outcome collector for `update --json` (upstream `ReportResult`).
-/// A failure stays failed even if a later step reports the skill again.
+/// One reported skill in `update --json` / `check --json`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReportedSkill {
+    pub name: String,
+    pub status: String,
+    pub detail: Option<String>,
+    pub source: Option<String>,
+    pub latest_hash: Option<String>,
+    pub compare_url: Option<String>,
+}
+
+/// Per-skill outcome collector for `update --json` / `check --json`; selected
+/// skills never reported are up to date. A failure stays failed even if a later
+/// step reports the skill again.
 #[derive(Debug, Default)]
 pub struct ReportCollector {
-    entries: Mutex<Vec<(String, String, Option<String>)>>,
-}
-
-impl Clone for ReportCollector {
-    fn clone(&self) -> Self {
-        Self {
-            entries: Mutex::new(
-                self.entries
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-            ),
-        }
-    }
-}
-
-impl PartialEq for ReportCollector {
-    fn eq(&self, other: &Self) -> bool {
-        *self.entries.lock().unwrap_or_else(|e| e.into_inner())
-            == *other.entries.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    entries: Mutex<Vec<ReportedSkill>>,
 }
 
 impl ReportCollector {
-    pub fn report(&self, name: &str, status: &str, detail: Option<&str>) {
+    pub fn report(&self, item: ReportedSkill) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = guard.iter_mut().find(|(n, _, _)| n == name) {
-            if existing.1 == "failed" {
-                return;
-            }
-            existing.1 = status.to_string();
-            existing.2 = detail.map(|s| s.to_string());
-        } else {
-            guard.push((
-                name.to_string(),
-                status.to_string(),
-                detail.map(|s| s.to_string()),
-            ));
+        match guard.iter_mut().find(|existing| existing.name == item.name) {
+            Some(existing) if existing.status == "failed" => {}
+            Some(existing) => *existing = item,
+            None => guard.push(item),
         }
     }
 
-    pub fn get(&self, name: &str) -> Option<(String, Option<String>)> {
-        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .iter()
-            .find(|(n, _, _)| n == name)
-            .map(|(_, status, detail)| (status.clone(), detail.clone()))
-    }
-
-    pub fn entries_in_order(&self) -> Vec<(String, String, Option<String>)> {
+    pub fn entries_in_order(&self) -> Vec<ReportedSkill> {
         self.entries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -162,9 +138,16 @@ fn report_outcome(
     name: &str,
     status: &str,
     detail: Option<&str>,
+    source: Option<&str>,
 ) {
     if let Some(reporter) = reporter {
-        reporter.report(name, status, detail);
+        reporter.report(ReportedSkill {
+            name: name.to_string(),
+            status: status.to_string(),
+            detail: detail.map(str::to_string),
+            source: source.map(str::to_string),
+            ..Default::default()
+        });
     }
 }
 
@@ -174,7 +157,70 @@ fn report_from_options(
     status: &str,
     detail: Option<&str>,
 ) {
-    report_outcome(options.report_result.as_ref(), name, status, detail);
+    report_outcome(options.report_result.as_ref(), name, status, detail, None);
+}
+
+/// Why `check` lists a skill, with the details `check --json` prints.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct OutdatedInfo {
+    missing: bool,
+    latest_hash: Option<String>,
+    compare_url: Option<String>,
+}
+
+/// `source`, or `None` when it is a URL that could carry credentials.
+fn sanitize_json_source(source: &str) -> Option<&str> {
+    let cleaned: String = source
+        .trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let is_url = cleaned.split_once(':').filter(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    let Some((scheme, rest)) = is_url else {
+        return Some(source);
+    };
+    // URL parsers accept any number of slashes (either way) for web schemes.
+    let is_web = matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ws" | "wss" | "ftp"
+    );
+    let authority_start = if is_web {
+        Some(rest.trim_start_matches(['/', '\\']))
+    } else {
+        rest.strip_prefix("//")
+    };
+    let has_user = authority_start.is_some_and(|after| {
+        let end = after
+            .find(|c| matches!(c, '/' | '?' | '#') || (is_web && c == '\\'))
+            .unwrap_or(after.len());
+        after[..end]
+            .rsplit_once('@')
+            .is_some_and(|(user, _)| !user.is_empty() && user != ":")
+    });
+    let (before_hash, hash) = rest.split_once('#').unwrap_or((rest, ""));
+    let has_search = before_hash
+        .split_once('?')
+        .is_some_and(|(_, search)| !search.is_empty());
+    (!has_user && !has_search && hash.is_empty()).then_some(source)
+}
+
+/// The failure detail for a source; JSON output never quotes one that could
+/// carry credentials.
+fn source_failure_detail<'a>(
+    options: &UpdateCheckOptions,
+    source: &str,
+    detail: &'a str,
+) -> &'a str {
+    if options.json && sanitize_json_source(source).is_none() {
+        "Failed to check skill source"
+    } else {
+        detail
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -198,7 +244,6 @@ pub struct UpdateCheckOptions {
     pub json: bool,
     pub source: Option<String>,
     pub skills: Vec<String>,
-    pub report_outdated: Option<String>,
     pub report_result: Option<Arc<ReportCollector>>,
 }
 
@@ -215,7 +260,6 @@ impl PartialEq for UpdateCheckOptions {
             && self.json == other.json
             && self.source == other.source
             && self.skills == other.skills
-            && self.report_outdated == other.report_outdated
     }
 }
 
@@ -229,6 +273,14 @@ pub struct SkippedSkill {
     pub source_type: String,
     #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<String>,
+    #[serde(rename = "skillName", default, skip_serializing_if = "Option::is_none")]
+    pub skill_name: Option<String>,
+    #[serde(
+        rename = "installMode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub install_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -269,7 +321,6 @@ pub fn parse_update_options(args: &[String]) -> Result<UpdateCheckOptions> {
         json: value_bool(values, "json"),
         source: value_string(values, "source"),
         skills: parsed.positionals,
-        report_outdated: None,
         report_result: None,
     })
 }
@@ -599,6 +650,18 @@ impl PlacementResolver {
             vec![None]
         };
         let to_targets = |agents: &[AgentType]| build_install_targets(agents, &parsed_subagents);
+        let subagent_roots: Vec<AgentType> = if has_subagents {
+            get_subagent_agents()
+        } else {
+            Vec::new()
+        };
+        // Refreshing an installed skill in place may also recreate the folder of
+        // an agent that owns its canonical dir; a fresh placement may not.
+        let refresh_roots: Vec<AgentType> = subagent_roots
+            .iter()
+            .copied()
+            .chain(get_own_canonical_agents())
+            .collect();
 
         let filter_project_targets =
             |targets: Vec<InstallTarget>, mode: InstallMode| -> Vec<InstallTarget> {
@@ -671,6 +734,7 @@ impl PlacementResolver {
                     targets,
                     mode: InstallMode::Symlink,
                     cwd: None,
+                    create_missing_roots: refresh_roots,
                 };
             }
             let subagent_targets = if has_subagents {
@@ -698,6 +762,7 @@ impl PlacementResolver {
                     targets,
                     mode: InstallMode::Copy,
                     cwd: None,
+                    create_missing_roots: refresh_roots,
                 };
             }
         }
@@ -727,6 +792,7 @@ impl PlacementResolver {
             targets,
             mode,
             cwd: None,
+            create_missing_roots: subagent_roots,
         }
     }
 }
@@ -735,7 +801,7 @@ impl PlacementResolver {
 // Counts / reporter
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 struct Counts {
     success: usize,
     fail: usize,
@@ -754,16 +820,28 @@ struct InstallOutcome {
 struct Reporter {
     active: bool,
     count: usize,
+    /// `check --json` collects outdated skills instead of printing them.
+    json: Option<Arc<ReportCollector>>,
 }
 
 impl Reporter {
-    fn report(&mut self, name: &str, compare_url: Option<&str>) {
+    fn report(&mut self, name: &str, info: OutdatedInfo) {
         if !self.active {
             return;
         }
         self.count += 1;
+        if let Some(collector) = &self.json {
+            collector.report(ReportedSkill {
+                name: name.to_string(),
+                status: if info.missing { "missing" } else { "outdated" }.to_string(),
+                latest_hash: info.latest_hash,
+                compare_url: info.compare_url,
+                ..Default::default()
+            });
+            return;
+        }
         log_text(&format!("↑ {} has an update", sanitize_metadata(name)));
-        if let Some(url) = compare_url {
+        if let Some(url) = info.compare_url {
             println!("  Repository changes: {url}");
         }
     }
@@ -778,7 +856,7 @@ fn report_install(counts: &mut Counts, name: &str, outcome: &InstallOutcome) {
         println!("  {TEXT}✓{RESET} Updated {safe_name}");
         counts.success += 1;
         counts.updated_names.insert(name.to_string());
-        report_outcome(counts.json_reporter.as_ref(), name, "updated", None);
+        report_outcome(counts.json_reporter.as_ref(), name, "updated", None, None);
     } else {
         let detail = match &outcome.error {
             Some(error) => format!(": {error}"),
@@ -798,6 +876,7 @@ fn report_install(counts: &mut Counts, name: &str, outcome: &InstallOutcome) {
             name,
             "failed",
             Some(&report_detail),
+            None,
         );
     }
 }
@@ -981,6 +1060,30 @@ pub fn matches_skill_filter(name: &str, filter: Option<&[String]>) -> bool {
     filter.iter().any(|pattern| pattern.to_lowercase() == lower)
 }
 
+/// Resolve installed folder names (`web-design`) to lock keys (`Web Design`).
+/// Exact names win, and a folder shared by several entries never matches.
+fn with_locked_skill_names<'a>(
+    options: &UpdateCheckOptions,
+    locked_names: impl Iterator<Item = &'a String>,
+) -> UpdateCheckOptions {
+    let names: Vec<&String> = locked_names.collect();
+    let mut resolved = options.clone();
+    for input in &mut resolved.skills {
+        if names
+            .iter()
+            .any(|name| matches_skill_filter(name, Some(std::slice::from_ref(input))))
+        {
+            continue;
+        }
+        let folder = nfc(&lowercase_js(input));
+        let mut matches = names.iter().filter(|name| sanitize_name(name) == folder);
+        if let (Some(only), None) = (matches.next(), matches.next()) {
+            *input = (*only).clone();
+        }
+    }
+    resolved
+}
+
 pub fn get_skip_reason(entry: &SkillLockEntry) -> Option<String> {
     if entry.source_type == "local" {
         return Some("Local path".to_string());
@@ -1043,7 +1146,31 @@ pub fn print_skipped_skills(skipped: &[SkippedSkill]) {
                 .map(|s| s.reason.as_str())
                 .unwrap_or_default()
         );
-        println!("    {DIM}To update: {TEXT}skills add {source} -g -y{RESET}");
+        let reinstall: Vec<ReinstallSkill> = skills
+            .iter()
+            .map(|skill| ReinstallSkill {
+                name: skill.name.clone(),
+                skill_name: skill.skill_name.clone(),
+                install_mode: skill.install_mode.clone(),
+            })
+            .collect();
+        let hints = build_reinstall_commands(source, &reinstall, true, cfg!(windows));
+        for command in &hints.commands {
+            println!("    {DIM}To update: {TEXT}{command}{RESET}");
+        }
+        if !hints.omitted.is_empty() {
+            let target = if hints.commands.is_empty() {
+                String::new()
+            } else {
+                let names: Vec<String> = hints
+                    .omitted
+                    .iter()
+                    .map(|skill| sanitize_metadata(&skill.name))
+                    .collect();
+                format!(" {}", names.join(", "))
+            };
+            println!("    {DIM}To update: reinstall{target} manually; the source or skill name cannot be safely represented as a command.{RESET}");
+        }
     }
 }
 
@@ -1302,7 +1429,18 @@ fn print_legacy_project_skills(legacy: &[(String, LocalSkillLockEntry)]) {
         println!("  {TEXT}•{RESET} {}", sanitize_metadata(name));
         match reinstall {
             Some(source) => {
-                println!("    {DIM}To refresh: {TEXT}skills add {source} -y{RESET}")
+                let skill = ReinstallSkill {
+                    name: name.clone(),
+                    skill_name: entry.skill_name.clone(),
+                    install_mode: entry.install_mode.clone(),
+                };
+                match build_reinstall_commands(&source, &[skill], false, cfg!(windows))
+                    .commands
+                    .first()
+                {
+                    Some(command) => println!("    {DIM}To refresh: {TEXT}{command}{RESET}"),
+                    None => println!("    {DIM}To refresh: reinstall manually; the source or skill name cannot be safely represented as a command.{RESET}"),
+                }
             }
             None => println!(
                 "    {DIM}To refresh: reinstall using the original full Git URL; this lock entry only has an ambiguous shorthand.{RESET}"
@@ -2119,8 +2257,9 @@ fn process_well_known_updates(
             Ok(result) => result,
             Err(error) => {
                 counts.fail += items.len();
+                let detail = source_failure_detail(options, base_url, &error.message);
                 for item in items {
-                    report_from_options(options, &item.name, "failed", Some(&error.message));
+                    report_from_options(options, &item.name, "failed", Some(detail));
                 }
                 println!("  {DIM}✗ Failed to check skills from {base_url}{RESET}");
                 if error.code != WELLKNOWN_INDEX_NOT_FOUND_CODE {
@@ -2150,7 +2289,7 @@ fn process_well_known_updates(
 
         if reporter.active {
             for name in &result.outdated {
-                reporter.report(name, None);
+                reporter.report(name, OutdatedInfo::default());
             }
         } else {
             pending.push(PendingWellKnown {
@@ -2331,8 +2470,12 @@ fn process_download_updates(
         print_checking_source(&url);
         let Some(resolved) = source.resolved.clone() else {
             outcome.fail += group.len();
+            let detail = source
+                .error
+                .as_deref()
+                .map(|error| source_failure_detail(options, &url, error));
             for item in &group {
-                report_from_options(options, &item.name, "failed", source.error.as_deref());
+                report_from_options(options, &item.name, "failed", detail);
             }
             println!(
                 "  {DIM}✗ Failed to check skills from {url}: {}{RESET}",
@@ -2377,12 +2520,20 @@ fn process_download_updates(
             };
             let locked = as_locked_skill(skill, &item.name, item.entry.skill_name());
             let hash = pipeline::source_skill_hash(&locked, None);
-            if hash == item.hash && on_disk.contains(&item.name) {
+            let changed = hash != item.hash;
+            if !changed && on_disk.contains(&item.name) {
                 outcome.up_to_date += 1;
                 continue;
             }
             if reporter.active {
-                reporter.report(&item.name, None);
+                reporter.report(
+                    &item.name,
+                    OutdatedInfo {
+                        missing: !changed,
+                        latest_hash: changed.then_some(hash),
+                        ..Default::default()
+                    },
+                );
                 continue;
             }
             log_text(&format!("Updating {}…", sanitize_metadata(&item.name)));
@@ -2978,6 +3129,18 @@ fn handle_new_git_skills(
             }
             if !outcome.ok {
                 counts.fail += 1;
+                let detail = if outcome.failed.is_empty() {
+                    "Installation failed".to_string()
+                } else {
+                    outcome.failed.join("; ")
+                };
+                report_outcome(
+                    options.report_result.as_ref(),
+                    &skill.name,
+                    "failed",
+                    Some(&detail),
+                    Some(clone.first_entry.source()),
+                );
                 return Ok(());
             }
             match &clone.first_entry {
@@ -3027,17 +3190,29 @@ fn handle_new_git_skills(
                 sanitize_metadata(&skill.name)
             );
             counts.success += 1;
+            report_outcome(
+                options.report_result.as_ref(),
+                &skill.name,
+                "updated",
+                None,
+                Some(clone.first_entry.source()),
+            );
             Ok(())
         })();
         if let Err(error) = install_result {
-            warn_skill_skipped(
-                &skill.name,
-                &format!(
-                    "installation or lock update failed: {}",
-                    sanitize_metadata(&error.to_string())
-                ),
+            let detail = format!(
+                "installation or lock update failed: {}",
+                sanitize_metadata(&error.to_string())
             );
+            warn_skill_skipped(&skill.name, &detail);
             counts.fail += 1;
+            report_outcome(
+                options.report_result.as_ref(),
+                &skill.name,
+                "failed",
+                Some(&detail),
+                Some(clone.first_entry.source()),
+            );
         }
     }
 
@@ -3240,7 +3415,12 @@ fn read_locked_skills(
     // An unparsable locked skill may have moved; let full discovery decide.
     let mut parsed_skills = Vec::with_capacity(validated_paths.len());
     for path in &validated_paths {
-        match parse_skill_md(path, &ParseSkillMdOptions::default())? {
+        // Internal skills in the lock were installed on purpose.
+        let options = ParseSkillMdOptions {
+            include_internal: true,
+            ..Default::default()
+        };
+        match parse_skill_md(path, &options)? {
             Some(skill) => parsed_skills.push(skill),
             None => return Ok(None),
         }
@@ -3515,7 +3695,14 @@ fn apply_project_clone(
             } else {
                 None
             };
-            reporter.report(name, compare_url.as_deref());
+            reporter.report(
+                name,
+                OutdatedInfo {
+                    missing: !changed,
+                    latest_hash: locked_hash.filter(|_| changed),
+                    compare_url,
+                },
+            );
             continue;
         }
 
@@ -3599,6 +3786,8 @@ struct GlobalUpdate {
     name: String,
     entry: SkillLockEntry,
     skill_folder_hash: String,
+    /// The content is unchanged but the skill is not installed.
+    missing: bool,
 }
 
 fn apply_global_updates(
@@ -3861,15 +4050,18 @@ fn compare_global_skill(
     if path_changed {
         resolved.skill_path = Some(skill_path.to_string());
     }
-    if relocated
-        || latest_hash.is_some_and(|h| h != entry.skill_folder_hash || !on_disk.contains(name))
-    {
+    if !relocated && latest_hash.is_none() {
+        return Ok(());
+    }
+    let changed = relocated || latest_hash != Some(entry.skill_folder_hash.as_str());
+    if changed || !on_disk.contains(name) {
         global_updates.push(GlobalUpdate {
             name: name.to_string(),
             entry: resolved,
             skill_folder_hash: latest_hash.unwrap_or_default().to_string(),
+            missing: !changed,
         });
-    } else if latest_hash.is_some() && path_changed && !report_outdated {
+    } else if path_changed && !report_outdated {
         add_skill_to_lock(name, &resolved)?;
     }
     Ok(())
@@ -3927,6 +4119,7 @@ fn update_scope_skills(
         });
     }
     let all_locked = read_scope_lock(is_global)?;
+    let options = &with_locked_skill_names(options, all_locked.keys());
     let mut counts = Counts {
         json_reporter: options.report_result.clone(),
         ..Default::default()
@@ -4022,6 +4215,8 @@ fn update_scope_skills(
                     source_url: global_entry.source_url.clone(),
                     source_type: global_entry.source_type.clone(),
                     r#ref: global_entry.r#ref.clone(),
+                    skill_name: global_entry.skill_name.clone(),
+                    install_mode: global_entry.install_mode.clone(),
                 });
             }
         } else if !is_global && entry.skill_path().is_none_or(|s| s.is_empty()) {
@@ -4243,11 +4438,22 @@ fn update_scope_skills(
         }
 
         let first_entry = &group.items[0].1;
-        let source = if is_global {
+        let label = if is_global {
             first_entry.source().to_string()
         } else {
             first_entry.source_url_or_source()
         };
+        let source = if options.json && sanitize_json_source(&label).is_none() {
+            "[redacted]".to_string()
+        } else {
+            label.clone()
+        };
+        let fail_reason = source_failure_detail(
+            options,
+            &label,
+            &format!("Failed to check skills from {source}"),
+        )
+        .to_string();
         if is_global {
             print_checking_source(&source);
         }
@@ -4256,7 +4462,7 @@ fn update_scope_skills(
             let report_reason = if *reason == "missing-source-url" {
                 "Lock file is missing sourceUrl for this generic Git source".to_string()
             } else {
-                format!("Failed to check skills from {source}")
+                fail_reason.clone()
             };
             for (item_name, _) in &group.items {
                 report_from_options(options, item_name, "failed", Some(&report_reason));
@@ -4494,9 +4700,8 @@ fn update_scope_skills(
         }
         if clone_result.is_err() {
             if is_global || !checked {
-                let reason = format!("Failed to check skills from {source}");
                 for (item_name, _) in &group.items {
-                    report_from_options(options, item_name, "failed", Some(&reason));
+                    report_from_options(options, item_name, "failed", Some(&fail_reason));
                 }
             }
             if is_global {
@@ -4514,8 +4719,7 @@ fn update_scope_skills(
     }
 
     if !is_global {
-        if options.report_outdated.is_none() && !reporter.active && !counts.updated_names.is_empty()
-        {
+        if !reporter.active && !counts.updated_names.is_empty() {
             let names: Vec<String> = counts.updated_names.iter().cloned().collect();
             crate::agents::migration::cleanup_legacy_skill_dirs(
                 &names,
@@ -4574,14 +4778,22 @@ fn update_scope_skills(
         }
     } else if reporter.active {
         for update in &global_updates {
-            let name = update.name.clone();
-            reporter.report(&name, None);
+            let latest = Some(update.skill_folder_hash.clone())
+                .filter(|hash| !update.missing && !hash.is_empty());
+            reporter.report(
+                &update.name,
+                OutdatedInfo {
+                    missing: update.missing,
+                    latest_hash: latest,
+                    ..Default::default()
+                },
+            );
         }
     } else {
         apply_global_updates(options, &mut counts, &mut resolver, global_updates)?;
     }
 
-    if options.report_outdated.is_none() && !reporter.active && !counts.updated_names.is_empty() {
+    if !reporter.active && !counts.updated_names.is_empty() {
         let names: Vec<String> = counts.updated_names.iter().cloned().collect();
         crate::agents::migration::cleanup_legacy_skill_dirs(&names, true, Some(&current_cwd()))?;
     }
@@ -4606,16 +4818,15 @@ pub fn update_project_skills(options: &UpdateCheckOptions) -> Result<i32> {
     Ok(i32::try_from(result.count).unwrap_or(i32::MAX))
 }
 
-/// Print each project skill whose installed files no longer match its
-/// computedHash and return how many there are. An unreadable lock reports none.
-fn report_modified_project_skills(options: &UpdateCheckOptions) -> usize {
+/// Selected project skills whose installed files no longer match their
+/// computedHash, in lock order.
+fn find_modified_project_skills(
+    lock_skills: &HashMap<String, LocalSkillLockEntry>,
+    options: &UpdateCheckOptions,
+) -> Vec<String> {
     let cwd = current_cwd();
-    let lock = match read_local_lock(Some(&cwd), false) {
-        Ok(lock) => lock,
-        Err(_) => return 0,
-    };
-    let entries: Vec<(&String, &LocalSkillLockEntry)> = lock
-        .skills
+    let options = &with_locked_skill_names(options, lock_skills.keys());
+    let entries: Vec<(&String, &LocalSkillLockEntry)> = lock_skills
         .iter()
         .filter(|(name, entry)| {
             matches_skill_filter(name, Some(&options.skills))
@@ -4625,6 +4836,9 @@ fn report_modified_project_skills(options: &UpdateCheckOptions) -> usize {
                 )
         })
         .collect();
+    if entries.is_empty() {
+        return Vec::new();
+    }
     let installed_at: HashMap<String, PathBuf> = list_installed_skills(&ListInstalledOptions {
         global: false,
         cwd: Some(cwd.clone()),
@@ -4648,9 +4862,25 @@ fn report_modified_project_skills(options: &UpdateCheckOptions) -> usize {
             modified.push((*name).clone());
         }
     }
-    for name in &modified {
+    let order = lock_key_order(false);
+    modified.sort_by_key(|name| order.iter().position(|key| key == name));
+    modified
+}
+
+fn print_modified_skills(names: &[String]) {
+    for name in names {
         log_text(&format!("✎ {} has local changes", sanitize_metadata(name)));
     }
+}
+
+/// Print each locally modified project skill and return how many there are.
+/// An unreadable lock reports none.
+fn report_modified_project_skills(options: &UpdateCheckOptions) -> usize {
+    let Ok(lock) = read_local_lock(Some(&current_cwd()), false) else {
+        return 0;
+    };
+    let modified = find_modified_project_skills(&lock.skills.into_iter().collect(), options);
+    print_modified_skills(&modified);
     modified.len()
 }
 
@@ -4674,26 +4904,35 @@ impl Drop for JsonOutputGuard {
     }
 }
 
-/// `update --json`: update without prompts and print one entry per selected
-/// skill on stdout (all other output routed to stderr while running).
-fn run_update_json(options: &UpdateCheckOptions) -> Result<i32> {
+/// `update --json` / `check --json`: run without prompts and print one entry per
+/// selected skill on stdout (all other output routed to stderr while running).
+fn run_update_json(options: &UpdateCheckOptions, check_mode: bool) -> Result<i32> {
     let mut entries: Vec<serde_json::Value> = Vec::new();
-    let result = {
+    let exit_code = {
         let _guard = JsonOutputGuard::new();
-        run_update_json_inner(options, &mut entries)
+        run_update_json_inner(options, check_mode, &mut entries).unwrap_or_else(|error| {
+            entries.push(serde_json::json!({
+                "status": "failed",
+                "error": error.message,
+                "code": error.code,
+            }));
+            eprintln!("Error: {}", format_error(&error));
+            1
+        })
     };
     std::println!(
         "{}",
         serde_json::to_string_pretty(&entries).unwrap_or_default()
     );
-    result
+    Ok(exit_code)
 }
 
 fn run_update_json_inner(
     options: &UpdateCheckOptions,
+    check_mode: bool,
     entries: &mut Vec<serde_json::Value>,
 ) -> Result<i32> {
-    if !options.yes {
+    if !check_mode && !options.yes {
         eprintln!("The --json flag requires --yes to run non-interactively.");
         entries.push(serde_json::json!({
             "status": "failed",
@@ -4702,78 +4941,134 @@ fn run_update_json_inner(
         return Ok(1);
     }
 
-    let scope = resolve_update_scope(options);
-    let mut total_fail = 0usize;
-    let scopes: Vec<bool> = match scope {
+    let mut options = options.clone();
+    if check_mode {
+        options.discover = false;
+        options.prune = false;
+        options.yes = true;
+    }
+    let mut failed = false;
+    let scopes: Vec<bool> = match resolve_update_scope(&options) {
         UpdateScope::All => vec![true, false],
         UpdateScope::Global => vec![true],
         UpdateScope::Project => vec![false],
     };
     for is_global in scopes {
-        let all_locked = read_scope_lock(is_global)?;
-        let selected = select_scope_skills(is_global, &all_locked, options);
+        let initial_locks = read_scope_lock(is_global)?;
+        let selected = select_scope_skills(
+            is_global,
+            &initial_locks,
+            &with_locked_skill_names(&options, initial_locks.keys()),
+        );
         let collector = Arc::new(ReportCollector::default());
         let mut scope_options = options.clone();
         scope_options.report_result = Some(collector.clone());
-        let scope_result =
-            update_scope_skills(is_global, &scope_options, &mut Reporter::default())?;
-        total_fail += scope_result.fail;
-
-        let locks = read_scope_lock(is_global)?;
-        let hash_of = |name: &str| -> Option<String> {
-            locks.get(name).and_then(|entry| {
-                let hash = entry.scope_hash();
-                (!hash.is_empty()).then_some(hash)
-            })
+        let mut reporter = Reporter {
+            active: check_mode,
+            json: check_mode.then(|| collector.clone()),
+            ..Default::default()
         };
-        let sources: Vec<(String, String)> = selected
-            .iter()
-            .map(|(name, entry)| (name.clone(), entry.source().to_string()))
-            .collect();
-        let source_map: HashMap<String, String> = sources.iter().cloned().collect();
-        let mut names: Vec<String> = sources.iter().map(|(name, _)| name.clone()).collect();
-        // New skills installed by --discover are not part of the selection;
-        // report updated/failed only.
-        for (name, status, _) in collector.entries_in_order() {
-            if !source_map.contains_key(&name) && status != "skipped" && !names.contains(&name) {
+        failed |= update_scope_skills(is_global, &scope_options, &mut reporter)?.fail > 0;
+
+        let modified: Vec<String> = if check_mode && !is_global {
+            let project_locks: HashMap<String, LocalSkillLockEntry> = initial_locks
+                .iter()
+                .filter_map(|(name, entry)| match entry {
+                    LockEntry::Project(local) => Some((name.clone(), local.clone())),
+                    LockEntry::Global(_) => None,
+                })
+                .collect();
+            find_modified_project_skills(&project_locks, &options)
+        } else {
+            Vec::new()
+        };
+        print_modified_skills(&modified);
+
+        let locks = if check_mode {
+            initial_locks
+        } else {
+            read_scope_lock(is_global)?
+        };
+        let reported = collector.entries_in_order();
+        let mut names: Vec<&String> = selected.iter().map(|(name, _)| name).collect();
+        // Skills installed by --discover and locally modified skills from other
+        // sources are not part of the selection.
+        for item in &reported {
+            if item.status != "skipped" && !names.contains(&&item.name) {
+                names.push(&item.name);
+            }
+        }
+        for name in &modified {
+            if !names.contains(&name) && !reported.iter().any(|item| item.name == *name) {
                 names.push(name);
             }
         }
-        for name in &names {
-            let (status, detail) = collector
+
+        for name in names {
+            let outcome = reported.iter().find(|item| item.name == *name);
+            let is_modified = modified.contains(name);
+            let status = match outcome {
+                Some(item) => item.status.as_str(),
+                None if is_modified => "modified",
+                None => "up_to_date",
+            };
+            let detail = outcome.and_then(|item| item.detail.as_deref());
+            if check_mode && (is_modified || !matches!(status, "up_to_date" | "skipped")) {
+                failed = true;
+            }
+            let source = match selected.iter().find(|(key, _)| key == name) {
+                Some((_, entry)) => sanitize_json_source(entry.source()),
+                None => outcome
+                    .and_then(|item| item.source.as_deref())
+                    .or_else(|| locks.get(name).map(|entry| entry.source()))
+                    .filter(|source| !source.is_empty())
+                    .and_then(sanitize_json_source),
+            };
+            let hash = locks
                 .get(name)
-                .unwrap_or_else(|| ("up_to_date".to_string(), None));
-            let pruned = detail.as_deref() == Some("Deleted upstream") && !locks.contains_key(name);
+                .filter(|_| !matches!(status, "failed" | "skipped"))
+                .map(|entry| entry.scope_hash())
+                .filter(|hash| !hash.is_empty());
             let mut obj = serde_json::json!({
                 "name": name,
                 "scope": if is_global { "global" } else { "project" },
-                "source": source_map.get(name).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null),
+                "source": source,
                 "status": status,
-                "hash": if status == "updated" || status == "up_to_date" {
-                    hash_of(name).map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)
-                } else {
-                    serde_json::Value::Null
-                },
+                "hash": hash,
             });
+            if let Some(latest) = outcome.and_then(|item| item.latest_hash.as_deref()) {
+                obj["latestHash"] = latest.into();
+            }
+            if let Some(url) = outcome.and_then(|item| item.compare_url.as_deref()) {
+                obj["compareUrl"] = url.into();
+            }
+            if is_modified {
+                obj["modified"] = true.into();
+            }
             if status == "failed" {
-                obj["error"] = serde_json::Value::String(
-                    detail
-                        .clone()
-                        .unwrap_or_else(|| "Update failed".to_string()),
-                );
+                obj["error"] = detail
+                    .unwrap_or(if check_mode {
+                        "Check failed"
+                    } else {
+                        "Update failed"
+                    })
+                    .into();
             }
             if status == "skipped" {
-                obj["reason"] = serde_json::Value::String(if pruned {
-                    "Deleted upstream; removed by --prune".to_string()
+                let pruned =
+                    !check_mode && detail == Some("Deleted upstream") && !locks.contains_key(name);
+                obj["reason"] = if pruned {
+                    "Deleted upstream; removed by --prune"
                 } else {
-                    detail.clone().unwrap_or_default()
-                });
+                    detail.unwrap_or_default()
+                }
+                .into();
             }
             entries.push(obj);
         }
     }
 
-    Ok(if total_fail > 0 { 1 } else { 0 })
+    Ok(i32::from(failed))
 }
 
 pub fn run_update(args: &[String], mode: &str) -> Result<i32> {
@@ -4781,17 +5076,10 @@ pub fn run_update(args: &[String], mode: &str) -> Result<i32> {
         return crate::ui::prompts::with_clack_warnings(|| run_update(args, mode));
     }
     let mut options = parse_update_options(args)?;
-    if options.json {
-        // Only `update` supports --json; `check` keeps rejecting it.
-        if mode == "check" {
-            return Err(Diagnostic::new(
-                "SKILLS_UNKNOWN_OPTION",
-                "Unknown option: --json".to_string(),
-            ));
-        }
-        return run_update_json(&options);
-    }
     let check_mode = mode == "check";
+    if options.json {
+        return run_update_json(&options, check_mode);
+    }
     let mut reporter = Reporter::default();
     if check_mode {
         // Check is read-only, including when an update-only option was supplied.

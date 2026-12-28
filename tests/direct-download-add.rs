@@ -962,3 +962,43 @@ fn wellknown_add_rejects_when_agent_limits_leave_no_targets() {
         .join(format!(".agents{MAIN_SEPARATOR}skills"))
         .exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn wellknown_add_honors_symlink_flag_and_configured_copy_mode() {
+    for (symlink, agents) in [
+        (true, &["claude-code"][..]),
+        (false, &["universal", "claude-code"][..]),
+    ] {
+        let fx = Fixture::new();
+        legacy_pack(&fx.server, false, true);
+        write_file(&fx.project.join("skills.config.yaml"), "mode: copy\n");
+        let mut args: Vec<&str> = vec!["add", INSTALL_URL, "-y", "--skill", "another", "-a"];
+        args.extend_from_slice(agents);
+        if symlink {
+            args.push("--symlink");
+        }
+        let result = run_cli(&args, Some(&fx.project), Some(&fx.env()), None, None);
+        assert_eq!(result.exit_code, 0, "symlink={symlink}: {}", out(&result));
+
+        let shared = fx.installed_path("another");
+        let claude = fx.project.join(".claude/skills/another");
+        assert_eq!(is_symlink(&claude), symlink, "{}", out(&result));
+        assert!(shared.is_dir() && !is_symlink(&shared));
+        for dir in [&shared, &claude] {
+            assert!(read_text(&dir.join("SKILL.md")).contains("# Another"));
+        }
+        if symlink {
+            assert_eq!(
+                std::fs::canonicalize(&claude).unwrap(),
+                std::fs::canonicalize(&shared).unwrap()
+            );
+        }
+        let lock: serde_json::Value = serde_json::from_str(&read_text(&fx.lock_path())).unwrap();
+        let locked_mode = lock["skills"]["another"].get("installMode");
+        assert_eq!(
+            locked_mode.and_then(|m| m.as_str()),
+            (!symlink).then_some("copy")
+        );
+    }
+}

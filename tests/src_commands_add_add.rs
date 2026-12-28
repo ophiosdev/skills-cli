@@ -967,10 +967,10 @@ fn skips_an_agent_whose_install_path_is_a_category_directory() {
         "{}",
         result.stdout
     );
-    assert_stdout_contains(&result, "symlink \u{2192} Claude Code");
+    assert_stdout_contains(&result, "symlink: Claude Code\n");
     for line in result.stdout.lines() {
-        let is_hermes_link = (line.contains("symlink \u{2192}") || line.contains("copy \u{2192}"))
-            && line.contains("Hermes Agent");
+        let is_hermes_link =
+            (line.contains("symlink:") || line.contains("copy:")) && line.contains("Hermes Agent");
         assert!(!is_hermes_link, "unexpected Hermes link line: {line}");
     }
     assert_stdout_not_contains(&result, "overwrites:");
@@ -1276,16 +1276,15 @@ fn summarizes_agent_detection_for_directories() {
         );
         if !names.is_empty() {
             assert!(
-                result.stdout.contains(&format!(
-                    "Detected 2 of {} supported agents: {names}",
-                    agents().len()
-                )),
+                result
+                    .stdout
+                    .contains(&format!("Detected 2 agents: {names}")),
                 "row {i} stdout={}",
                 result.stdout
             );
         } else {
             assert!(
-                !result.stdout.contains("supported agents"),
+                !result.stdout.contains("Detected "),
                 "row {i} stdout={}",
                 result.stdout
             );
@@ -1448,13 +1447,13 @@ fn reports_the_real_copied_destination_in_the_summary_box_for_non_canonical_agen
         .expect("summary terminator");
     let summary = &result.stdout[..idx];
     assert!(
-        summary.contains(&format!("skills{MAIN_SEPARATOR}summary-path-skill")),
+        summary.contains(&format!(
+            "│    .aider-desk{MAIN_SEPARATOR}skills\n│      summary-path-skill\n"
+        )),
         "{summary}"
     );
     assert!(
-        !summary.contains(&format!(
-            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}summary-path-skill"
-        )),
+        !summary.contains(&format!(".agents{MAIN_SEPARATOR}skills")),
         "{summary}"
     );
     assert!(project
@@ -3110,6 +3109,56 @@ fn should_not_install_find_skills_when_running_inside_an_agent() {
         ))
         .exists());
     assert_ok(&result);
+}
+
+#[test]
+fn explains_how_to_write_a_branch_with_slashes_in_tree_urls() {
+    let root = tempfile::tempdir().unwrap();
+    let (repo, home, project) = (
+        root.path().join("repo"),
+        root.path().join("home"),
+        root.path().join("project"),
+    );
+    for dir in [&repo, &home, &project] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let api = common::TestServer::routes();
+    let env = env_with_home(
+        &home,
+        &[
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_COUNT", "1"),
+            (
+                "GIT_CONFIG_KEY_0",
+                &format!("url.{}.insteadOf", file_url(&repo)),
+            ),
+            ("GIT_CONFIG_VALUE_0", "https://github.com/acme/skills.git"),
+            ("SKILLS_GITHUB_API_URL", &api.url),
+        ],
+    );
+    let add = |source: &str, json: bool| {
+        let mut args = vec!["add", source, "-y"];
+        if json {
+            args.push("--json");
+        }
+        let result = run_cli(&args, Some(&project), Some(&env), None, None);
+        assert_eq!(result.exit_code, 1, "{}", out(&result));
+        result
+    };
+
+    let hint = "/tree/feature%2Flogin";
+    let slashed = "https://github.com/acme/skills/tree/feature/foo/skills";
+    assert_stdout_contains(&add(slashed, false), hint);
+    let entries: Value = serde_json::from_str(&add(slashed, true).stdout).unwrap();
+    assert!(entries[0]["error"].as_str().unwrap().contains(hint));
+
+    let encoded = add(
+        "https://github.com/acme/skills/tree/feature%2Ffoo/skills",
+        false,
+    );
+    assert_output_not_contains(&encoded, hint);
 }
 
 /// upstream gitignore describe setup: source with alpha+beta, empty project.

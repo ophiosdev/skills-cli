@@ -1137,3 +1137,301 @@ fn locked_path_restore_binds_to_lock_key_when_frontmatter_name_changes() {
         compute_skill_folder_hash(&project.join(".agents/skills/alpha")).unwrap()
     );
 }
+
+// -- --copy ----------------------------------------------------------------
+
+#[cfg(unix)]
+mod copy_mode {
+    use super::*;
+
+    fn setup_matching() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+        let (root, project, home) = agent_setup();
+        let before = write_matching_lock(&project);
+        (root, project, home, before)
+    }
+
+    fn claude(project: &Path, home: &Path, extra: &[&str]) -> CliResult {
+        let mut args = vec!["-a", "claude-code"];
+        args.extend_from_slice(extra);
+        restore(project, home, &args)
+    }
+
+    fn locked_mode(project: &Path) -> Option<String> {
+        read_lock(project)["skills"]["alpha"]["installMode"]
+            .as_str()
+            .map(str::to_string)
+    }
+
+    #[test]
+    fn copies_restored_skills_without_mutating_the_lock() {
+        let (_root, project, home, before) = setup_matching();
+        let result = claude(&project, &home, &["--copy"]);
+
+        assert_ok_both(&result);
+        assert_stdout_contains(&result, "Copying to Claude Code");
+        assert!(is_real_dir(&link_path(&project, ".claude")));
+        assert!(installed(&project, "alpha"));
+        assert_eq!(read_lock_raw(&project), before);
+    }
+
+    #[test]
+    fn replaces_links_of_already_installed_skills_with_copies() {
+        let (_root, project, home) = agent_setup();
+        assert_ok_both(&claude(&project, &home, &[]));
+        assert!(is_symlink(&link_path(&project, ".claude")));
+        let before = read_lock_raw(&project);
+
+        let result = claude(&project, &home, &["--copy"]);
+
+        assert_ok_both(&result);
+        assert_stdout_contains(&result, "1 skill already installed");
+        assert!(is_real_dir(&link_path(&project, ".claude")));
+        assert!(link_path(&project, ".claude").join("SKILL.md").exists());
+        assert!(installed(&project, "alpha"));
+        assert_eq!(read_lock_raw(&project), before);
+    }
+
+    #[test]
+    fn honors_copy_flag_then_config_mode_then_locked_install_mode() {
+        let (_root, project, home, before) = setup_matching();
+        let config = project.join("skills.config.yaml");
+
+        write_file(&config, "mode: copy\n");
+        let from_config = claude(&project, &home, &[]);
+        assert_ok_both(&from_config);
+        assert_stdout_contains(&from_config, "Copying to Claude Code");
+        assert!(is_real_dir(&link_path(&project, ".claude")));
+        assert_eq!(read_lock_raw(&project), before);
+
+        // config.mode: symlink overrides the locked copy mode but keeps it recorded.
+        let mut locked: serde_json::Value = serde_json::from_str(&before).unwrap();
+        locked["skills"]["alpha"]["installMode"] = "copy".into();
+        write_file(&project.join("skills-lock.json"), &locked.to_string());
+        write_file(&config, "mode: symlink\n");
+        std::fs::remove_dir_all(project.join(".claude")).unwrap();
+        assert_ok_both(&claude(&project, &home, &["--force"]));
+        assert!(is_symlink(&link_path(&project, ".claude")));
+        assert_eq!(locked_mode(&project).as_deref(), Some("copy"));
+
+        // --copy overrides config.mode: symlink.
+        write_file(&project.join("skills-lock.json"), &before);
+        assert_ok_both(&claude(&project, &home, &["--copy"]));
+        assert!(is_real_dir(&link_path(&project, ".claude")));
+        assert_eq!(locked_mode(&project), None);
+    }
+
+    #[test]
+    fn leaves_a_frozen_lock_untouched() {
+        let (_root, project, home) = agent_setup();
+        assert_ok_both(&claude(&project, &home, &[]));
+        let before = read_lock_raw(&project);
+
+        for extra in [&[][..], &["--force"][..]] {
+            std::fs::remove_dir_all(project.join(".claude")).unwrap();
+            let mut args = vec!["--copy", "--frozen-lockfile"];
+            args.extend_from_slice(extra);
+            assert_ok_both(&claude(&project, &home, &args));
+            assert!(is_real_dir(&link_path(&project, ".claude")));
+            assert_eq!(read_lock_raw(&project), before);
+        }
+    }
+
+    #[test]
+    fn changes_nothing_with_dry_run() {
+        let (_root, project, home) = agent_setup();
+        assert_ok_both(&claude(&project, &home, &[]));
+        let before = read_lock_raw(&project);
+
+        let planned = claude(&project, &home, &["--copy", "--dry-run"]);
+        assert_stdout_contains(&planned, "Would copy to Claude Code");
+        let forced = claude(&project, &home, &["--copy", "--dry-run", "--force"]);
+        assert_stdout_contains(&forced, "(copy)");
+        assert!(is_symlink(&link_path(&project, ".claude")));
+        assert_eq!(read_lock_raw(&project), before);
+    }
+
+    #[test]
+    fn keeps_links_that_do_not_point_at_the_shared_copy() {
+        let (_root, project, home) = agent_setup();
+        assert_ok_both(&restore(&project, &home, &[]));
+        let own = project.join("own/alpha");
+        write_skill(&own, "alpha");
+        std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(&own, link_path(&project, ".claude")).unwrap();
+
+        assert_ok_both(&claude(&project, &home, &["--copy"]));
+        assert!(is_symlink(&link_path(&project, ".claude")));
+    }
+
+    #[test]
+    fn keeps_the_shared_copy_when_the_agent_directory_links_to_it() {
+        let (_root, project, home) = agent_setup();
+        assert_ok_both(&restore(&project, &home, &[]));
+        let shared = project.join(".agents/skills/alpha");
+        let authored = project.join("authored");
+        std::fs::rename(&shared, &authored).unwrap();
+        std::os::unix::fs::symlink(&authored, &shared).unwrap();
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(
+            project.join(".agents/skills"),
+            project.join(".claude/skills"),
+        )
+        .unwrap();
+
+        assert_ok_both(&claude(&project, &home, &["--copy"]));
+        assert!(is_symlink(&link_path(&project, ".agents")));
+        assert!(installed(&project, "alpha"));
+    }
+
+    fn write_package(project: &Path, skill: &str, manifest: serde_json::Value) {
+        let package = project.join("node_modules/my-lib");
+        write_skill(&package.join("skills").join(skill), skill);
+        write_file(
+            &package.join("package.json"),
+            r#"{"name":"my-lib","version":"1.0.0"}"#,
+        );
+        write_file(&project.join("package.json"), &manifest.to_string());
+        write_file(
+            &project.join("skills-lock.json"),
+            &serde_json::json!({"version": 2, "skills": {skill: {
+                "source": "my-lib", "sourceType": "node_modules", "computedHash": "x"
+            }}})
+            .to_string(),
+        );
+    }
+
+    #[test]
+    fn copies_node_modules_skills_through_sync() {
+        let (_root, project, home) = agent_setup();
+        write_package(
+            &project,
+            "alpha",
+            serde_json::json!({"dependencies": {"my-lib": "1.0.0"}}),
+        );
+
+        assert_ok_both(&claude(&project, &home, &[]));
+        assert!(is_symlink(&link_path(&project, ".claude")));
+
+        assert_ok_both(&claude(&project, &home, &["--copy"]));
+        assert!(is_real_dir(&link_path(&project, ".claude")));
+        assert!(is_real_dir(&link_path(&project, ".agents")));
+    }
+
+    #[test]
+    fn copies_unlocked_package_json_sources_that_sync_installs() {
+        let (_root, project, home) = agent_setup();
+        let remote = project.join("remote");
+        make_git_repo(
+            &home,
+            &remote,
+            &[(
+                "skills/alpha/SKILL.md",
+                "---\nname: alpha\ndescription: alpha\n---\n# alpha\n",
+            )],
+        );
+        write_package(
+            &project,
+            "packaged",
+            serde_json::json!({
+                "dependencies": {"my-lib": "1.0.0"}, "skills": ["acme/skills"]
+            }),
+        );
+        let api = common::TestServer::routes();
+        let env = instead_env(
+            &home,
+            &api.url,
+            &[(&file_url(&remote), "https://github.com/acme/skills.git")],
+        );
+
+        let result = run_install_env(&project, &["-a", "claude-code", "--copy"], &env);
+        assert_ok_both(&result);
+        assert!(installed(&project, "alpha"), "{}", out(&result));
+        assert!(is_real_dir(&link_path(&project, ".claude")));
+        assert_eq!(locked_mode(&project), None);
+    }
+}
+
+#[test]
+fn frozen_checks_well_known_files_before_replacing_a_renamed_skill_or_linking_agents() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let server = common::TestServer::routes();
+    let base = "/.well-known/skills";
+    server.set_text(
+        &format!("{base}/index.json"),
+        200,
+        r#"{"skills":[{"name":"alpha","description":"demo","files":["SKILL.md","refs/a.txt"]}]}"#,
+    );
+    let serve = |body: &str, reference: &str| {
+        server.set_text(
+            &format!("{base}/alpha/SKILL.md"),
+            200,
+            &format!("---\nname: alpha\ndescription: demo\n---\n{body}\n"),
+        );
+        server.set_text(&format!("{base}/alpha/refs/a.txt"), 200, reference);
+    };
+    let env = env_of(&[
+        ("HOME", home.to_str().unwrap()),
+        ("USERPROFILE", home.to_str().unwrap()),
+        ("SKILLS_DOWNLOAD_URL", &server.url),
+        ("SKILLS_GITHUB_API_URL", &server.url),
+    ]);
+
+    serve("v1", "original");
+    let added = run_cli(
+        &[
+            "add",
+            "https://example.com",
+            "-a",
+            "universal",
+            "-y",
+            "--rename",
+            "alias",
+        ],
+        Some(&project),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_ok_both(&added);
+    let before = read_lock_raw(&project);
+    let dir = project.join(format!(
+        ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alias"
+    ));
+    let file = dir.join("SKILL.md");
+    let locked = std::fs::read_to_string(&file).unwrap();
+    let args = ["-a", "claude-code", "--frozen-lockfile"];
+
+    write_file(&file, "my notes");
+    serve("v2", "original");
+    let changed = run_install_env(&project, &args, &env);
+    assert_eq!(changed.exit_code, 1, "{}", out(&changed));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "my notes");
+    assert!(!project.join(".claude").exists());
+    assert_eq!(read_lock_raw(&project), before);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    serve("v1", "changed");
+    let forced = run_install_env(
+        &project,
+        &["-a", "claude-code", "--frozen-lockfile", "--force"],
+        &env,
+    );
+    assert_eq!(forced.exit_code, 1, "{}", out(&forced));
+    assert!(!dir.exists());
+    assert!(!project.join(".claude").exists());
+    assert_eq!(read_lock_raw(&project), before);
+
+    serve("v1", "original");
+    let matching = run_install_env(&project, &args, &env);
+    assert_ok_both(&matching);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), locked);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("refs").join("a.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(read_lock_raw(&project), before);
+}

@@ -1,8 +1,8 @@
 use skills::sources::update_source::{
     build_github_compare_url, build_local_clone_source, build_local_update_source,
-    build_update_install_source, format_source_input, locked_subpath_for_update,
-    matches_update_source, should_use_full_depth_for_update, LocalUpdateSourceEntry,
-    UpdateSourceEntry,
+    build_reinstall_commands, build_update_install_source, format_source_input,
+    locked_subpath_for_update, matches_update_source, shell_quote,
+    should_use_full_depth_for_update, LocalUpdateSourceEntry, ReinstallSkill, UpdateSourceEntry,
 };
 
 fn entry(
@@ -802,4 +802,146 @@ fn omits_compare_links_without_distinct_commits_or_github_url() {
         build_github_compare_url("https://gitlab.com/org/repo", Some(&old), Some(&new)),
         None
     );
+}
+
+#[test]
+fn keeps_ambiguous_folders_out_of_the_clone_url_and_ref() {
+    use skills::sources::parser::{parse_source, ParseSourceOptions};
+    let parse = |source: &str| parse_source(source, &ParseSourceOptions::default()).unwrap();
+    for (source_type, source, folder) in [
+        (
+            "gitlab",
+            "https://gitlab.com/group/team/repo",
+            "skills/review",
+        ),
+        ("github", "owner/repo", "skills/c#"),
+    ] {
+        let path = format!("{folder}/SKILL.md");
+        let locked = local(
+            source,
+            Some(source_type),
+            None,
+            Some("release"),
+            Some(&path),
+        );
+        let tracked = entry(
+            source,
+            Some(source_type),
+            None,
+            Some("release"),
+            Some(&path),
+        );
+        for built in [
+            build_local_update_source(&locked).unwrap(),
+            build_update_install_source(&tracked).unwrap(),
+        ] {
+            let parsed = parse(&built);
+            assert_eq!(parsed.url, parse(source).url, "{built}");
+            assert_eq!(parsed.r#ref.as_deref(), Some("release"), "{built}");
+        }
+        assert_eq!(locked_subpath_for_update(&locked).as_deref(), Some(folder));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn quotes_values_that_a_posix_shell_reads_back() {
+    let pasted = [
+        "owner/repo",
+        "https://example.com/a.git#feature%2Fx",
+        "/tmp/my team's skills",
+        "$(echo pwned) `id` \"x\" & ; | * ~ !",
+        "~/skills",
+        "代码审查",
+    ];
+    let quoted: Vec<String> = pasted
+        .iter()
+        .map(|value| shell_quote(value, false).unwrap())
+        .collect();
+    let output = std::process::Command::new("sh")
+        .args(["-c", &format!("printf '%s\\n' {}", quoted.join(" "))])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{}\n", pasted.join("\n"))
+    );
+}
+
+#[test]
+fn quotes_safe_windows_values_and_rejects_unsafe_cross_shell_values() {
+    for (value, expected) in [
+        ("owner/repo", "owner/repo"),
+        ("C:\\my skills", "\"C:\\my skills\""),
+        ("/tmp/my team's skills", "\"/tmp/my team's skills\""),
+        ("代码审查", "\"代码审查\""),
+        ("\x1b[2Jalpha", "alpha"),
+    ] {
+        assert_eq!(shell_quote(value, true).as_deref(), Some(expected));
+    }
+    for value in [
+        "it's $(whoami)",
+        "skill$x&calc",
+        "a&calc",
+        "a|calc",
+        "%COMSPEC%",
+        "!PATH!",
+        "a^&calc",
+        "a\" & calc",
+        "a`n calc",
+        "a;calc",
+        "a<in>out",
+        "a\u{201d};calc",
+        "C:\\skills\\",
+        "a\ncalc",
+        "a\rcalc",
+        "\x1b[2J",
+    ] {
+        assert_eq!(shell_quote(value, true), None, "{value:?}");
+    }
+    assert_eq!(shell_quote("a\ncalc", false), None);
+    assert_eq!(shell_quote("a\rcalc", false), None);
+}
+
+fn reinstall(name: &str, skill_name: Option<&str>) -> ReinstallSkill {
+    ReinstallSkill {
+        name: name.into(),
+        skill_name: skill_name.map(str::to_owned),
+        install_mode: None,
+    }
+}
+
+#[test]
+fn omits_reinstall_commands_with_unsafe_sources_names_or_renames() {
+    let alpha = reinstall("alpha", None);
+    for (source, windows) in [("owner/repo$x&calc", true), ("--no-config", false)] {
+        let hints = build_reinstall_commands(source, std::slice::from_ref(&alpha), false, windows);
+        assert!(hints.commands.is_empty());
+        assert_eq!(hints.omitted, std::slice::from_ref(&alpha));
+    }
+
+    let unsafe_windows = [
+        reinstall("evil$x&calc", None),
+        reinstall("safe-local", Some("evil%COMSPEC%")),
+        reinstall("evil\" & calc", Some("upstream")),
+        reinstall("evil`id`", Some("upstream")),
+    ];
+    // Option-shaped and wildcard arguments are rejected on every platform.
+    let unsafe_anywhere = [
+        reinstall("--no-config", None),
+        reinstall("\x1b[31m--all", None),
+        reinstall("*", None),
+        reinstall("safe-local", Some("--all")),
+        reinstall("--no-config", Some("upstream")),
+    ];
+    for (rejected, windows) in [(&unsafe_windows[..], true), (&unsafe_anywhere[..], false)] {
+        let mut skills = vec![alpha.clone()];
+        skills.extend_from_slice(rejected);
+        let hints = build_reinstall_commands("owner/repo", &skills, true, windows);
+        assert_eq!(
+            hints.commands,
+            ["skills add owner/repo --skill alpha -g -y"]
+        );
+        assert_eq!(hints.omitted, rejected);
+    }
 }

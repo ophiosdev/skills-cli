@@ -754,6 +754,7 @@ fn skipped(source_url: &str, source_type: &str, r#ref: Option<&str>) -> SkippedS
         source_url: source_url.into(),
         source_type: source_type.into(),
         r#ref: r#ref.map(|s| s.to_string()),
+        ..Default::default()
     }
 }
 
@@ -2054,12 +2055,86 @@ fn global_skipped_listing_replaces_all_up_to_date_message() {
     );
     assert!(
         r.stdout
-            .contains("skills add https://github.com/other/repo.git -g -y"),
+            .contains("skills add https://github.com/other/repo.git --skill skill-b -g -y"),
         "{}",
         r.stdout
     );
     assert!(
         !r.stdout.contains("All global skills are up to date"),
+        "{}",
+        r.stdout
+    );
+}
+
+fn hints<'a>(stdout: &'a str, label: &str) -> Vec<&'a str> {
+    stdout
+        .lines()
+        .filter_map(|line| line.split_once(label).map(|(_, hint)| hint.trim()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn global_reinstall_hints_keep_the_skill_selection_name_and_copy_mode() {
+    let fx = Fx::new();
+    let local = |extra: serde_json::Value| {
+        let mut entry = unchecked_entry();
+        entry["sourceType"] = "local".into();
+        entry["sourceUrl"] = "/tmp/my team's skills".into();
+        for (key, value) in extra.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        entry
+    };
+    let copy = || local(serde_json::json!({"installMode": "copy"}));
+    fx.write_global_lock(&serde_json::json!({"version": 3, "skills": {
+        "alpha": copy(),
+        "Beta Two": copy(),
+        "gamma": local(serde_json::json!({})),
+        "local": local(serde_json::json!({"skillName": "upstream", "installMode": "copy"})),
+        "other": unchecked_entry(),
+        "--no-config": unchecked_entry(),
+    }}));
+
+    let r = fx.cli(&["update", "-g", "-y"]);
+
+    let source = r"'/tmp/my team'\''s skills'";
+    let mut found = hints(&r.stdout, "To update: ");
+    found.sort_unstable();
+    let mut expected = [
+        format!("skills add {source} --skill alpha 'Beta Two' --copy -g -y"),
+        format!("skills add {source} --skill gamma -g -y"),
+        format!("skills add {source} --skill upstream --rename local --copy -g -y"),
+        "skills add https://github.com/other/repo.git --skill other -g -y".to_string(),
+        "reinstall --no-config manually; the source or skill name cannot be safely represented as a command.".to_string(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(found, expected, "{}", r.stdout);
+}
+
+#[test]
+fn project_refresh_hints_select_only_the_skill_that_cannot_be_updated() {
+    let fx = Fx::new();
+    write_file(
+        &fx.project.join("skills-lock.json"),
+        &serde_json::json!({"version": 2, "skills": {
+            "alpha": {"source": "owner/repo", "sourceType": "github", "computedHash": "x"},
+            "local": {"source": "owner/repo", "sourceType": "github", "computedHash": "x",
+                      "skillName": "upstream", "installMode": "copy"},
+        }})
+        .to_string(),
+    );
+
+    let r = fx.cli(&["update", "-p", "-y"]);
+
+    let mut found = hints(&r.stdout, "To refresh: ");
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "skills add owner/repo --skill alpha -y",
+            "skills add owner/repo --skill upstream --rename local --copy -y",
+        ],
         "{}",
         r.stdout
     );

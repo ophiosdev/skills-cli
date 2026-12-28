@@ -1,3 +1,4 @@
+use crate::skills::sanitize::strip_terminal_escapes;
 use crate::sources::git::is_commit_sha;
 use crate::sources::parser::{parse_source, ParseSourceOptions};
 use crate::types::SourceKind;
@@ -165,10 +166,14 @@ fn parse_url(url: &str) -> Option<ParsedUrl> {
 }
 
 /// Whether a skill folder can be safely appended to the given source as a
-/// subpath. Only true for sources the source-parser can resolve as a
-/// GitHub/GitLab tree URL — owner/repo shorthand or an HTTPS URL on those
-/// hosts. Full SSH URLs and generic Git URLs cannot carry one.
-fn supports_appended_subpath(source: &str) -> bool {
+/// subpath. Only true for folders the source-parser can tell apart from the
+/// repository and ref: owner/repo shorthand or a github.com HTTPS URL. Full SSH
+/// URLs and generic Git URLs cannot carry one.
+fn supports_appended_subpath(source: &str, skill_path: &str) -> bool {
+    // A literal # would start a Git ref fragment.
+    if skill_path.contains('#') {
+        return false;
+    }
     // A file:// URL names a local repository root; appending the skill folder
     // would name a subdirectory that is not itself a cloneable repository.
     // Callers fall back to clone + locked-subpath discovery instead.
@@ -180,10 +185,8 @@ fn supports_appended_subpath(source: &str) -> bool {
         return false;
     }
     if source.starts_with("http://") || source.starts_with("https://") {
-        return match parse_url(source) {
-            Some(parsed) => parsed.hostname == "github.com" || parsed.hostname == "gitlab.com",
-            None => false,
-        };
+        // GitLab interprets extra path segments as nested groups.
+        return parse_url(source).is_some_and(|parsed| parsed.hostname == "github.com");
     }
     true
 }
@@ -382,7 +385,7 @@ fn format_source_with_path(
     let Some(skill_path) = skill_path else {
         return Some(format_source_input(source, r));
     };
-    if !supports_appended_subpath(source) {
+    if !supports_appended_subpath(source, skill_path) {
         return Some(format_source_input(source, r));
     }
     let folder = derive_skill_folder(skill_path);
@@ -409,16 +412,16 @@ pub fn build_local_clone_source(entry: &LocalUpdateSourceEntry) -> Option<String
 }
 
 pub fn should_use_full_depth_for_update(entry: &LocalUpdateSourceEntry) -> bool {
-    if entry.skill_path.as_deref().is_none_or(|s| s.is_empty()) {
+    let Some(skill_path) = entry.skill_path.as_deref().filter(|s| !s.is_empty()) else {
         return false;
-    }
+    };
     match get_source_for_entry(
         &entry.source,
         &entry.source_url,
         entry.source_type.as_deref(),
         false,
     ) {
-        Some(source) => !supports_appended_subpath(&source),
+        Some(source) => !supports_appended_subpath(&source, skill_path),
         None => false,
     }
 }
@@ -484,4 +487,136 @@ pub fn build_local_update_source(entry: &LocalUpdateSourceEntry) -> Option<Strin
         entry.skill_path.as_deref(),
         entry.r#ref.as_deref(),
     )
+}
+
+/// Quote a value for copy-paste shell hints, or `None` when it cannot be
+/// safely represented.
+pub fn shell_quote(value: &str, windows: bool) -> Option<String> {
+    if value.contains(['\t', '\r', '\n', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    let text = strip_terminal_escapes(value);
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let starts_safely = text
+        .chars()
+        .next()
+        .map(|c| is_word(c) || matches!(c, '.' | '/'))?;
+    if starts_safely
+        && text
+            .chars()
+            .all(|c| is_word(c) || matches!(c, '.' | '/' | ':' | '@' | '+' | '-'))
+    {
+        return Some(text);
+    }
+    if !windows {
+        return Some(format!("'{}'", text.replace('\'', "'\\''")));
+    }
+    // Windows users may paste hints into cmd.exe or PowerShell; only
+    // double-quote values safe in both.
+    let safe = text.chars().all(|c| {
+        c.is_alphanumeric()
+            || unicode_mark(c)
+            || matches!(
+                c,
+                ' ' | '.' | '_' | ':' | '/' | '@' | '+' | '#' | '\'' | '\\' | '-'
+            )
+    });
+    (safe && !text.ends_with('\\')).then(|| format!("\"{text}\""))
+}
+
+/// Combining marks used by decomposed Latin names; other marks are treated as
+/// unsafe, which only omits the hint.
+fn unicode_mark(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{3099}' | '\u{309a}')
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReinstallSkill {
+    pub name: String,
+    pub skill_name: Option<String>,
+    pub install_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReinstallCommands {
+    pub commands: Vec<String>,
+    pub omitted: Vec<ReinstallSkill>,
+}
+
+fn quote_reinstall_arg(value: &str, windows: bool) -> Option<String> {
+    let clean = strip_terminal_escapes(value);
+    // A leading `-` would be parsed as an option, and `*` selects all skills.
+    if clean.starts_with('-') || clean == "*" {
+        return None;
+    }
+    shell_quote(value, windows)
+}
+
+/// `skills add` commands that reinstall `skills` from `source`, plus the skills
+/// that no command can safely name.
+pub fn build_reinstall_commands(
+    source: &str,
+    skills: &[ReinstallSkill],
+    is_global: bool,
+    windows: bool,
+) -> ReinstallCommands {
+    let Some(quoted_source) = quote_reinstall_arg(source, windows) else {
+        return ReinstallCommands {
+            commands: Vec::new(),
+            omitted: skills.to_vec(),
+        };
+    };
+    // `--rename` accepts a single skill, so each renamed skill gets its own command.
+    let mut groups: Vec<Vec<&ReinstallSkill>> = Vec::new();
+    for skill in skills {
+        let existing = groups.iter_mut().find(|group| {
+            skill.skill_name.is_none()
+                && group[0].skill_name.is_none()
+                && group[0].install_mode == skill.install_mode
+        });
+        match existing {
+            Some(group) => group.push(skill),
+            None => groups.push(vec![skill]),
+        }
+    }
+    let mut result = ReinstallCommands::default();
+    for group in groups {
+        let first = group[0];
+        let quoted_rename = if first.skill_name.is_some() {
+            let Some(rename) = quote_reinstall_arg(&first.name, windows) else {
+                result.omitted.extend(group.into_iter().cloned());
+                continue;
+            };
+            Some(rename)
+        } else {
+            None
+        };
+        let mut quoted_skills: Vec<String> = Vec::new();
+        for skill in &group {
+            let selector = skill.skill_name.as_deref().unwrap_or(&skill.name);
+            match quote_reinstall_arg(selector, windows) {
+                Some(quoted) => quoted_skills.push(quoted),
+                None => result.omitted.push((*skill).clone()),
+            }
+        }
+        if quoted_skills.is_empty() {
+            continue;
+        }
+        let mut command = format!(
+            "skills add {quoted_source} --skill {}",
+            quoted_skills.join(" ")
+        );
+        if let Some(rename) = quoted_rename {
+            command.push_str(&format!(" --rename {rename}"));
+        }
+        if first.install_mode.as_deref() == Some("copy") {
+            command.push_str(" --copy");
+        }
+        if is_global {
+            command.push_str(" -g");
+        }
+        command.push_str(" -y");
+        result.commands.push(command);
+    }
+    result
 }

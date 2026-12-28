@@ -811,9 +811,9 @@ pub fn build_starter_config_template(scope: ConfigScope) -> String {
     if scope == ConfigScope::Global {
         return [
             format!("# yaml-language-server: $schema={}", CONFIG_SCHEMA_URL),
-            "# Global skills CLI configuration (~/.config/skills/config.yaml)".to_string(),
-            "# Local project settings in ./skills.config.yaml override these per key".to_string(),
-            "# (except global-only keys: scope, telemetry, audit, git).".to_string(),
+            "# Global skills CLI configuration".to_string(),
+            "# Project settings take precedence for each key.".to_string(),
+            "# Only the global config can set scope, telemetry, audit and git.".to_string(),
             "".to_string(),
             "# Default scope for commands: project | global".to_string(),
             "# scope: global".to_string(),
@@ -853,9 +853,8 @@ pub fn build_starter_config_template(scope: ConfigScope) -> String {
 
     [
         format!("# yaml-language-server: $schema={}", CONFIG_SCHEMA_URL),
-        "# Project skills CLI configuration (./skills.config.yaml)".to_string(),
-        "# Note: global-only keys (scope, telemetry, audit, git) belong in ~/.config/skills/config.yaml."
-            .to_string(),
+        "# Project skills CLI configuration".to_string(),
+        "# Set scope, telemetry, audit and git in the global config only.".to_string(),
         "".to_string(),
         "# Install method: auto | symlink | copy".to_string(),
         "# mode: auto".to_string(),

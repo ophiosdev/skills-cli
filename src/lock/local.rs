@@ -1,11 +1,10 @@
 use crate::diagnostics::{Diagnostic, Result};
 use crate::lock::file::{invalid_lock_diagnostic, read_lock_json, write_serializable_lock};
 use crate::skills::sanitize::sanitize_name;
-use crate::types::Skill;
 use crate::utils::paths::{normalize_path, resolve_path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -501,29 +500,6 @@ pub fn lock_change_reason(
         ));
     }
     None
-}
-
-pub(crate) fn frozen_lockfile_changes(
-    selected: &[Skill],
-    wellknown_names: &HashSet<String>,
-    lock: &LocalSkillLockFile,
-    hash_of: impl Fn(&Skill) -> String,
-    display_name_of: impl Fn(&Skill) -> String,
-) -> Vec<String> {
-    let mut changes: Vec<String> = Vec::new();
-    for skill in selected {
-        if wellknown_names.contains(&display_name_of(skill)) {
-            continue;
-        }
-        let compare = LocalSkillLockEntry {
-            computed_hash: hash_of(skill),
-            ..Default::default()
-        };
-        if let Some(reason) = lock_change_reason(lock, &skill.name, &compare) {
-            changes.push(reason);
-        }
-    }
-    changes
 }
 
 pub fn frozen_lockfile_error(changes: &[String]) -> Diagnostic {

@@ -71,11 +71,10 @@ fn format_value_string(value: &Value) -> String {
 
 fn format_origin(origin: &str) -> String {
     match origin {
-        "local" => origin.to_string(),
-        "global" => origin.to_string(),
-        "env" => origin.to_string(),
-        "file" => origin.to_string(),
-        _ => "default".to_string(),
+        "local" | "file" => PC.cyan(origin),
+        "global" => PC.green(origin),
+        "env" => PC.yellow(origin),
+        _ => PC.dim("default"),
     }
 }
 
@@ -292,30 +291,44 @@ fn handle_list(flags: &Flags, cwd: &Path) -> Result<i32> {
     if let Some(p) = &loaded.sources.global {
         source_list.push(format!("global: {}", p.display()));
     }
+    println!("{}", PC.bold("Effective config"));
     if source_list.is_empty() {
-        println!("{} (defaults)", PC.bold("Effective config"));
-    } else {
-        println!(
-            "{} ({})",
-            PC.bold("Effective config"),
-            source_list.join(", ")
-        );
+        source_list.push("(defaults)".to_string());
     }
-    let width = DISPLAY_KEYS.iter().map(|k| k.len()).max().unwrap_or(0);
-    for key in DISPLAY_KEYS {
-        let value = get_effective_config_value(&loaded.config, key).unwrap_or(Value::Null);
-        let origin = loaded
-            .origins
-            .get(*key)
-            .cloned()
-            .unwrap_or_else(|| "default".to_string());
-        println!(
-            "  {:<width$}  {}  [{}]",
-            key,
-            value_to_display(&value),
-            format_origin(&origin),
-            width = width
-        );
+    for source in &source_list {
+        println!("  {}", PC.dim(source));
+    }
+    println!();
+
+    let rows: Vec<(&str, String, String)> = DISPLAY_KEYS
+        .iter()
+        .map(|key| {
+            let value = get_effective_config_value(&loaded.config, key).unwrap_or(Value::Null);
+            let origin = loaded
+                .origins
+                .get(*key)
+                .cloned()
+                .unwrap_or_else(|| "default".to_string());
+            (*key, value_to_display(&value), origin)
+        })
+        .collect();
+    let key_width = rows.iter().map(|(key, _, _)| key.len()).max().unwrap_or(0);
+    let value_width = rows
+        .iter()
+        .map(|(_, value, _)| value.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(32);
+    for (key, value, origin) in &rows {
+        let key = format!("{key:<key_width$}");
+        let gap = (value_width + 2).saturating_sub(value.chars().count());
+        let pad = " ".repeat(gap.max(2));
+        let (key, value) = if origin == "default" {
+            (PC.dim(&key), PC.dim(value))
+        } else {
+            (PC.bold(&key), value.clone())
+        };
+        println!("  {key}  {value}{pad}{}", format_origin(origin));
     }
     Ok(0)
 }
@@ -524,7 +537,7 @@ fn handle_path(flags: &Flags, cwd: &Path) -> Result<i32> {
 
 fn handle_init(flags: &Flags, cwd: &Path) -> Result<i32> {
     let scope = resolve_scope(flags.local, flags.global)?;
-    let target = canonical_for(scope, cwd);
+    let target = resolve_write_path(scope, cwd);
     init_config_file(&target, scope.editor_scope(), flags.force)?;
     println!(
         "Created {} config at {}",

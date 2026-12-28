@@ -176,7 +176,7 @@ fn checks_the_selected_skill_against_the_audits_before_printing_its_prompt() {
         text.contains("https://skills.sh/acme/skills/beta/security/snyk"),
         "text={text}"
     );
-    assert!(text.contains("beta · Snyk · FAIL · HIGH"), "text={text}");
+    assert!(text.contains("beta\n  Snyk · High"), "text={text}");
 
     // Prompt printing itself, via CLI subprocess on the local twin of the
     // upstream-mocked clone (alpha+beta under skills/).

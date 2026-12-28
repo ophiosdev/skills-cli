@@ -494,7 +494,7 @@ fn pins_installed_skills_and_preserves_other_lock_fields_as_written() {
 }
 
 #[test]
-fn pins_an_explicitly_installed_internal_skill_only_while_a_clean_restore_can_select_it() {
+fn pins_an_explicitly_installed_internal_skill_even_when_a_root_skill_shares_its_name() {
     let fx = Fx::new();
     fx.publish1("v1");
     let skill_md = fx.repo.join(format!(
@@ -532,10 +532,21 @@ fn pins_an_explicitly_installed_internal_skill_only_while_a_clean_restore_can_se
     );
     fx.git(&["add", "SKILL.md"]);
     fx.git(&["commit", "-qm", "add shadowing root skill"]);
-    let before = lock.to_string();
-    write_file(&fx.lock_path(), &before);
+    // The locked subpath keeps selecting skills/alpha (upstream #3268).
+    let shadowed = fx.git(&["rev-parse", "HEAD"]);
+    write_file(&fx.lock_path(), &lock.to_string());
     assert_eq!(fx.cli(&["install", "-a", "universal"]).exit_code, 0);
-    assert_eq!(fs::read_to_string(fx.lock_path()).unwrap(), before);
+    assert_eq!(
+        fx.lock_entry("alpha")["commit"].as_str(),
+        Some(shadowed.as_str())
+    );
+    fx.clear_install();
+    assert_eq!(
+        fx.cli(&["install", "-a", "universal", "--frozen-lockfile"])
+            .exit_code,
+        0
+    );
+    assert_eq!(fx.installed_body("alpha"), installed);
 }
 
 #[test]

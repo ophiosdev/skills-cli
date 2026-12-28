@@ -3,18 +3,19 @@ use crate::agents::definitions::{
     is_universal_agent,
 };
 use crate::agents::installer::{
-    get_canonical_path, get_install_path, install_skill_for_agent, InstallOptions,
+    get_canonical_path, get_install_path, install_skill_for_agent, resolve_parent_symlinks,
+    InstallOptions,
 };
-use crate::config::loader::{load_config_layers, InternalLoadConfigOptions};
+use crate::config::loader::{get_raw_config_value, load_config_layers, InternalLoadConfigOptions};
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::local::{
-    add_skills_to_local_lock, frozen_lockfile_error, get_locked_skill_state, read_local_lock,
-    LocalSkillLockEntry,
+    add_skills_to_local_lock, get_locked_skill_state, read_local_lock, LocalSkillLockEntry,
 };
 use crate::skills::pipeline::{
-    build_project_lock_entries, clear_placement_side_channels, fetch_sources,
-    get_skill_source_path, install_fetched_select, project_placement, release_source, rename_skill,
-    set_create_missing_roots, source_skill_hash, FetchedSource, ResolvedSkills, SourceRequest,
+    build_project_lock_entries, check_frozen_selection, clear_placement_side_channels,
+    fetch_sources, get_skill_source_path, install_fetched_select, project_placement,
+    release_source, rename_skill, set_create_missing_roots, FetchedSource, ResolvedSkills,
+    SourceRequest,
 };
 use crate::skills::relocation::{
     normalize_skill_path, resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
@@ -26,6 +27,7 @@ use crate::types::{
     SourceKind,
 };
 use crate::ui::color::PC;
+use crate::ui::format::format_list;
 use crate::ui::prompts::{
     clack_log_error, clack_log_info, clack_log_message, clack_log_success, clack_log_warn,
 };
@@ -36,6 +38,7 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct InstallFromLockOptions {
     pub agent: Option<Vec<String>>,
+    pub copy: bool,
     pub dry_run: bool,
     pub frozen_lockfile: bool,
     pub force: bool,
@@ -194,6 +197,7 @@ pub fn parse_install_options(args: &[String]) -> Result<InstallFromLockOptions> 
     }
     Ok(InstallFromLockOptions {
         agent: value_list(values, "agent"),
+        copy: value_bool(values, "copy"),
         dry_run: value_bool(values, "dry-run"),
         frozen_lockfile,
         force: value_bool(values, "force"),
@@ -343,11 +347,31 @@ fn select_locked_skills(
     )
 }
 
+/// Whether `install_path` is a link to the shared copy, rather than the shared
+/// copy itself reached through a linked agent directory.
+fn links_to_shared_copy(install_path: &Path, shared_path: &Path) -> bool {
+    let is_link = std::fs::symlink_metadata(install_path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_link || resolve_parent_symlinks(install_path) == resolve_parent_symlinks(shared_path) {
+        return false;
+    }
+    match (
+        std::fs::canonicalize(install_path),
+        std::fs::canonicalize(shared_path),
+    ) {
+        (Ok(install_target), Ok(shared_target)) => install_target == shared_target,
+        _ => false,
+    }
+}
+
+/// Add missing agent symlinks/copies for already-installed skills.
 fn link_installed_skills(
     skill_names: &[String],
     lock_skills: &HashMap<String, LocalSkillLockEntry>,
     target_agents: &[AgentType],
     cwd: &Path,
+    override_mode: Option<InstallMode>,
 ) -> bool {
     let mut any_failed = false;
     for name in skill_names {
@@ -358,15 +382,15 @@ fn link_installed_skills(
                 ..Default::default()
             },
         );
-        let mode = if lock_skills
+        let locked_copy = lock_skills
             .get(name.as_str())
             .and_then(|e| e.install_mode.as_deref())
-            == Some("copy")
-        {
+            == Some("copy");
+        let mode = override_mode.unwrap_or(if locked_copy {
             InstallMode::Copy
         } else {
             InstallMode::Symlink
-        };
+        });
         let subagents = lock_skills
             .get(name.as_str())
             .and_then(|e| e.subagents.clone());
@@ -383,7 +407,9 @@ fn link_installed_skills(
                     ..Default::default()
                 },
             );
-            if install_path.exists() {
+            if install_path.exists()
+                && !(mode == InstallMode::Copy && links_to_shared_copy(&install_path, &canonical))
+            {
                 continue;
             }
             let skill = Skill {
@@ -437,6 +463,19 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             })
         });
         loaded.ok().map(|l| l.config)
+    };
+    // --copy > config.mode > each entry's locked installMode.
+    let override_mode = if options.copy {
+        Some(InstallMode::Copy)
+    } else {
+        let config_mode = config
+            .as_ref()
+            .and_then(|c| get_raw_config_value(c, "mode"));
+        match config_mode.as_ref().and_then(|v| v.as_str()) {
+            Some("copy") => Some(InstallMode::Copy),
+            Some("symlink") => Some(InstallMode::Symlink),
+            _ => None,
+        }
     };
 
     let lock = read_local_lock(Some(&cwd), !frozen && !dry_run)?;
@@ -501,7 +540,10 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
 
         let download = entry.source_type == "download";
         let well_known = entry.source_type == "well-known";
-        let copy = entry.install_mode.as_deref() == Some("copy");
+        let copy = match override_mode {
+            Some(mode) => mode == InstallMode::Copy,
+            None => entry.install_mode.as_deref() == Some("copy"),
+        };
         let pinned = !download && entry.commit.is_some();
         // Group Git sources by repository at their locked commit/ref.
         let install_source: Option<String> = if download {
@@ -619,15 +661,19 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         ));
     }
     if !linked_agents.is_empty() && (remote_count > 0 || !already_installed.is_empty()) {
-        let agent_names = linked_agents
+        let agent_names: Vec<String> = linked_agents
             .iter()
             .map(|a| agent_display_name(*a))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect();
+        let (planned, active) = if override_mode == Some(InstallMode::Copy) {
+            ("Would copy", "Copying")
+        } else {
+            ("Would link", "Linking")
+        };
         clack_log_info(&format!(
             "{} to {}",
-            if dry_run { "Would link" } else { "Linking" },
-            agent_names
+            if dry_run { planned } else { active },
+            format_list(&agent_names, 5)
         ));
     }
 
@@ -644,7 +690,13 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             ));
         }
         groups.clear();
-    } else if link_installed_skills(&already_installed, &lock.skills, &linked_agents, &cwd) {
+    } else if link_installed_skills(
+        &already_installed,
+        &lock.skills,
+        &linked_agents,
+        &cwd,
+        override_mode,
+    ) {
         exit_code = 1;
     }
 
@@ -712,11 +764,6 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         set_create_missing_roots(roots);
         // Selection binds locked paths to their lock keys; under
         // --frozen-lockfile, refuse changed content before writing it.
-        let wellknown_names: std::collections::HashSet<String> = install_target
-            .resolved
-            .as_ref()
-            .map(|r| r.well_known_skills.keys().cloned().collect())
-            .unwrap_or_default();
         let frozen_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
         let frozen_error_ref = &frozen_error;
         let resolution_cell: std::cell::RefCell<SkillResolution> =
@@ -724,20 +771,16 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         let resolution_ref = &resolution_cell;
         let lock_ref = &lock;
         let group_entries = group.entries.clone();
+        let first_agent = placement.targets.first().map(|t| t.agent);
         let select = move |found_skills: &[Skill], resolved: &ResolvedSkills| -> Vec<Skill> {
             let (selected, resolution) =
                 select_locked_skills(found_skills, resolved, &group_entries);
             *resolution_ref.borrow_mut() = resolution;
             if frozen {
-                let changes = crate::lock::local::frozen_lockfile_changes(
-                    &selected,
-                    &wellknown_names,
-                    lock_ref,
-                    |s| source_skill_hash(s, None),
-                    crate::skills::discovery::get_skill_display_name,
-                );
-                if !changes.is_empty() {
-                    *frozen_error_ref.borrow_mut() = Some(frozen_lockfile_error(&changes).message);
+                if let Err(error) =
+                    check_frozen_selection(&selected, resolved, lock_ref, first_agent)
+                {
+                    *frozen_error_ref.borrow_mut() = Some(error.message);
                     return Vec::new();
                 }
             }
@@ -769,14 +812,18 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             }
         }
         if !frozen && !outcome.installed.is_empty() {
-            let install_mode = if group.copy { Some("copy") } else { None };
-            pending_lock_updates.extend(build_project_lock_entries(
+            let mut updates = build_project_lock_entries(
                 &install_target,
                 &outcome.installed,
                 Some(&|name: &str| lock.skills.get(name).and_then(|e| e.via.clone())),
-                install_mode,
+                None,
                 Some(&cwd),
-            ));
+            );
+            // Overrides apply to this run only; the lock keeps its own mode.
+            for (name, entry) in &mut updates {
+                entry.install_mode = lock.skills.get(name).and_then(|e| e.install_mode.clone());
+            }
+            pending_lock_updates.extend(updates);
         }
         release_source(&install_target);
 
@@ -903,6 +950,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
                     .collect(),
             ),
             yes: true,
+            copy: options.copy,
             dry_run,
             frozen_lockfile: frozen,
             cleanup: true,

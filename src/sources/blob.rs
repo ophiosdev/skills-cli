@@ -1,5 +1,5 @@
 use crate::diagnostics::{Diagnostic, Result};
-use crate::skills::discovery::{is_internal_skill, CONTAINER_SKIP_DIRS};
+use crate::skills::discovery::{is_internal_skill, CONTAINER_SKIP_DIRS, FALLBACK_SKIP_DIRS};
 use crate::skills::frontmatter::parse_frontmatter;
 use crate::skills::frontmatter_fast::parse_frontmatter_async;
 use crate::skills::hash::{hash_skill_files, is_excluded_path, HashedFile};
@@ -673,16 +673,28 @@ fn parse_tree_entry(value: &Value) -> Option<TreeEntry> {
     })
 }
 
-fn parse_repo_tree(branch: &str, body: &[u8]) -> Option<RepoTree> {
+/// A usable answer from the recursive Trees API.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeAnswer {
+    Complete(RepoTree),
+    /// The branch exists, but GitHub left out part of the tree.
+    Truncated,
+}
+
+pub fn parse_repo_tree(branch: &str, body: &[u8]) -> Option<TreeAnswer> {
     let value: Value = serde_json::from_slice(body).ok()?;
+    // A truncated response confirms the branch exists. Do not try another branch.
+    if value.get("truncated").and_then(Value::as_bool) == Some(true) {
+        return Some(TreeAnswer::Truncated);
+    }
     let sha = value.get("sha")?.as_str()?.to_owned();
     let entries = value.get("tree")?.as_array()?;
     let tree = entries.iter().filter_map(parse_tree_entry).collect();
-    Some(RepoTree {
+    Some(TreeAnswer::Complete(RepoTree {
         sha,
         branch: branch.to_owned(),
         tree,
-    })
+    }))
 }
 
 fn branches_for(r: Option<&str>) -> Vec<String> {
@@ -693,7 +705,7 @@ fn branches_for(r: Option<&str>) -> Vec<String> {
 }
 
 fn fetch_repo_tree_with_host(owner_repo: &str, r: Option<&str>, host: &str) -> Option<RepoTree> {
-    let targets: Vec<ApiTarget<RepoTree>> = branches_for(r)
+    let targets: Vec<ApiTarget<TreeAnswer>> = branches_for(r)
         .into_iter()
         .map(|branch| {
             let endpoint = format!(
@@ -704,11 +716,14 @@ fn fetch_repo_tree_with_host(owner_repo: &str, r: Option<&str>, host: &str) -> O
             (
                 endpoint,
                 Box::new(move |body: &[u8]| parse_repo_tree(&parser_branch, body))
-                    as Box<dyn Fn(&[u8]) -> Option<RepoTree>>,
+                    as Box<dyn Fn(&[u8]) -> Option<TreeAnswer>>,
             )
         })
         .collect();
-    fetch_first_github_api(owner_repo, &targets, host, None)
+    match fetch_first_github_api(owner_repo, &targets, host, None)? {
+        TreeAnswer::Complete(tree) => Some(tree),
+        TreeAnswer::Truncated => None,
+    }
 }
 
 /// Fetch a GitHub repository's visibility and canonical name. The live
@@ -922,7 +937,10 @@ pub fn find_skill_md_paths(
     }
 
     let priorities = priority_prefixes();
-    let lower_set: HashSet<String> = filtered_paths.iter().map(|p| p.to_lowercase()).collect();
+    let skill_folders: HashSet<String> = filtered_paths
+        .iter()
+        .map(|p| get_skill_folder_path(p))
+        .collect();
     let mut extra_prefixes: Vec<String> = Vec::new();
     for dir in extra_containers {
         let prefix = format!("{dir}/");
@@ -965,7 +983,7 @@ pub fn find_skill_md_paths(
                 let skill_dirs = &parts[..parts.len() - 1];
                 let has_ancestor_skill = (0..skill_dirs.len().saturating_sub(1)).any(|index| {
                     let ancestor = skill_dirs[..=index].join("/");
-                    lower_set.contains(&format!("{full_prefix}{ancestor}/skill.md").to_lowercase())
+                    skill_folders.contains(&format!("{full_prefix}{ancestor}"))
                 });
                 if skill_dirs
                     .iter()
@@ -981,9 +999,16 @@ pub fn find_skill_md_paths(
     if !found.is_empty() {
         return found;
     }
+    // Match the on-disk fallback walk from the selected directory.
     filtered_paths
         .into_iter()
-        .filter(|path| path.split('/').count() <= 6)
+        .filter(|path| {
+            let relative = path.strip_prefix(&subpath_prefix).unwrap_or(path);
+            relative.split('/').count() <= 6
+                && !relative
+                    .split('/')
+                    .any(|part| FALLBACK_SKIP_DIRS.contains(&part))
+        })
         .collect()
 }
 

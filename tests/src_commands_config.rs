@@ -447,3 +447,71 @@ fn concurrent_config_sets_preserve_every_key() {
     assert!(content.contains("fullDepth: true"), "{content}");
     assert!(content.contains("duplicates: error"), "{content}");
 }
+
+#[test]
+fn init_replaces_an_existing_yml_only_with_force() {
+    for global in [false, true] {
+        let f = fixture();
+        let env = env_for(&f.home);
+        let dir = if global {
+            f.home.join(".config").join("skills")
+        } else {
+            f.project.clone()
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = if global { "config" } else { "skills.config" };
+        let path = dir.join(format!("{stem}.yml"));
+        let yaml = dir.join(format!("{stem}.yaml"));
+        let original = "mode: copy\n";
+        std::fs::write(&path, original).unwrap();
+
+        let mut args = vec!["config", "init"];
+        if global {
+            args.push("-g");
+        }
+        let result = run_cli(&args, Some(&f.project), Some(&env), None, None);
+        assert_eq!(result.exit_code, 1, "global={global}");
+        assert!(
+            result.stderr.contains("SKILLS_CONFIG_FILE_EXISTS"),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(!yaml.exists());
+
+        args.push("--force");
+        assert_ok(&run_cli(&args, Some(&f.project), Some(&env), None, None));
+        let template = std::fs::read_to_string(&path).unwrap();
+        assert!(template.contains("yaml-language-server"));
+        assert!(!template.contains("config.yaml"), "{template}");
+        assert!(!yaml.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn add_explains_a_missing_git_executable() {
+    let f = fixture();
+    let empty_bin = f.home.join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let mut env = env_for(&f.home);
+    env.insert("PATH".into(), empty_bin.to_string_lossy().into_owned());
+    let result = run_cli(
+        &[
+            "add",
+            "https://example.org/demo.git",
+            "--list",
+            "--full-depth",
+        ],
+        Some(&f.project),
+        Some(&env),
+        None,
+        None,
+    );
+    let output = format!("{}{}", result.stdout, result.stderr);
+    assert_eq!(result.exit_code, 1, "{output}");
+    assert!(output.contains("Git was not found."), "{output}");
+    assert!(output.contains("PATH"), "{output}");
+    assert!(output.contains("git --version"), "{output}");
+    assert!(!output.contains("os error"), "{output}");
+}

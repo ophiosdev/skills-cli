@@ -294,6 +294,16 @@ const CASES = [
     ],
   },
   {
+    name: "install-copy",
+    setup: "fixture",
+    steps: [
+      ["add", path.join("..", "fixture"), "-a", "claude-code", "-y"],
+      ["install", "--copy", "-a", "claude-code", "--dry-run", "--force"],
+      ["install", "--copy", "-a", "claude-code"],
+      ["list"],
+    ],
+  },
+  {
     name: "install-dryrun-installed",
     setup: "fixture",
     steps: [["add", path.join("..", "fixture"), "--skill", "alpha", "-y"], ["install", "--dry-run"]],
@@ -338,6 +348,19 @@ const CASES = [
       ["add", path.join("..", "fixture"), "--skill", "alpha", "-y"],
       { args: ["update", "--json", "-y"], json: true },
       { args: ["update", "--json", "-y", "alpha"], json: true },
+    ],
+  },
+  {
+    name: "check-json-modified",
+    setup: "fixture",
+    steps: [
+      ["add", path.join("..", "fixture"), "--skill", "alpha", "-y"],
+      { args: ["check", "-p", "--json"], json: true },
+      {
+        mutate: (ctx) =>
+          fs.appendFileSync(path.join(ctx.proj, ".agents", "skills", "alpha", "SKILL.md"), "edited\n"),
+      },
+      { args: ["check", "-p", "--json"], json: true },
     ],
   },
   {

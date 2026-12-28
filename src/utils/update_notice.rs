@@ -1,7 +1,9 @@
 use crate::diagnostics::Result;
 use crate::lock::global::read_skill_lock;
 use crate::lock::local::read_local_lock;
-use crate::sources::blob::{get_skill_folder_hash_from_tree, RepoTree, TreeEntry};
+use crate::sources::blob::{
+    get_skill_folder_hash_from_tree, parse_repo_tree, RepoTree, TreeAnswer,
+};
 use crate::sources::github_host::get_github_host;
 use crate::utils::ci::is_ci;
 use crate::utils::concurrency::{http_concurrency, map_concurrent};
@@ -149,7 +151,10 @@ pub fn count_outdated_skills(global: bool, options: &UpdateNoticeOptions) -> Res
     let trees: Mutex<HashMap<String, Option<RepoTree>>> = Mutex::new(HashMap::new());
 
     let fetch_tree = |repo: &str, reference: &str| -> Option<RepoTree> {
-        if exhausted.load(Ordering::SeqCst) || Instant::now() >= deadline {
+        if exhausted.load(Ordering::SeqCst)
+            || incomplete.load(Ordering::SeqCst)
+            || Instant::now() >= deadline
+        {
             incomplete.store(true, Ordering::SeqCst);
             return None;
         }
@@ -188,36 +193,13 @@ pub fn count_outdated_skills(global: bool, options: &UpdateNoticeOptions) -> Res
             return None;
         }
         let body = response.into_body().read_to_vec().ok()?;
-        let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
-        let sha = value.get("sha")?.as_str()?.to_string();
-        let entries = value.get("tree")?.as_array()?;
-        let mut tree = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let Some(path) = entry.get("path").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(ty) = entry.get("type").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(entry_sha) = entry.get("sha").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            tree.push(TreeEntry {
-                path: path.to_string(),
-                ty: ty.to_string(),
-                sha: entry_sha.to_string(),
-                size: entry.get("size").and_then(|v| v.as_u64()),
-                mode: entry
-                    .get("mode")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-            });
+        match parse_repo_tree(reference, &body)? {
+            TreeAnswer::Complete(tree) => Some(tree),
+            TreeAnswer::Truncated => {
+                incomplete.store(true, Ordering::SeqCst);
+                None
+            }
         }
-        Some(RepoTree {
-            sha,
-            branch: reference.to_string(),
-            tree,
-        })
     };
 
     let outdated = map_concurrent(&skills, http_concurrency(), |skill| {

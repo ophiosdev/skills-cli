@@ -81,6 +81,10 @@ impl Failure {
 // Diagnostics (exact messages from diagnostics)
 // ---------------------------------------------------------------------
 
+/// Shown instead of the raw spawn error when no `git` executable exists.
+const GIT_NOT_FOUND: &str = "Git was not found.\n\
+    Install Git or add it to your PATH, then run `git --version` to verify.";
+
 fn clone_failed(url: &str, detail: &str) -> Diagnostic {
     Diagnostic::new(
         "SKILLS_GIT_CLONE_FAILED",
@@ -882,9 +886,16 @@ fn run_command(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| Failure::new(format!("Failed to spawn {program}: {e}")))?;
+    let mut child = command.spawn().map_err(|e| {
+        // A missing working directory reports the same error kind.
+        let missing_program =
+            e.kind() == std::io::ErrorKind::NotFound && cwd.is_none_or(Path::is_dir);
+        Failure::new(if program == "git" && missing_program {
+            GIT_NOT_FOUND.to_owned()
+        } else {
+            format!("Failed to spawn {program}: {e}")
+        })
+    })?;
     let mut stdout_handle = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();

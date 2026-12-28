@@ -11,7 +11,7 @@ use crate::diagnostics::Result;
 use crate::skills::sanitize::sanitize_metadata;
 use crate::types::SkillsConfig;
 use crate::ui::color::{color_enabled, BOLD, CYAN, RESET};
-use crate::ui::format::shorten_path;
+use crate::ui::format::{pluralize, pluralize_as, shorten_path};
 use crate::ui::prompts::{clack_cancel, prompt_confirm};
 use crate::utils::args::{value_bool, verify_cli_args, ParseCliArgsOptions};
 use crate::utils::ci::is_ci;
@@ -157,8 +157,8 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
             println!(
                 "{}",
                 dim(&format!(
-                    "{} legacy copy(ies) already match {} (left in place; safe to remove manually):",
-                    duplicates.len(),
+                    "{} already match {} (left in place; safe to remove manually):",
+                    pluralize_as(duplicates.len(), "legacy copy", "legacy copies"),
                     target_label
                 ))
             );
@@ -177,8 +177,8 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
             println!(
                 "{}",
                 yellow(&format!(
-                    "Skipped {} conflict(s) ({}):",
-                    conflicts.len(),
+                    "Skipped {} ({}):",
+                    pluralize(conflicts.len(), "conflict"),
                     detail
                 ))
             );
@@ -209,8 +209,8 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
             println!(
                 "{}",
                 dim(&format!(
-                    "{} untracked legacy skill(s) left untouched. Pass --all to include them.",
-                    untracked.len()
+                    "{} left untouched. Pass --all to include them.",
+                    pluralize(untracked.len(), "untracked legacy skill")
                 ))
             );
         }
@@ -235,8 +235,8 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
         println!(
             "{}",
             dim(&format!(
-                "Skipped {} symlink(s) not pointing to {}.",
-                external_symlinks.len(),
+                "Skipped {} not pointing to {}.",
+                pluralize(external_symlinks.len(), "symlink"),
                 target_label
             ))
         );
@@ -245,8 +245,12 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
         println!(
             "{}",
             dim(&format!(
-                "Skipped {} category directory(ies) containing nested skills.",
-                category_dirs.len()
+                "Skipped {} containing nested skills.",
+                pluralize_as(
+                    category_dirs.len(),
+                    "category directory",
+                    "category directories"
+                )
             ))
         );
     }
@@ -254,8 +258,8 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
         println!(
             "{}",
             dim(&format!(
-                "Skipped {} untracked skill(s) (pass --all to include them).",
-                untracked.len()
+                "Skipped {} (pass --all to include them).",
+                pluralize(untracked.len(), "untracked skill")
             ))
         );
     }
@@ -268,7 +272,10 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
 
     if !options.yes && !is_ci() {
         let confirmed = prompt_confirm(
-            &format!("Apply {} migration action(s)?", plan.actions.len()),
+            &format!(
+                "Apply {}?",
+                pluralize(plan.actions.len(), "migration action")
+            ),
             true,
         );
         if confirmed != Some(true) {
@@ -280,9 +287,13 @@ pub fn run_migrate(args: &[String], config: Option<&SkillsConfig>) -> Result<i32
     let result = execute_migration_plan(&plan);
     if !result.applied.is_empty() {
         println!(
-            "{} Migrated {} legacy skill entry(ies) into {}",
+            "{} Migrated {} into {}",
             crate::ui::color::PC.green("✓"),
-            result.applied.len(),
+            pluralize_as(
+                result.applied.len(),
+                "legacy skill entry",
+                "legacy skill entries"
+            ),
             target_label
         );
         if result

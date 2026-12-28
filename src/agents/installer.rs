@@ -205,10 +205,12 @@ pub fn should_skip_project_agent_dir(
     {
         return false;
     }
-    // AgentConfig has no detectProject field in the Rust definitions; AstrBot's
-    // is the only upstream one, handled locally via the definitions helper.
-    if agent_type == AgentType::Astrbot {
-        return !definitions::is_astrbot_project_installed(Some(cwd));
+    // AgentConfig has no detectProject field in the Rust definitions; the
+    // upstream ones are handled locally via the definitions helpers.
+    match agent_type {
+        AgentType::Astrbot => return !definitions::is_astrbot_project_installed(Some(cwd)),
+        AgentType::Eve => return !definitions::is_eve_project_installed(Some(cwd)),
+        _ => {}
     }
     let skills_dir = definitions::get_agent(agent_type)
         .map(|a| a.skills_dir)
@@ -738,9 +740,7 @@ fn resolve_install_target(
     );
     let agent_dir = agent_base.join(&skill_name);
 
-    let owns_canonical = definitions::get_agent(agent_type)
-        .and_then(|a| a.owns_canonical_dir)
-        .unwrap_or(false);
+    let owns_canonical = definitions::owns_canonical_dir(agent_type);
     let canonical_base = if owns_canonical && install_mode == InstallMode::Symlink {
         agent_base.clone()
     } else {
@@ -809,14 +809,13 @@ where
             symlink_failed,
         }
     };
-    let skips_agent_dir = || {
-        should_skip_project_agent_dir(
-            agent_type,
-            is_global,
-            &cwd,
-            options.create_missing_agent_root,
-        )
-    };
+    // Skip creating unused non-universal agent dirs in project installs.
+    let skip_agent_dir = should_skip_project_agent_dir(
+        agent_type,
+        is_global,
+        &cwd,
+        options.create_missing_agent_root,
+    );
 
     // Never install onto (or inside) the source directory.
     if let Some(src) = source_path {
@@ -834,11 +833,16 @@ where
     }
 
     if install_mode == InstallMode::Copy {
-        if skips_agent_dir() {
+        if skip_agent_dir {
             return Ok(make(&agent_dir, None, true, false));
         }
         write_to(&agent_dir)?;
         return Ok(make(&agent_dir, None, false, false));
+    }
+
+    // Own-canonical agents write their canonical copy inside the agent project dir itself.
+    if skip_agent_dir && definitions::owns_canonical_dir(agent_type) {
+        return Ok(make(&agent_dir, None, true, false));
     }
 
     // Symlink mode (the Rust InstallMode has no upstream 'link' variant).
@@ -862,7 +866,7 @@ where
     if !skip_canonical_write {
         assert_not_category_dir(&canonical_dir)?;
     }
-    if !reads_canonical && !skips_agent_dir() {
+    if !reads_canonical && !skip_agent_dir {
         assert_not_category_dir(&agent_dir)?;
     }
 
@@ -878,7 +882,7 @@ where
             false,
         ));
     }
-    if skips_agent_dir() {
+    if skip_agent_dir {
         return Ok(make(
             &canonical_dir,
             Some(canonical_dir.clone()),
@@ -1122,6 +1126,11 @@ pub fn install_well_known_skill_for_agent(
             .and_then(|(_, c)| frontmatter_name(&c.content))
             .unwrap_or_default()
     };
+    let (files, executables) = well_known_files(skill);
+    install_files_for_agent(&install_name, files, executables, agent_type, options)
+}
+
+fn well_known_files(skill: &WellKnownSkill) -> (Vec<(String, String)>, HashSet<String>) {
     let mut files: Vec<(String, String)> = Vec::new();
     let mut executables: HashSet<String> = skill.executables.clone();
     for (path, content) in &skill.files {
@@ -1130,7 +1139,17 @@ pub fn install_well_known_skill_for_agent(
         }
         files.push((path.clone(), content.content.clone()));
     }
-    install_files_for_agent(&install_name, files, executables, agent_type, options)
+    (files, executables)
+}
+
+/// Write a well-known skill's files into `dir` as installed for `agent_type`.
+pub(crate) fn write_well_known_files(
+    dir: &Path,
+    skill: &WellKnownSkill,
+    agent_type: AgentType,
+) -> Result<()> {
+    let (files, executables) = well_known_files(skill);
+    write_skill_files(dir, &files, agent_type, &executables)
 }
 
 fn frontmatter_name(content: &str) -> Option<String> {
@@ -1376,7 +1395,13 @@ pub fn list_installed_skills(options: &ListInstalledOptions) -> Vec<InstalledSki
                          scopes: &mut Vec<Scope>,
                          scope_index: &mut HashMap<String, usize>| {
         let key = scope_key(global, &path);
-        if scope_index.contains_key(&key) {
+        if let Some(&index) = scope_index.get(&key) {
+            // Detected agents can share one directory (Trae and Trae CN).
+            if !only_if_present {
+                if let Some(agent_types) = &mut scopes[index].agent_types {
+                    agent_types.push(agent);
+                }
+            }
             return;
         }
         if only_if_present && !path.exists() {
@@ -1476,7 +1501,7 @@ pub fn list_installed_skills(options: &ListInstalledOptions) -> Vec<InstalledSki
             };
 
             let installed_agents: Vec<AgentType> = if let Some(agent_types) = &scope.agent_types {
-                vec![agent_types[0]]
+                agent_types.clone()
             } else {
                 // Canonical scope: attribute to checked agents that have this skill.
                 let mut names: Vec<String> =

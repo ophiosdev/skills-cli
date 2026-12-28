@@ -17,6 +17,7 @@ use crate::skills::discovery::has_skill_md;
 use crate::skills::sanitize::sanitize_metadata;
 use crate::types::{agent_allowed, agents_cfg, AgentType, SkillsConfig};
 use crate::ui::color::PC;
+use crate::ui::format::{format_list, pluralize};
 use crate::ui::prompts::{
     agent_detected_note, clack_blank_line, clack_cancel, clack_diagnostic_detail, clack_log_error,
     clack_log_info, clack_log_message, clack_log_success, clack_log_warn, clack_outro, is_quiet,
@@ -940,8 +941,8 @@ fn remove_command_inner(
     spinner.start_with("Scanning for installed skills…");
     let installed_skills = scan_installed_skill_names(is_global, &cwd)?;
     spinner.stop(&format!(
-        "Found {} unique installed skill(s)",
-        installed_skills.len()
+        "Found {}",
+        pluralize(installed_skills.len(), "installed skill")
     ));
 
     let (lock_keys, source_by_key): (Vec<String>, HashMap<String, Option<String>>) = if is_global {
@@ -1122,14 +1123,6 @@ fn remove_command_inner(
             .collect(),
         _ => allowed_agents.clone(),
     };
-    if opts.agent.as_ref().map(|a| a.is_empty()).unwrap_or(true) {
-        // Clack: stop() on the already-stopped spinner is a no-op, so this
-        // line only ever surfaces if a spinner is somehow still running.
-        spinner.stop(&format!(
-            "Targeting {} potential agent(s)",
-            target_agents.len()
-        ));
-    }
     if target_agents.is_empty() {
         let diag = Diagnostic::new(
             "SKILLS_NO_TARGET_AGENTS",
@@ -1152,10 +1145,7 @@ fn remove_command_inner(
             }
         }
         clack_blank_line();
-        let message = format!(
-            "Are you sure you want to uninstall {} skill(s)?",
-            selected_skills.len()
-        );
+        let message = format!("Remove {}?", pluralize(selected_skills.len(), "skill"));
         match prompt_confirm(&message, true) {
             Some(true) => {}
             _ => {
@@ -1251,22 +1241,15 @@ fn remove_command_inner(
             .collect();
         let fully_removed = successful.len() - kept.len();
         if fully_removed > 0 {
-            out_success_line(
-                &PC.green(&format!("Successfully removed {} skill(s)", fully_removed)),
-            );
+            out_success_line(&PC.green(&format!("Removed {}", pluralize(fully_removed, "skill"))));
         }
-        let agent_names = target_agents
-            .iter()
-            .map(|a| agent_display_name(*a))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names_of = |agents: &[AgentType]| {
+            let names: Vec<String> = agents.iter().map(|a| agent_display_name(*a)).collect();
+            format_list(&names, 5)
+        };
+        let agent_names = names_of(&target_agents);
         for result in &kept {
-            let kept_names = result
-                .kept_by_agents
-                .iter()
-                .map(|a| agent_display_name(*a))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let kept_names = names_of(&result.kept_by_agents);
             out_line(&format!(
                 "Removed {} from {}; kept canonical copy (still used by {})",
                 sanitize_metadata(&result.skill),
@@ -1277,7 +1260,10 @@ fn remove_command_inner(
     }
 
     if !failed.is_empty() {
-        out_error_line(&PC.red(&format!("Failed to remove {} skill(s)", failed.len())));
+        out_error_line(&PC.red(&format!(
+            "Failed to remove {}",
+            pluralize(failed.len(), "skill")
+        )));
         for result in &failed {
             clack_diagnostic_detail(&format!(
                 "  {} {}: {}",

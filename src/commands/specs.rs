@@ -58,6 +58,7 @@ pub(crate) fn find_specs() -> Vec<OptionSpec> {
 pub(crate) fn install_specs() -> Vec<OptionSpec> {
     vec![
         spec("agent", "list", Some("a"), Some("an agent name"), false),
+        bool_spec("copy", None),
         bool_spec("dry-run", None),
         bool_spec("frozen-lockfile", None),
         bool_spec("no-frozen-lockfile", None),

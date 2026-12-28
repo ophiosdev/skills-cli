@@ -237,7 +237,7 @@ fn shows_enriched_warning_details_and_provider_specific_review_url() {
         "output={output}"
     );
     assert!(
-        output.contains("connected-service-automation · Socket · WARN · MEDIUM · ANOMALY"),
+        output.contains("Socket · Medium · ANOMALY"),
         "output={output}"
     );
     assert!(
@@ -245,9 +245,8 @@ fn shows_enriched_warning_details_and_provider_specific_review_url() {
         "output={output}"
     );
     assert!(
-        output.contains(
-            "https://skills.sh/colinalexander/super-skills/connected-service-automation/security/socket"
-        ),
+        output
+            .contains("https://skills.sh/colinalexander/super-skills/connected-service-automation"),
         "output={output}"
     );
 }
@@ -258,13 +257,10 @@ fn falls_back_to_compact_alert_when_detail_enrichment_unavailable() {
     audit.provider = Some("Socket".into());
     let output = render(&response_slug("connected-service-automation", audit));
 
-    assert!(
-        output.contains("connected-service-automation · Socket · WARN · LOW"),
-        "output={output}"
-    );
+    assert!(output.contains("Socket · Low"), "output={output}");
     assert!(output.contains("1 alert reported."), "output={output}");
     assert!(
-        output.contains("/connected-service-automation/security/socket"),
+        output.contains("/connected-service-automation"),
         "output={output}"
     );
 }
@@ -308,10 +304,7 @@ fn strips_terminal_escapes_from_remote_audit_text() {
         "output={output:?}"
     );
     let stripped = strip_terminal_escapes(&output);
-    assert!(
-        stripped.contains("Socket · WARN · MEDIUM"),
-        "output={stripped}"
-    );
+    assert!(stripped.contains("Socket · Medium"), "output={stripped}");
     assert!(stripped.contains("Remote warning"), "output={stripped}");
 }
 

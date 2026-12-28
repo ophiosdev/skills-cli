@@ -1055,3 +1055,13 @@ fn fetch_tree_skill_frontmatters_ghe_skips_raw_and_caps_api() {
     assert_eq!(api.recorded().len(), MAX_TREE_SKILL_API_FALLBACKS);
     assert!(raw.recorded().is_empty(), "no raw fetches on GHE hosts");
 }
+
+#[test]
+fn truncated_head_falls_back_without_trying_a_different_branch() {
+    let mut truncated: serde_json::Value = serde_json::from_str(&sample_tree_json()).unwrap();
+    truncated["truncated"] = serde_json::Value::Bool(true);
+    let (server, _guard) = commit_setup(vec![Resp::json(200, truncated), sample_resp("deadbeef")]);
+
+    assert!(skills::sources::blob::fetch_repo_tree("owner/repo", None).is_err());
+    assert_eq!(server.recorded().len(), 1);
+}

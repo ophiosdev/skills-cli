@@ -1892,6 +1892,19 @@ pub fn is_astrbot_installed(cwd: Option<&Path>) -> bool {
     is_astrbot_installed_at(&cwd_or_current(cwd), &default_home_dir())
 }
 
+/// Whether symlink installs keep the canonical copy in the agent's own directory.
+pub fn owns_canonical_dir(agent_type: AgentType) -> bool {
+    get_agent(agent_type)
+        .and_then(|a| a.owns_canonical_dir)
+        .unwrap_or(false)
+}
+
+/// A bare `agent/` directory is not enough: the project must depend on `eve`.
+pub fn is_eve_project_installed(cwd: Option<&Path>) -> bool {
+    let cwd = cwd_or_current(cwd);
+    cwd.join("agent").exists() && package_json_has_eve(&cwd.join("package.json"))
+}
+
 // --- Eve subagents ---
 
 pub fn get_eve_subagents(cwd: Option<&Path>) -> Vec<String> {
@@ -1979,9 +1992,7 @@ fn run_detect(detect: &Detect, cwd: &Path, home: &Path, config_home: &Path) -> b
             env_home("CODEX_HOME", ".codex", home).exists() || Path::new("/etc/codex").exists()
         }
         Detect::AstrBot => is_astrbot_installed_at(cwd, home),
-        Detect::Eve => {
-            cwd.join("agent").exists() && package_json_has_eve(&cwd.join("package.json"))
-        }
+        Detect::Eve => is_eve_project_installed(Some(cwd)),
         Detect::Zed => {
             config_home.join("zed").exists()
                 || env_trimmed("APPDATA")
