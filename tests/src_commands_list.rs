@@ -332,9 +332,8 @@ fn human_output_shows_project_skill_path() {
     skill(dir.path(), "test-skill", "A test skill");
     let r = run_cli(&["list"], Some(dir.path()), None, None, None);
     assert!(
-        r.stdout.contains(&format!(
-            ".agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}test-skill"
-        )),
+        r.stdout
+            .contains(&format!("Project Skills  .agents{MAIN_SEPARATOR}skills\n")),
         "{}",
         r.stdout
     );
@@ -351,7 +350,7 @@ fn does_not_shorten_project_path_sharing_home_prefix() {
     let r = run_cli(&["list"], Some(&project), Some(&env), None, None);
     assert_ok(&r);
     assert!(!r.stdout.contains("~x"));
-    let expected = format!(".{MAIN_SEPARATOR}.agents{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo");
+    let expected = format!(".agents{MAIN_SEPARATOR}skills");
     assert!(
         r.stdout
             .split_whitespace()
@@ -385,4 +384,90 @@ fn banner_includes_list_command_and_description() {
     let r = run_cli(&[], None, None, None, None);
     assert!(r.stdout.contains("skills list"));
     assert!(r.stdout.contains("List installed skills"));
+}
+
+fn home_env(home: &Path) -> HashMap<String, String> {
+    let home = home.to_str().unwrap();
+    env_of(&[("HOME", home), ("USERPROFILE", home)])
+}
+
+#[test]
+fn json_lists_reusable_agent_ids_alongside_display_names() {
+    let dir = tempfile::tempdir().unwrap();
+    lock_status_fixture(dir.path());
+    make_skill(
+        &dir.path().join(".claude").join("skills").join("demo"),
+        "demo",
+        "Demo skill",
+    );
+    let env = home_env(&dir.path().join("home"));
+    let r = run_cli(
+        &["list", "--json"],
+        Some(dir.path()),
+        Some(&env),
+        None,
+        None,
+    );
+    assert_ok(&r);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&r.stdout).unwrap();
+    let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+    for name in ["handmade-skill", "gone-skill"] {
+        assert_eq!(row(name)["agents"], serde_json::json!([]), "{name}");
+        assert_eq!(row(name)["agentIds"], serde_json::json!([]), "{name}");
+    }
+    assert_eq!(row("gone-skill")["status"], "missing");
+    assert_eq!(row("demo")["agents"], serde_json::json!(["Claude Code"]));
+    assert_eq!(row("demo")["agentIds"], serde_json::json!(["claude-code"]));
+}
+
+#[test]
+fn lists_every_detected_agent_sharing_a_skill_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".trae")).unwrap();
+    std::fs::create_dir_all(home.join(".trae-cn")).unwrap();
+    make_skill(
+        &dir.path().join(".trae").join("skills").join("shared-skill"),
+        "shared-skill",
+        "Shared skill",
+    );
+    let env = home_env(&home);
+    for filter in [&[][..], &["-a", "trae", "trae-cn"][..]] {
+        let mut args = vec!["list", "--json"];
+        args.extend(filter);
+        let r = run_cli(&args, Some(dir.path()), Some(&env), None, None);
+        assert_ok(&r);
+        let rows: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["name"], "shared-skill");
+        assert_eq!(rows[0]["agents"], serde_json::json!(["Trae", "Trae CN"]));
+    }
+}
+
+#[test]
+fn human_output_shows_the_canonical_directory_once() {
+    let dir = tempfile::tempdir().unwrap();
+    lock_status_fixture(dir.path());
+    make_skill(
+        &dir.path().join(".claude").join("skills").join("demo"),
+        "demo",
+        "Demo skill",
+    );
+    let env = home_env(&dir.path().join("home"));
+    let r = run_cli(&["list"], Some(dir.path()), Some(&env), None, None);
+    assert_ok(&r);
+    let out = &r.stdout;
+    assert!(
+        out.contains(&format!("Project Skills  .agents{MAIN_SEPARATOR}skills\n")),
+        "{out}"
+    );
+    assert!(out.contains("edited-skill  modified\n"), "{out}");
+    assert!(out.contains("tracked-skill\n"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "demo  .claude{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}demo\n  Agents: Claude Code  ·  Source: untracked\n"
+        )),
+        "{out}"
+    );
+    assert!(out.contains("Missing (not on disk)\n  gone-skill"), "{out}");
 }

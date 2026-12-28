@@ -274,6 +274,7 @@ fn skips_a_missing_project_agent_directory_for_well_known_installs_and_hashes_a_
         &InstallPlacement {
             global: false,
             cwd: Some(project.clone()),
+            create_missing_roots: Vec::new(),
             targets: vec![
                 InstallTarget {
                     agent: AgentType::AiderDesk,
@@ -307,4 +308,69 @@ fn skips_a_missing_project_agent_directory_for_well_known_installs_and_hashes_a_
         .hash
         .chars()
         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+}
+
+#[test]
+fn eve_symlink_installs_are_skipped_outside_eve_projects() {
+    let root = tempfile::tempdir().unwrap();
+    let alpha = skill("alpha", &make_skill_source(root.path(), "alpha"));
+    let beta = skill("beta", &make_skill_source(root.path(), "beta"));
+    let project = root.path().join("empty-project");
+    fs::create_dir_all(&project).unwrap();
+    let targets = [AgentType::Universal, AgentType::ClaudeCode, AgentType::Eve]
+        .map(|agent| InstallTarget {
+            agent,
+            subagent: None,
+        })
+        .to_vec();
+    let results = install_to_targets(
+        &ResolvedSkills::default(),
+        &[alpha.clone(), beta],
+        &InstallPlacement {
+            global: false,
+            cwd: Some(project.clone()),
+            create_missing_roots: Vec::new(),
+            targets,
+            mode: InstallMode::Symlink,
+        },
+    )
+    .unwrap();
+    let eve: Vec<_> = results
+        .iter()
+        .filter(|r| r.agent == AgentType::Eve)
+        .collect();
+    assert_eq!(eve.len(), 2);
+    for result in eve {
+        assert!(result.success && result.skipped);
+        assert_eq!(
+            result.skip_reason.as_deref(),
+            Some("missing-agent-project-directory")
+        );
+        assert_eq!(result.canonical_path, None);
+    }
+    assert!(!project.join("agent").exists());
+    for name in ["alpha", "beta"] {
+        let canonical = project.join(".agents").join("skills").join(name);
+        assert!(canonical.join("SKILL.md").exists());
+    }
+
+    let install = |project: &Path, create_missing: bool| {
+        let options = InstallOptions {
+            mode: Some(InstallMode::Symlink),
+            ..opts(project, create_missing)
+        };
+        install_skill_for_agent(&alpha, AgentType::Eve, &options).unwrap()
+    };
+    // A bare `agent/` without an `eve` dependency is not an Eve project.
+    let generic = root.path().join("generic-agent-project");
+    fs::create_dir_all(generic.join("agent")).unwrap();
+    install(&generic, false);
+    assert!(!generic.join("agent").join("skills").exists());
+
+    // An explicit `-a eve` still installs.
+    let explicit = root.path().join("explicit-project");
+    fs::create_dir_all(&explicit).unwrap();
+    let installed = explicit.join("agent").join("skills").join("alpha");
+    assert_eq!(install(&explicit, true), installed);
+    assert!(installed.join("SKILL.md").exists());
 }

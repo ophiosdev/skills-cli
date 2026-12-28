@@ -187,3 +187,52 @@ fn init_reports_existing_skill() {
         json!("existing-skill")
     );
 }
+
+#[test]
+fn init_resolves_absolute_paths_inside_and_outside_the_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    // The child process sees the real path of its working directory.
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    #[cfg(windows)]
+    let root = std::path::PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let cwd = root.join("project");
+    std::fs::create_dir(&cwd).unwrap();
+
+    let inside = cwd.join("my-skill");
+    let output = run_cli_output(&["init", inside.to_str().unwrap()], Some(&cwd));
+    let content = std::fs::read_to_string(inside.join("SKILL.md")).unwrap();
+    assert!(content.contains("name: my-skill\n"));
+    assert!(output.contains("Edit my-skill/SKILL.md"), "{output}");
+    assert!(output.contains("https://example.com/my-skill/SKILL.md"));
+
+    let outside = root.join("outside");
+    let file = outside.join("SKILL.md");
+    let output = run_cli_output(&["init", outside.to_str().unwrap()], Some(&cwd));
+    let content = std::fs::read_to_string(&file).unwrap();
+    assert!(content.contains("name: outside\n"));
+    assert!(
+        output.contains(&format!("Edit {}", file.display())),
+        "{output}"
+    );
+    assert!(output.contains("https://example.com/outside/SKILL.md"));
+    let again = run_cli_output(&["init", outside.to_str().unwrap()], Some(&cwd));
+    assert!(again.contains(&format!("Skill already exists at {}", file.display())));
+}
+
+#[cfg(unix)]
+#[test]
+fn init_rejects_root_paths_without_a_skill_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, cwd) in [
+        (vec!["init", "/"], dir.path()),
+        (vec!["init"], Path::new("/")),
+    ] {
+        let result = run_cli(&args, Some(cwd), None, None, None);
+        assert_eq!(result.exit_code, 1, "{args:?}");
+        assert!(
+            result.stderr.contains("SKILLS_INVALID_OPTION_VALUE"),
+            "{args:?}: {}",
+            result.stderr
+        );
+    }
+}

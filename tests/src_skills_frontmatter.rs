@@ -313,3 +313,28 @@ fn parses_bom_prefixed_skill_md() {
         assert_eq!(skill.raw_content.as_deref(), Some(raw.as_str()));
     }
 }
+
+#[test]
+fn renames_a_skill_whose_closing_delimiter_has_trailing_whitespace() {
+    let raw = "---\r\nname: alpha\r\ndescription: d\r\n---  \t\r\n# Body\r\n";
+    let renamed = set_frontmatter_name(raw, "beta").unwrap();
+    assert_eq!(renamed, raw.replace("alpha", "beta"));
+    for parsed in [
+        parse_frontmatter(&renamed).unwrap(),
+        parse_frontmatter_async(&renamed).unwrap(),
+    ] {
+        assert_eq!(parsed.data["name"], json!("beta"));
+        assert_eq!(parsed.data["description"], json!("d"));
+        assert_eq!(parsed.content, "# Body\r\n");
+    }
+}
+
+#[test]
+fn text_after_the_dashes_does_not_close_the_frontmatter() {
+    let raw = "---\nname: alpha\ndescription: |\n  d\n--- \n# Body\n---x\n";
+    let parsed = parse_frontmatter(raw).unwrap();
+    assert_eq!(parsed.content, "# Body\n---x\n");
+    let unclosed = "---\nname: alpha\n---x\n";
+    assert_eq!(parse_frontmatter(unclosed).unwrap().content, unclosed);
+    assert_eq!(set_frontmatter_name(unclosed, "beta").unwrap(), unclosed);
+}

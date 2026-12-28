@@ -151,15 +151,110 @@ fn api_search_preserves_relevance_order_over_install_counts() {
 }
 
 #[test]
-fn api_search_returns_empty_when_the_request_fails() {
-    // upstream searchSkillsAPI catches every failure and resolves to [].
+fn failed_searches_are_reported_without_fallback_requests() {
+    for (label, status, body, detail) in [
+        ("HTTP 503", 503, "", "HTTP 503"),
+        (
+            "invalid JSON",
+            200,
+            "<html>blocked</html>",
+            "Invalid search response",
+        ),
+    ] {
+        let mut routes = HashMap::new();
+        routes.insert("react native".to_string(), (status, body.to_string()));
+        let (base, requests) = spawn_search_server(routes);
+        let result = run_cli(
+            &["find", "react native"],
+            None,
+            Some(&cli_env(&base)),
+            None,
+            None,
+        );
+        assert_eq!(result.exit_code, 1, "{label}");
+        assert!(!result.stdout.contains("No skills"), "{label}");
+        assert!(result.stderr.contains("SKILLS_SEARCH_FAILED"), "{label}");
+        assert!(result.stderr.contains(detail), "{label}: {}", result.stderr);
+        assert!(!result.stderr.contains("blocked"), "{label}");
+        assert_eq!(recorded_qs(&requests), ["react native"], "{label}");
+    }
+    // Nothing listens here, so the connection itself fails.
+    let env = cli_env("http://127.0.0.1:1");
+    let result = run_cli(&["find", "react"], None, Some(&env), None, None);
+    assert_eq!(result.exit_code, 1);
+    assert!(
+        result.stderr.contains("Search request failed"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn exact_results_survive_failed_partial_searches() {
     let mut routes = HashMap::new();
-    routes.insert("boom".to_string(), (500, "server error".to_string()));
-    let (base, requests) = spawn_search_server(routes);
+    routes.insert(
+        "react native".to_string(),
+        (200, skills_body(&[skill_json("react-native", 1)])),
+    );
+    for term in ["react", "native"] {
+        routes.insert(term.to_string(), (503, String::new()));
+    }
+    let (base, _requests) = spawn_search_server(routes);
     let _env = EnvOverride::new(&[("SKILLS_API_URL", base.clone())]);
-    let results = search_skills_api("boom", None).expect("api wrapper must swallow failures");
-    assert!(results.is_empty());
-    assert_eq!(recorded_targets(&requests), ["/api/search?q=boom"]);
+    let result = search_ranked_skills("react native").unwrap();
+    assert_eq!(result.exact_count, 1);
+    assert_eq!(names(&result.skills), ["react-native"]);
+}
+
+#[test]
+fn prints_reusable_add_arguments_for_repository_and_well_known_results() {
+    let url = "https://registry.example/catalog";
+    let results = [
+        skill_json("demo", 4),
+        serde_json::json!({ "id": "test", "source": url, "name": "test", "installs": 2 }),
+        serde_json::json!({
+            "id": "vercel.com/deploy-to-vercel",
+            "source": "vercel.com",
+            "name": "deploy-to-vercel",
+            "installs": 1,
+        }),
+        serde_json::json!({
+            "id": "review",
+            "source": format!("{url}#overview"),
+            "name": "Review %20",
+            "installs": 1,
+        }),
+    ];
+    let mut routes = HashMap::new();
+    routes.insert("test".to_string(), (200, skills_body(&results)));
+    let (base, _requests) = spawn_search_server(routes);
+    let result = run_cli(&["find", "test"], None, Some(&cli_env(&base)), None, None);
+    assert_ok(&result);
+    let args: Vec<&str> = result
+        .stdout
+        .lines()
+        .filter(|line| line.ends_with(" install") || line.ends_with(" installs"))
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "owner/repo@demo",
+            "https://registry.example/catalog#@test",
+            "https://vercel.com#@deploy-to-vercel",
+            "https://registry.example/catalog#@Review%20%2520",
+        ]
+    );
+    let filters: Vec<Option<String>> = args
+        .iter()
+        .map(|arg| {
+            skills::sources::parser::parse_add_source(arg)
+                .unwrap()
+                .skill_filter
+        })
+        .collect();
+    let expected = ["demo", "test", "deploy-to-vercel", "Review %20"];
+    assert_eq!(filters, expected.map(|name| Some(name.to_string())));
 }
 
 // ---------- searchSkills fan-out / ranking ----------
@@ -591,4 +686,71 @@ fn interactive_prompt_accepts_unicode_backspaces_code_points_and_escape_cancels(
             .unwrap_or(false),
         "{queries:?}"
     );
+}
+
+/// Runs the interactive prompt in a pty. The first response is slow, so the
+/// `Enter` sent with the last character is typed while that search runs.
+#[cfg(unix)]
+#[test]
+fn interactive_prompt_ignores_enter_typed_during_a_search() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let script_ok = std::process::Command::new("script")
+        .args(["-qec", "true", "/dev/null"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !script_ok {
+        return;
+    }
+    let mut routes = HashMap::new();
+    routes.insert(
+        "re".to_string(),
+        (200, skills_body(&[skill_json("unseen-result", 10)])),
+    );
+    let (base, _requests) = spawn_search_server(routes);
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new("script")
+        .args([
+            "-qec",
+            &format!("'{}' find", cli_bin().display()),
+            "/dev/null",
+        ])
+        .current_dir(project.path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", home.path())
+        .env("TERM", "xterm")
+        .env("SKILLS_API_URL", &base)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn script");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut output = String::new();
+    let mut read_until = |needle: &str, output: &mut String| {
+        let mut buf = [0u8; 4096];
+        while !output.contains(needle) {
+            match stdout.read(&mut buf) {
+                Ok(n) if n > 0 => output.push_str(&String::from_utf8_lossy(&buf[..n])),
+                _ => break,
+            }
+        }
+    };
+    read_until("esc cancel", &mut output);
+    // Stale terminal events are discarded before the first frame.
+    std::thread::sleep(Duration::from_millis(300));
+    stdin.write_all(b"re\r").unwrap();
+    stdin.flush().unwrap();
+    read_until("unseen-result", &mut output);
+    std::thread::sleep(Duration::from_millis(300));
+    stdin.write_all(b"\x03").unwrap();
+    stdin.flush().unwrap();
+    read_until("Search cancelled", &mut output);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(output.contains("Search cancelled"), "{output}");
+    assert!(!output.contains("Installing"), "{output}");
 }

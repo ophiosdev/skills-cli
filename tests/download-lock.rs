@@ -159,6 +159,15 @@ impl Fixture {
         .unwrap_or_else(|e| panic!("installed {name} SKILL.md: {e}"))
     }
 
+    /// `check --json` for skills that need attention: exits 1 with JSON on stdout.
+    fn check_json(&self, extra: &[&str]) -> serde_json::Value {
+        let mut args = vec!["check", "--json"];
+        args.extend_from_slice(extra);
+        let result = run_cli(&args, Some(&self.project), Some(&self.env()), None, None);
+        assert_eq!(result.exit_code, 1, "{}", out(&result));
+        serde_json::from_str(&result.stdout).unwrap_or_else(|e| panic!("{e}: {}", out(&result)))
+    }
+
     fn add(&self, url: &str, extra: &[&str]) -> CliResult {
         self.add_env(url, extra, &self.env())
     }
@@ -240,6 +249,46 @@ fn locks_a_raw_skill_md_url_so_update_can_download_it_again() {
         .expect("computedHash v2");
     assert_ne!(hash_v2, hash_v1);
     assert!(is_hex64(hash_v2), "computedHash={hash_v2}");
+
+    std::fs::remove_dir_all(fx.project.join(".agents/skills/alpha")).unwrap();
+    let base = serde_json::json!({
+        "name": "alpha", "scope": "project", "source": SKILL_URL, "hash": hash_v2
+    });
+    let mut missing = base.clone();
+    missing["status"] = "missing".into();
+    assert_eq!(fx.check_json(&["-p"]), serde_json::json!([missing]));
+
+    fx.server
+        .set(SKILL_PATH, 200, skill_md("alpha", "v3").into_bytes());
+    let entries = fx.check_json(&["-p"]);
+    let latest = entries[0]["latestHash"].as_str().expect("latestHash");
+    assert_ne!(latest, hash_v2);
+    let mut outdated = base;
+    outdated["status"] = "outdated".into();
+    outdated["latestHash"] = latest.into();
+    assert_eq!(entries, serde_json::json!([outdated]));
+}
+
+#[test]
+fn check_json_keeps_earlier_scope_results_when_a_lock_is_invalid() {
+    let fx = Fixture::new();
+    fx.server
+        .set(SKILL_PATH, 200, skill_md("alpha", "v1").into_bytes());
+    assert_ok_both(&fx.add(SKILL_URL, &["-g"]));
+    fx.server
+        .set(SKILL_PATH, 200, skill_md("alpha", "v2").into_bytes());
+    let before = fx.check_json(&["-g", "-p"]);
+    assert_eq!(before.as_array().unwrap().len(), 1, "{before}");
+    assert_eq!(before[0]["status"], "outdated");
+    assert_eq!(before[0]["scope"], "global");
+
+    std::fs::write(fx.lock_path(), "{").unwrap();
+    let after = fx.check_json(&["-g", "-p"]);
+    assert_eq!(after.as_array().unwrap().len(), 2, "{after}");
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1]["status"], "failed");
+    assert_eq!(after[1]["code"], "SKILLS_INVALID_LOCAL_LOCK");
+    assert!(after[1]["error"].is_string());
 }
 
 // --- upstream: locks each skill of an archive by its path inside the archive -----

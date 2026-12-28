@@ -551,7 +551,7 @@ fn pty_remove_queued_enter_does_not_autosubmit_confirm_and_toggle_works() {
     // default (Yes) the instant it appears.
     child.write(b"\r\r");
     assert!(
-        child.read_until(&mut out, "Are you sure", Duration::from_secs(15)),
+        child.read_until(&mut out, "Remove 1 skill?", Duration::from_secs(15)),
         "confirm never appeared:\n{}",
         text(&out)
     );

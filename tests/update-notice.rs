@@ -23,6 +23,9 @@
 //! or non-Tree-SHA pins, excluded names), so the function can return
 //! `Some(0)` before any request, plus invalid-lock fixtures -> `None`.
 //! All env mutation is serialized on `ENV_LOCK` and restored on drop.
+mod common;
+
+use common::{Resp, TestServer};
 use skills::utils::ci::is_ci;
 use skills::utils::update_notice::{
     count_outdated_skills, get_update_notice, should_check_for_updates, UpdateNoticeOptions,
@@ -351,4 +354,71 @@ fn count_project_with_invalid_lock_is_none() {
         count_outdated_skills(false, &options(Some(project.path()), &[])).unwrap(),
         None
     );
+}
+
+fn tree_json(folders: &[(&str, String)]) -> serde_json::Value {
+    let tree: Vec<serde_json::Value> = folders
+        .iter()
+        .map(|(name, sha)| {
+            serde_json::json!({ "path": format!("skills/{name}"), "type": "tree", "sha": sha })
+        })
+        .collect();
+    serde_json::json!({ "sha": sha('0'), "tree": tree })
+}
+
+/// Runs the global count against a stub Trees API, one request at a time.
+/// Returns the count and the number of requests.
+fn count_with_stub(skills: serde_json::Value, response: Resp) -> (Option<usize>, usize) {
+    let state = tempfile::tempdir().unwrap();
+    let server = TestServer::queue(Vec::new(), response);
+    let guard = EnvGuard::new(&[
+        "XDG_STATE_HOME",
+        "SKILLS_GITHUB_API_URL",
+        "SKILLS_CLONE_CONCURRENCY",
+    ]);
+    guard.set("XDG_STATE_HOME", &state.path().to_string_lossy());
+    guard.set("SKILLS_GITHUB_API_URL", &server.base);
+    guard.set("SKILLS_CLONE_CONCURRENCY", "1");
+    write_global_lock(state.path(), skills);
+    let count = count_outdated_skills(true, &options(None, &[])).unwrap();
+    (count, server.recorded().len())
+}
+
+#[test]
+fn truncated_trees_skip_the_partial_count() {
+    let skills = serde_json::json!({
+        "a": global_entry("a", &sha('1'), "github", Some("")),
+        "b": global_entry("b", &sha('2'), "github", Some("")),
+    });
+    let mut body = tree_json(&[("a", sha('9'))]);
+    assert_eq!(
+        count_with_stub(skills.clone(), Resp::json(200, body.clone())).0,
+        Some(1),
+        "the complete tree is counted"
+    );
+    body["truncated"] = serde_json::Value::Bool(true);
+    assert_eq!(count_with_stub(skills, Resp::json(200, body)).0, None);
+}
+
+#[test]
+fn rate_limited_answers_stop_checking_other_repos() {
+    let mut other = global_entry("b", &sha('2'), "github", Some(""));
+    other["source"] = "other/repo".into();
+    let skills = serde_json::json!({
+        "a": global_entry("a", &sha('1'), "github", Some("")),
+        "b": other,
+    });
+    let low_quota = Resp::json(200, tree_json(&[("a", sha('9')), ("b", sha('9'))]))
+        .with_header("x-ratelimit-remaining", "3");
+    for (label, response) in [
+        ("low remaining quota", low_quota),
+        ("HTTP 403", Resp::text(403, "")),
+        ("HTTP 429", Resp::text(429, "")),
+    ] {
+        assert_eq!(
+            count_with_stub(skills.clone(), response),
+            (None, 1),
+            "{label}"
+        );
+    }
 }

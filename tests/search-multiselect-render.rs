@@ -23,6 +23,7 @@
 //! - One-write redraw counting is not expressible without a write
 //!   seam; determinism/stability of the rebuilt entries and their
 //!   visual row count is asserted instead, and documented here.
+mod common;
 use skills::ui::search_multiselect::{
     build_search_entries, count_visual_rows_for_lines, filter_search_items, format_detail_lines,
     get_select_all_state, toggle_all_items, SearchItem,
@@ -179,4 +180,136 @@ fn keeps_the_full_prompt_inside_a_short_terminal_viewport() {
         "state={state:?}"
     );
     assert_eq!(items.len(), 20);
+}
+
+// The rendered frame itself (#3262), against upstream's
+// cli-preview/__snapshots__/prompt__search-multiselect-*.txt.
+mod frame {
+    use super::common::strip_ansi;
+    use skills::skills::targets::{
+        multiselect_answer, multiselect_frame, MultiselectFrame, PromptItem, PromptLockedSection,
+    };
+
+    const FOOTER: &str = "└  ↑↓ move · space toggle · ctrl+a all · enter confirm";
+
+    fn item(value: &str, label: &str, hint: Option<&str>) -> PromptItem {
+        PromptItem {
+            value: value.into(),
+            label: label.into(),
+            hint: hint.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn universal() -> PromptLockedSection {
+        PromptLockedSection {
+            title: "Universal (.agents/skills)".into(),
+            items: vec![item("codex", "Codex", None), item("cursor", "Cursor", None)],
+            hidden_count: 5,
+        }
+    }
+
+    fn agents() -> Vec<PromptItem> {
+        vec![
+            item("claude-code", "Claude Code", Some(".claude/skills")),
+            item("cline", "Cline", Some(".cline/skills")),
+        ]
+    }
+
+    #[test]
+    fn locked_agents_take_one_line_and_hints_are_aligned() {
+        let items = agents();
+        let locked = universal();
+        let is_selected = |value: &str| value == "claude-code";
+        let mut frame = MultiselectFrame {
+            message: "Which agents do you want to install to?",
+            items: &items,
+            locked: Some(&locked),
+            is_selected: &is_selected,
+            query: "cl",
+            cursor: 0,
+            error: None,
+            window: None,
+        };
+        assert_eq!(
+            strip_ansi(&multiselect_frame(&frame).join("\n")),
+            format!(
+                "\
+◆  Which agents do you want to install to?
+│  ● Universal (.agents/skills) · Codex, Cursor +5 more
+│  Search: cl{}
+│
+│ ❯ ● Claude Code  .claude/skills
+│   ○ Cline        .cline/skills
+│
+│  7 universal + 1 selected
+{FOOTER}",
+                ' '
+            )
+        );
+        frame.query = "";
+        frame.window = Some(1..2);
+        let text = strip_ansi(&multiselect_frame(&frame).join("\n"));
+        assert!(text.contains("│  Search: Type to filter…\n"), "{text}");
+        assert!(
+            text.contains("│   ○ Cline  .cline/skills\n│  ↑ 1 more\n"),
+            "{text}"
+        );
+        frame.query = "codex";
+        frame.window = None;
+        let text = strip_ansi(&multiselect_frame(&frame).join("\n"));
+        assert!(text.contains("│  Already included: Codex\n"), "{text}");
+    }
+
+    #[test]
+    fn a_required_prompt_explains_why_enter_did_nothing() {
+        let items = [item("a", "alpha", None)];
+        let frame = |error, selected: bool| {
+            let is_selected = |_: &str| selected;
+            strip_ansi(
+                &multiselect_frame(&MultiselectFrame {
+                    message: "Select skills",
+                    items: &items,
+                    locked: None,
+                    is_selected: &is_selected,
+                    query: "",
+                    cursor: 0,
+                    error,
+                    window: None,
+                })
+                .join("\n"),
+            )
+        };
+        let text = frame(Some("Select at least one option"), false);
+        assert!(text.starts_with("▲  Select skills\n"), "{text}");
+        assert!(
+            text.ends_with("○ alpha\n└  Select at least one option"),
+            "{text}"
+        );
+        let text = frame(None, true);
+        assert!(text.starts_with("◆  Select skills\n"), "{text}");
+        assert!(
+            text.ends_with(&format!("│\n│  Selected: alpha\n{FOOTER}")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_answer_counts_locked_agents_instead_of_listing_them() {
+        let items = agents();
+        let mut locked = universal();
+        let answer = |locked: Option<&PromptLockedSection>, value: &'static str| {
+            let lines =
+                multiselect_answer("Agents", &items, locked, &|candidate| candidate == value);
+            strip_ansi(&lines.join("\n"))
+        };
+        assert_eq!(
+            answer(Some(&locked), "claude-code"),
+            "◇  Agents\n│  Universal (7) + Claude Code"
+        );
+        assert_eq!(answer(Some(&locked), ""), "◇  Agents\n│  Universal (7)");
+        assert_eq!(answer(None, "cline"), "◇  Agents\n│  Cline");
+        locked.hidden_count = 0;
+        assert_eq!(answer(Some(&locked), ""), "◇  Agents\n│  Codex, Cursor");
+    }
 }

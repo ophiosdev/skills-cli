@@ -1516,6 +1516,26 @@ fn remote_installs_skills_from_git_source_and_records_via() {
 }
 
 #[test]
+fn remote_copies_skills_with_copy_flag_and_config_mode_without_recording_install_mode() {
+    let (_outer, dir) = project_dir();
+    let repo = create_skills_repo(&dir, "repo", &["remote-a"]);
+    declare_project(&dir, &[], Some(json!([repo])));
+
+    assert_ok(&sync(&dir, &["--copy"]));
+    assert!(is_real_dir(&dir.join(".claude/skills/remote-a")));
+    assert!(read_lock(&dir)["skills"]["remote-a"]
+        .get("installMode")
+        .is_none());
+
+    write_file(&dir.join("skills.config.yaml"), "mode: copy\n");
+    assert_ok(&cli(&dir, &["sync", "-y", "-a", "trae"]));
+    assert!(is_real_dir(&dir.join(".trae/skills/remote-a")));
+    assert!(read_lock(&dir)["skills"]["remote-a"]
+        .get("installMode")
+        .is_none());
+}
+
+#[test]
 fn remote_records_pack_that_requested_the_skill() {
     let (_outer, dir) = project_dir();
     let repo = create_skills_repo(&dir, "repo", &["remote-a"]);

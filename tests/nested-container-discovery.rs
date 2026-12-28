@@ -431,3 +431,75 @@ fn filters_locked_skills_from_agent_container() {
         "source-skill"
     );
 }
+
+fn names_at(root: &std::path::Path, subpath: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = discover_skills(root, subpath, &Default::default())
+        .unwrap()
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn fallback_depth_counts_from_the_selected_subpath_on_disk_and_in_trees() {
+    let d = tempfile::tempdir().unwrap();
+    let root = "packages/app";
+    let dirs = ["custom/near", "custom/a/b/c/limit", "custom/a/b/c/d/deep"];
+    let mut paths = Vec::new();
+    for dir in dirs {
+        let rel = format!("{root}/{dir}");
+        write_skill(d.path(), &rel, dir.rsplit('/').next().unwrap());
+        paths.push(format!("{rel}/SKILL.md"));
+    }
+    assert_eq!(names_at(d.path(), Some(root)), ["limit", "near"]);
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    assert_eq!(
+        find_skill_md_paths(&tree(&refs), Some(root), &[]),
+        paths[..2]
+    );
+}
+
+#[test]
+fn fallback_discovery_skips_dependencies_and_build_output() {
+    let d = tempfile::tempdir().unwrap();
+    let dirs = [
+        "custom/source",
+        "node_modules/pkg",
+        "app/dist/copy",
+        "build/custom/generated",
+    ];
+    let mut paths = Vec::new();
+    for dir in dirs {
+        write_skill(d.path(), dir, dir.rsplit('/').next().unwrap());
+        paths.push(format!("{dir}/SKILL.md"));
+    }
+    assert_eq!(names_at(d.path(), None), ["source"]);
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let tree = tree(&refs);
+    assert_eq!(
+        find_skill_md_paths(&tree, None, &[]),
+        ["custom/source/SKILL.md"]
+    );
+    assert_eq!(
+        find_skill_md_paths(&tree, Some("build"), &[]),
+        ["build/custom/generated/SKILL.md"]
+    );
+}
+
+#[test]
+fn only_the_exact_ancestor_directory_hides_nested_tree_skills() {
+    assert_eq!(
+        find_skill_md_paths(
+            &tree(&[
+                "skills/Build/Skill.md",
+                "skills/Build/example/SKILL.md",
+                "skills/build/check/SKILL.md",
+            ]),
+            None,
+            &[]
+        ),
+        ["skills/Build/Skill.md", "skills/build/check/SKILL.md"]
+    );
+}

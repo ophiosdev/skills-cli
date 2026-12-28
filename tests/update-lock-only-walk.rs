@@ -967,3 +967,101 @@ fn updates_a_generic_git_skill_from_its_locked_path_despite_a_same_name_mirror()
     .unwrap()
     .contains("# alpha updated"));
 }
+
+#[test]
+fn checks_and_updates_an_explicitly_installed_internal_skill_at_its_locked_path() {
+    let fx = Fx::new();
+    let skill = fx.repo.join("skills/alpha/SKILL.md");
+    let v1 = "---\nname: alpha\ndescription: alpha\nmetadata: {internal: true}\n---\nv1\n";
+    fs::write(&skill, v1).unwrap();
+    fx.commit_repo("make alpha internal");
+    let cli = |args: &[&str]| run_cli(args, Some(&fx.project), None, None, None);
+    assert_ok(&cli(&[
+        "add",
+        &fx.repo_url,
+        "-s",
+        "alpha",
+        "-a",
+        "universal",
+        "-y",
+    ]));
+    let installed = fx.project.join(".agents/skills/alpha/SKILL.md");
+    assert_eq!(read_text(&installed), v1);
+    let lock_path = fx.project.join("skills-lock.json");
+    let before = read_text(&lock_path);
+
+    let v2 = v1.replace("v1", "v2");
+    fs::write(&skill, &v2).unwrap();
+    fx.commit_repo("update alpha body");
+    let check = cli(&["check", "-p"]);
+    assert_exit1(&check);
+    assert_stdout_contains(&check, "alpha has an update");
+    assert_eq!(read_text(&installed), v1);
+    assert_eq!(read_text(&lock_path), before);
+
+    assert_ok(&fx.update());
+    assert_eq!(read_text(&installed), v2);
+    let recheck = cli(&["check", "-p"]);
+    assert_ok(&recheck);
+    assert_stdout_contains(&recheck, "All project skills are up to date");
+}
+
+#[test]
+fn check_json_reports_one_entry_per_skill_without_changing_the_lock_or_skill() {
+    let fx = Fx::new();
+    assert_ok(&fx.add());
+    let installed = fx.project.join(".claude/skills/alpha/SKILL.md");
+    let original = read_text(&installed);
+    let lock_path = fx.project.join("skills-lock.json");
+    let before = read_text(&lock_path);
+    let locked: serde_json::Value = serde_json::from_str(&before).unwrap();
+    let locked = &locked["skills"]["alpha"];
+    let check = |exit_code: i32, status: &str, modified: bool| -> Option<String> {
+        let content = fs::read(&installed).ok();
+        let result = run_cli(
+            &["check", "-p", "alpha", "--source", &fx.repo_url, "--json"],
+            Some(&fx.project),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(result.exit_code, exit_code, "{}", out(&result));
+        let entries: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        let mut expected = serde_json::json!({
+            "name": "alpha", "scope": "project", "source": locked["source"],
+            "status": status, "hash": locked["computedHash"],
+        });
+        let latest = entries[0]["latestHash"].as_str().map(str::to_string);
+        if let Some(latest) = &latest {
+            expected["latestHash"] = latest.as_str().into();
+        }
+        if modified {
+            expected["modified"] = true.into();
+        }
+        assert_eq!(entries, serde_json::json!([expected]));
+        assert_eq!(read_text(&lock_path), before);
+        assert_eq!(fs::read(&installed).ok(), content);
+        latest
+    };
+
+    assert_eq!(check(0, "up_to_date", false), None);
+    fs::write(&installed, format!("{original}edited\n")).unwrap();
+    assert_eq!(check(1, "modified", true), None);
+    fs::write(
+        fx.repo.join("skills/alpha/SKILL.md"),
+        format!("{original}upstream\n"),
+    )
+    .unwrap();
+    fx.commit_repo("change alpha");
+    let latest = check(1, "outdated", true).expect("latestHash");
+    assert_ne!(latest, locked["computedHash"].as_str().unwrap());
+    fs::write(&installed, &original).unwrap();
+    assert_eq!(check(1, "outdated", false).as_ref(), Some(&latest));
+
+    // A deleted folder with unchanged upstream content is missing, not outdated.
+    fs::write(fx.repo.join("skills/alpha/SKILL.md"), &original).unwrap();
+    fx.commit_repo("restore alpha");
+    fs::remove_dir_all(installed.parent().unwrap()).unwrap();
+    assert_eq!(check(1, "missing", false), None);
+    assert!(!installed.exists());
+}

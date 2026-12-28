@@ -829,3 +829,79 @@ fn update_discover_restores_for_allowed_agent_when_host_excluded() {
         );
     }
 }
+
+#[test]
+fn reports_newly_discovered_skills_in_update_json() {
+    for scope in ["project", "global"] {
+        let fx = Fx::new();
+        let flag = if scope == "global" { "-g" } else { "-p" };
+        if scope == "global" {
+            fx.add_alpha_global_ok();
+        } else {
+            fx.add_alpha_ok();
+        }
+        let locked = || {
+            if scope == "global" {
+                serde_json::from_str::<serde_json::Value>(
+                    &fs::read_to_string(fx.global_lock_path()).unwrap(),
+                )
+                .unwrap()["skills"]
+                    .clone()
+            } else {
+                fx.project_lock()
+            }
+        };
+        fx.skill("beta", "");
+        fx.commit("beta");
+
+        let result = fx.cli(&["update", flag, "-y", "--discover", "--json"]);
+        assert_eq!(result.exit_code, 0, "{scope}: {}", out(&result));
+        let locked = locked();
+        let hash_key = if scope == "global" {
+            "skillFolderHash"
+        } else {
+            "computedHash"
+        };
+        let expected = |name: &str, status: &str| {
+            serde_json::json!({
+                "name": name, "scope": scope, "source": locked[name]["source"],
+                "status": status, "hash": locked[name][hash_key],
+            })
+        };
+        assert!(locked["beta"].is_object(), "{scope}: {locked}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap(),
+            serde_json::json!([expected("alpha", "up_to_date"), expected("beta", "updated")]),
+            "{scope}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_a_discovered_skill_that_cannot_be_recorded_in_update_json() {
+    if is_root() {
+        return;
+    }
+    let fx = Fx::new();
+    fx.add_alpha_ok();
+    fx.skill("beta", "");
+    fx.commit("beta");
+    let lock_path = fx.project.join("skills-lock.json");
+    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o444)).unwrap();
+    let result = fx.cli(&["update", "-p", "-y", "--discover", "--json"]);
+    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(result.exit_code, 1, "{}", out(&result));
+    assert!(fx.project_lock().get("beta").is_none());
+    let entries: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    let beta = &entries[1];
+    assert_eq!(beta["name"], "beta", "{entries}");
+    assert_eq!(beta["source"], fx.project_lock()["alpha"]["source"]);
+    assert_eq!(beta["status"], "failed");
+    assert_eq!(beta["hash"], serde_json::Value::Null);
+    assert!(beta["error"]
+        .as_str()
+        .unwrap()
+        .contains("installation or lock update failed"));
+}

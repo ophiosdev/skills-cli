@@ -311,17 +311,19 @@ fn parses_install_options_and_negated_frozen_lockfile() {
     let p = parse_install_options(&args(&[
         "-a",
         "claude-code",
+        "--copy",
         "--dry-run",
         "--frozen-lockfile",
         "--force",
     ]))
     .unwrap();
     assert_eq!(p.agent.unwrap(), ["claude-code"]);
+    assert!(p.copy);
     assert!(p.dry_run && p.frozen_lockfile && p.force);
     assert!(!p.no_config);
     let neg = parse_install_options(&args(&["--no-frozen-lockfile"])).unwrap();
     assert!(!neg.frozen_lockfile);
-    assert!(neg.agent.is_none() && !neg.dry_run && !neg.force);
+    assert!(neg.agent.is_none() && !neg.copy && !neg.dry_run && !neg.force);
 }
 
 #[test]

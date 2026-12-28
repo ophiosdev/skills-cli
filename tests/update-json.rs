@@ -252,7 +252,7 @@ fn json_entries_up_to_date_skipped_and_updated() {
 }
 
 #[test]
-fn json_requires_yes_clone_failure_and_check_rejects_json() {
+fn json_requires_yes_only_for_update_and_reports_clone_failures() {
     let fx = Fixture::new();
     fx.make_catalog(&[("skills/skill-a/SKILL.md", &skill_md("skill-a", "A"))]);
     fx.install_canonical("skill-a", &skill_md("skill-a", "A"));
@@ -305,16 +305,173 @@ fn json_requires_yes_clone_failure_and_check_rejects_json() {
         }])
     );
 
-    // `check` keeps rejecting --json.
-    let check = fx.run(&["check", "--json", "-y"], &api.url, &file_url(&fx.catalog));
+    // `check` needs no --yes and reports the same failure.
+    let check = fx.run(&["check", "-g", "--json"], &api.url, &offline_url);
+    assert_eq!(check.exit_code, 1, "{}", out(&check));
+    assert_eq!(parse_stdout_json(&check), parse_stdout_json(&failed));
+}
+
+fn tracked(source: &str, path: Option<&str>, hash: &str) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "source": source,
+        "sourceUrl": format!("https://github.com/{source}.git"),
+        "sourceType": "github",
+        "skillFolderHash": hash,
+    });
+    if let Some(path) = path {
+        entry["skillPath"] = path.into();
+    }
+    entry
+}
+
+/// GitHub trees API stub: each `(folder, sha)` holds one SKILL.md.
+fn tree_server(folders: &[(&str, &str)]) -> common::TestServer {
+    let mut tree = Vec::new();
+    for (folder, sha) in folders {
+        tree.push(serde_json::json!({
+            "path": folder, "type": "tree", "sha": sha, "mode": "040000"
+        }));
+        tree.push(serde_json::json!({
+            "path": format!("{folder}/SKILL.md"), "type": "blob",
+            "sha": "e".repeat(40), "mode": "100644"
+        }));
+    }
+    let body = serde_json::json!({ "sha": "rootsha", "tree": tree });
+    common::TestServer::routes_with(move |_req| Some(common::Resp::json(200, body.clone())))
+}
+
+#[test]
+fn check_json_reports_outdated_and_missing_skills_without_changing_them() {
+    let fx = Fixture::new();
+    let (same, new, old) = ("a".repeat(40), "c".repeat(40), "0".repeat(40));
+    fx.install_canonical("skill-a", &skill_md("skill-a", "A"));
+    fx.install_canonical("skill-c", &skill_md("skill-c", "C"));
+    fx.write_lock(serde_json::json!({
+        "skill-a": tracked("owner/repo", Some("skills/skill-a/SKILL.md"), &same),
+        "skill-b": tracked("other/repo", None, &same),
+        "skill-c": tracked("owner/repo", Some("skills/skill-c/SKILL.md"), &old),
+        "skill-d": tracked("owner/repo", Some("skills/skill-d/SKILL.md"), &same),
+    }));
+    let before = fs::read_to_string(fx.lock_path()).unwrap();
+    let api = tree_server(&[
+        ("skills/skill-a", &same),
+        ("skills/skill-c", &new),
+        ("skills/skill-d", &same),
+    ]);
+
+    let result = fx.run(
+        &["check", "-g", "--json"],
+        &api.url,
+        &file_url(&fx.root.join("offline")),
+    );
+
+    assert_eq!(result.exit_code, 1, "{}", out(&result));
     assert_eq!(
-        check.exit_code, 1,
-        "stdout={} stderr={}",
-        check.stdout, check.stderr
+        parse_stdout_json(&result),
+        serde_json::json!([
+            {"name": "skill-a", "scope": "global", "source": "owner/repo",
+             "status": "up_to_date", "hash": same},
+            {"name": "skill-b", "scope": "global", "source": "other/repo",
+             "status": "skipped", "hash": null, "reason": "No skill path recorded"},
+            {"name": "skill-c", "scope": "global", "source": "owner/repo",
+             "status": "outdated", "hash": old, "latestHash": new},
+            {"name": "skill-d", "scope": "global", "source": "owner/repo",
+             "status": "missing", "hash": same},
+        ])
     );
-    assert!(
-        check.stderr.contains("Unknown option: --json"),
-        "stderr={}",
-        check.stderr
+    assert_eq!(fs::read_to_string(fx.lock_path()).unwrap(), before);
+    assert!(!fx.home.join(".agents/skills/skill-d").exists());
+}
+
+#[test]
+fn check_json_never_prints_a_source_that_could_carry_credentials() {
+    let fx = Fixture::new();
+    let hash = "a".repeat(40);
+    let private = fx.root.join("missing-private");
+    let mut skills = serde_json::json!({});
+    for (name, source) in [
+        ("user", "https://user:secret@example.com/private.git"),
+        ("query", "https://example.com/private.git?token=secret"),
+        ("fragment", "https://example.com/private.git#secret"),
+        ("slashes", "https:/user:secret@example.com/private.git"),
+    ] {
+        skills[name] = serde_json::json!({
+            "source": source,
+            "sourceType": "git",
+            "sourceUrl": file_url(&private),
+            "skillPath": "skills/x/SKILL.md",
+            "skillFolderHash": hash,
+        });
+    }
+    skills["unselected"] = tracked("owner/repo", Some("skills/x/SKILL.md"), &hash);
+    fx.write_lock(skills);
+    let api = common::TestServer::routes();
+
+    let result = fx.run(
+        &[
+            "check", "-g", "--json", "user", "query", "fragment", "slashes",
+        ],
+        &api.url,
+        &file_url(&private),
     );
+
+    assert_eq!(result.exit_code, 1, "{}", out(&result));
+    let entries = parse_stdout_json(&result);
+    assert_eq!(entries.as_array().unwrap().len(), 4);
+    for entry in entries.as_array().unwrap() {
+        assert_eq!(entry["source"], serde_json::Value::Null, "{entry}");
+        assert_eq!(entry["error"], "Failed to check skill source", "{entry}");
+    }
+    assert!(!out(&result).contains("secret"), "{}", out(&result));
+}
+
+#[test]
+fn selects_a_skill_by_its_installed_folder_name_unless_a_name_matches_exactly() {
+    let hash = "a".repeat(40);
+    let api = tree_server(&[("skills/x", &hash)]);
+    let design = || tracked("owner/design", Some("skills/x/SKILL.md"), &hash);
+    let other = || tracked("owner/repo", Some("skills/x/SKILL.md"), &hash);
+    // Decomposed (NFD) spelling of the folder `코드-리뷰`.
+    let nfd = "\u{110f}\u{1169}\u{1103}\u{1173}-\u{1105}\u{1175}\u{1107}\u{1172}";
+    for (names, input, expected) in [
+        (
+            &["Web Design", "skill-a"][..],
+            "web-design",
+            Some("Web Design"),
+        ),
+        (&["Web Design", "skill-a"], "web design", Some("Web Design")),
+        (&["Web Design", "skill-a"], "web", None),
+        (
+            &["Web Design", "web-design"],
+            "web-design",
+            Some("web-design"),
+        ),
+        // Both install into `web-design`, so the folder name is ambiguous.
+        (&["Web Design", "Web:Design"], "web-design", None),
+        (&["코드 리뷰"], nfd, Some("코드 리뷰")),
+    ] {
+        let fx = Fixture::new();
+        let mut skills = serde_json::json!({});
+        for (index, name) in names.iter().enumerate() {
+            skills[*name] = if index == 0 { design() } else { other() };
+        }
+        fx.write_lock(skills);
+        let result = fx.run(
+            &["check", input, "-g", "--json"],
+            &api.url,
+            &file_url(&fx.root.join("offline")),
+        );
+        let entries = parse_stdout_json(&result);
+        let found: Vec<&str> = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            found,
+            expected.into_iter().collect::<Vec<_>>(),
+            "{input} in {names:?}"
+        );
+    }
 }

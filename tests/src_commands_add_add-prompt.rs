@@ -336,10 +336,17 @@ fn select_agents_interactive_keeps_the_project_prompt_unchanged_with_default_opt
     assert_stdout_contains(&result, SCOPE_PROMPT);
     assert_stdout_contains(&result, AGENT_PROMPT);
     assert_stdout_contains(&result, "Universal (.agents/skills)");
-    assert_stdout_contains(&result, "always included");
+    assert_stdout_contains(&result, "● Universal (.agents/skills) · ");
     assert_stdout_contains(&result, "No matches found");
     // First selectable item with its project skillsDir hint.
-    assert_stdout_contains(&result, "AiderDesk (.aider-desk/skills)");
+    assert!(
+        result
+            .stdout
+            .lines()
+            .any(|line| line.contains("○ AiderDesk  ") && line.ends_with("  .aider-desk/skills")),
+        "stdout={}",
+        result.stdout
+    );
     f.assert_project_skill_exists();
     assert!(f
         .project
@@ -365,9 +372,16 @@ fn select_agents_interactive_keeps_the_project_prompt_unchanged_with_global_fals
     );
     assert_stdout_contains(&result, AGENT_PROMPT);
     assert_stdout_contains(&result, "Universal (.agents/skills)");
-    assert_stdout_contains(&result, "always included");
+    assert_stdout_contains(&result, "● Universal (.agents/skills) · ");
     assert_stdout_contains(&result, "No matches found");
-    assert_stdout_contains(&result, "AiderDesk (.aider-desk/skills)");
+    assert!(
+        result
+            .stdout
+            .lines()
+            .any(|line| line.contains("○ AiderDesk  ") && line.ends_with("  .aider-desk/skills")),
+        "stdout={}",
+        result.stdout
+    );
     f.assert_project_skill_exists();
     let saved = f.saved_agents();
     assert!(
