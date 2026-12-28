@@ -1,6 +1,6 @@
 //! Mirrors `src/ui/format`.
 
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 
 fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -25,7 +25,14 @@ pub fn shorten_path(full_path: &Path, cwd: &Path) -> String {
     if let Ok(rest) = full_path.strip_prefix(cwd) {
         return join_display(".", rest);
     }
-    full_path.display().to_string()
+    native_display(full_path)
+}
+
+/// Agent folders are declared with `/` (`.claude/skills`) and `Path::join`
+/// keeps that, so Windows paths can mix separators. Upstream's `join`
+/// normalizes them; do the same for display. No-op where `/` is native.
+fn native_display(path: &Path) -> String {
+    path.display().to_string().replace('/', MAIN_SEPARATOR_STR)
 }
 
 /// Like `shorten_path`, but omits the leading `./` for project-relative
@@ -52,7 +59,7 @@ fn join_display(prefix: &str, rest: &Path) -> String {
     if rest.as_os_str().is_empty() {
         prefix.to_string()
     } else {
-        format!("{prefix}/{}", rest.display())
+        format!("{prefix}/{}", native_display(rest))
     }
 }
 
