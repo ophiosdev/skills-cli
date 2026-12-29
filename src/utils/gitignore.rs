@@ -489,6 +489,8 @@ pub fn compile_gitignore_rule(raw_line: &str) -> GitignoreRule {
 
 /// Parse all active rules from `.gitignore` file text.
 pub fn parse_gitignore_rules(content: &str) -> Vec<GitignoreRule> {
+    // Git skips a leading UTF-8 BOM.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     content.split('\n').filter_map(compile_opt).collect()
 }
 

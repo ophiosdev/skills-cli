@@ -4,10 +4,13 @@ use crate::agents::definitions::{
     AGENT_PROJECT_SKILL_DIRS,
 };
 use crate::agents::installer::{
-    get_canonical_path, get_install_path, list_installed_skills, should_skip_project_agent_dir,
-    InstallOptions, ListInstalledOptions,
+    get_canonical_path, get_canonical_skills_dir, get_install_path, list_installed_skills,
+    should_skip_project_agent_dir, InstallOptions, ListInstalledOptions,
 };
 use crate::commands::remove::{remove_command, RemoveOptions};
+use crate::commands::update::plugin_groups::{
+    current_plugin_name, fetch_tree_plugin_groups, read_clone_plugin_groups, PluginGroups,
+};
 use crate::commands::update::prune::prune_skip_reason_full;
 use crate::diagnostics::{format_error, warn, with_warnings, Diagnostic, Result};
 use crate::lock::global::{
@@ -19,6 +22,7 @@ use crate::lock::local::{
     get_locked_skill_state, read_local_lock, LocalSkillLockEntry,
 };
 use crate::security::audit::{find_flagged_audits, FlaggedSkillAudit};
+use crate::security::commit_policy::{check_commit_policy, commit_policy, is_commit_policy_error};
 use crate::skills::discovery::{
     discover_skills, filter_skills, is_internal_skill, is_subpath_safe, parse_skill_md,
     DiscoverSkillsOptions, ParseSkillMdOptions,
@@ -292,13 +296,21 @@ pub struct WellKnownUpdateItem {
     pub install_mode: Option<String>,
 }
 
-/// upstream discriminated union mapped onto the stub shape: `outdated` carries the
+/// A well-known skill to reinstall: its source changed, or (`missing`) the
+/// source still matches the lock but no installation remains.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChangedWellKnownSkill {
+    pub item: WellKnownUpdateItem,
+    pub missing: bool,
+}
+
+/// upstream discriminated union mapped onto one struct: `changed_skills` carries the
 /// changed skills, `status: 'error'` is returned as `Err(Diagnostic)` by
 /// `check_well_known_for_updates` (see tests/wellknown-update.rs header), and
 /// the remaining fields carry the upstream union's other arms for internal use.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WellKnownCheckResult {
-    pub outdated: Vec<String>,
+    pub changed_skills: Vec<ChangedWellKnownSkill>,
     pub status: String,
     pub new_skills: Vec<String>,
     pub removed_skills: Vec<String>,
@@ -352,7 +364,7 @@ fn print_checking_source(source: &str) {
     let _ = std::io::stdout().flush();
 }
 
-fn warn_skill_skipped(name: &str, reason: &str) {
+pub(crate) fn warn_skill_skipped(name: &str, reason: &str) {
     warn(&Diagnostic::new(
         "SKILLS_SKILL_SKIPPED",
         format!("⚠ Skipped {} — {}", sanitize_metadata(name), reason),
@@ -483,14 +495,37 @@ fn has_own_canonical_skill(
         && resolve_contained_path(&flat_path, Some(project_root)).is_some()
 }
 
+/// The shared (`.agents`) directory of `name`, regardless of detected agents.
+fn shared_canonical_path(name: &str, global: bool) -> PathBuf {
+    get_canonical_skills_dir(global, None).join(sanitize_name(name))
+}
+
+/// Restoring a missing skill can replace both the canonical directory and agent copies.
+fn has_restore_conflict(name: &str, placement: &InstallPlacement) -> bool {
+    let mut paths: HashSet<PathBuf> = HashSet::new();
+    for target in &placement.targets {
+        paths.insert(get_install_path(
+            name,
+            target.agent,
+            &InstallOptions {
+                global: placement.global,
+                subagent: target.subagent.clone(),
+                ..Default::default()
+            },
+        ));
+        // An agent that owns its canonical directory installs straight into it.
+        if placement.mode != InstallMode::Copy && !agent_owns_canonical(target.agent) {
+            paths.insert(shared_canonical_path(name, placement.global));
+        }
+    }
+    paths.iter().any(|path| match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
 fn has_canonical_install(name: &str, global: bool, project_root: Option<&Path>) -> bool {
-    let canonical_path = get_canonical_path(
-        name,
-        &InstallOptions {
-            global,
-            ..Default::default()
-        },
-    );
+    let canonical_path = shared_canonical_path(name, global);
     if !canonical_path.exists() {
         return false;
     }
@@ -675,16 +710,7 @@ impl PlacementResolver {
                     return Vec::new();
                 };
                 if mode != InstallMode::Copy
-                    && !has_project_parent(
-                        &get_canonical_path(
-                            name,
-                            &InstallOptions {
-                                global: false,
-                                ..Default::default()
-                            },
-                        ),
-                        project_root,
-                    )
+                    && !has_project_parent(&shared_canonical_path(name, false), project_root)
                 {
                     return Vec::new();
                 }
@@ -723,8 +749,33 @@ impl PlacementResolver {
                 };
                 let mut agent_list = vec![AgentType::Universal];
                 agent_list.extend(extra_own_agents);
+                // An `install --copy` override leaves the lock unchanged, but existing
+                // copies must still be refreshed alongside the shared directory.
+                let canonical = try_realpath_sync(&shared_canonical_path(name, global));
+                let copies: Vec<InstallTarget> =
+                    existing_copies(name, global, None, project_root.as_deref())
+                        .into_iter()
+                        .filter(|t| {
+                            let path = get_install_path(
+                                name,
+                                t.agent,
+                                &InstallOptions {
+                                    global,
+                                    ..Default::default()
+                                },
+                            );
+                            !agent_owns_canonical(t.agent) && try_realpath_sync(&path) != canonical
+                        })
+                        .collect();
+                let mode = if copies.is_empty() {
+                    InstallMode::Symlink
+                } else {
+                    InstallMode::Copy
+                };
+                let mut targets = to_targets(&agent_list);
+                targets.extend(copies);
                 let targets = self.refresh_targets(
-                    filter_project_targets(to_targets(&agent_list), InstallMode::Symlink),
+                    filter_project_targets(targets, mode),
                     name,
                     project_root.as_deref(),
                     has_subagents,
@@ -732,7 +783,7 @@ impl PlacementResolver {
                 return InstallPlacement {
                     global,
                     targets,
-                    mode: InstallMode::Symlink,
+                    mode,
                     cwd: None,
                     create_missing_roots: refresh_roots,
                 };
@@ -1116,7 +1167,7 @@ pub fn get_install_source(skill: &SkippedSkill) -> String {
     format_source_input(&url, skill.r#ref.as_deref())
 }
 
-pub fn print_skipped_skills(skipped: &[SkippedSkill]) {
+pub fn print_skipped_skills(skipped: &[SkippedSkill], is_global: bool) {
     if skipped.is_empty() {
         return;
     }
@@ -1154,7 +1205,7 @@ pub fn print_skipped_skills(skipped: &[SkippedSkill]) {
                 install_mode: skill.install_mode.clone(),
             })
             .collect();
-        let hints = build_reinstall_commands(source, &reinstall, true, cfg!(windows));
+        let hints = build_reinstall_commands(source, &reinstall, is_global, cfg!(windows));
         for command in &hints.commands {
             println!("    {DIM}To update: {TEXT}{command}{RESET}");
         }
@@ -1386,6 +1437,17 @@ fn installed_skill_names(is_global: bool) -> HashSet<String> {
     .collect()
 }
 
+/// Well-known indexes name the install directory independently of SKILL.md
+/// frontmatter, so these are directory names. A copy with invalid frontmatter
+/// counts: it must not trigger a destructive reinstall.
+fn installed_directory_names(is_global: bool) -> HashSet<String> {
+    pipeline::scan_skill_directories(is_global, &current_cwd())
+        .into_iter()
+        .filter(|(dir, name)| name.is_some() || find_skill_md_file_sync(dir).is_some())
+        .filter_map(|(dir, _)| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect()
+}
+
 fn get_project_skills_for_update(
     locked_skills: &HashMap<String, LocalSkillLockEntry>,
     options: &UpdateCheckOptions,
@@ -1393,7 +1455,7 @@ fn get_project_skills_for_update(
     locked_skills
         .iter()
         .flat_map(|(name, entry)| {
-            if entry.source_type == "node_modules" || entry.source_type == "local" {
+            if entry.source_type == "node_modules" {
                 return None;
             }
             if !matches_skill_filter(name, Some(&options.skills)) {
@@ -1612,7 +1674,7 @@ pub fn check_well_known_for_updates(
         .iter()
         .map(|item| source_name_of(&item.name, item.skill_name.as_deref()).to_string())
         .collect();
-    check_well_known_inner(base_url, items, &locked_names, &HashMap::new())
+    check_well_known_inner(base_url, items, &locked_names, &HashMap::new(), &|_| true)
 }
 
 const WELLKNOWN_INDEX_NOT_FOUND_CODE: &str = "SKILLS_WELLKNOWN_INDEX_NOT_FOUND";
@@ -2058,6 +2120,7 @@ fn check_well_known_inner(
     items: &[WellKnownUpdateItem],
     locked_names: &HashSet<String>,
     names_by_artifact_url: &HashMap<String, HashSet<String>>,
+    is_installed: &dyn Fn(&WellKnownUpdateItem) -> bool,
 ) -> Result<WellKnownCheckResult> {
     let Some(entries) = probe_wellknown_index(base_url)? else {
         return Err(wellknown_index_not_found());
@@ -2068,7 +2131,16 @@ fn check_well_known_inner(
         .map(|entry| (entry.name.as_str(), entry))
         .collect();
     let mut removed_skills: Vec<String> = Vec::new();
-    let mut changed_skills: Vec<String> = Vec::new();
+    let mut changed_skills: Vec<ChangedWellKnownSkill> = Vec::new();
+    let mut compare_digest = |item: &WellKnownUpdateItem, digest: Option<&str>| {
+        let outdated = item.digest.is_empty() || digest != Some(item.digest.as_str());
+        if outdated || !is_installed(item) {
+            changed_skills.push(ChangedWellKnownSkill {
+                item: item.clone(),
+                missing: !outdated,
+            });
+        }
+    };
     let mut needs_content_check: Vec<&WellKnownUpdateItem> = Vec::new();
 
     for item in items {
@@ -2076,11 +2148,7 @@ fn check_well_known_inner(
         match by_name.get(source_name) {
             None => removed_skills.push(item.name.clone()),
             Some(entry) if !entry.v2 => needs_content_check.push(item),
-            Some(entry) => {
-                if item.digest.is_empty() || entry.digest.as_deref() != Some(item.digest.as_str()) {
-                    changed_skills.push(item.name.clone());
-                }
-            }
+            Some(entry) => compare_digest(item, entry.digest.as_deref()),
         }
     }
 
@@ -2124,13 +2192,7 @@ fn check_well_known_inner(
             if incomplete.contains(source_name) {
                 continue;
             }
-            let changed = match digests.get(source_name) {
-                Some(digest) => item.digest.is_empty() || digest != &item.digest,
-                None => true,
-            };
-            if changed {
-                changed_skills.push(item.name.clone());
-            }
+            compare_digest(item, digests.get(source_name).map(String::as_str));
         }
     }
 
@@ -2140,7 +2202,7 @@ fn check_well_known_inner(
         "changed"
     };
     Ok(WellKnownCheckResult {
-        outdated: changed_skills,
+        changed_skills,
         status: status.to_string(),
         new_skills,
         removed_skills,
@@ -2229,6 +2291,27 @@ fn process_well_known_updates(
         }
     }
 
+    let on_disk = installed_directory_names(is_global);
+    let project_root = if is_global {
+        None
+    } else {
+        try_realpath_sync(&current_cwd())
+    };
+    let is_installed = |item: &WellKnownUpdateItem| {
+        if on_disk.contains(&item.name) {
+            return true;
+        }
+        // Explicit subagent installs can outlive detection of the parent agent.
+        let Some(root) = project_root.as_deref() else {
+            return false;
+        };
+        get_subagent_agents().into_iter().any(|agent| {
+            item.subagents.iter().any(|subagent| {
+                let subagent = Some(subagent.as_str()).filter(|s| !s.is_empty());
+                has_own_canonical_skill(&item.name, agent, subagent, root)
+            })
+        })
+    };
     print_fetching(groups.len());
     let group_indexes: Vec<usize> = (0..groups.len()).collect();
     let results: Vec<Result<WellKnownCheckResult>> =
@@ -2241,18 +2324,29 @@ fn process_well_known_updates(
             let locked = locked_names
                 .get(&collection_key(base_url))
                 .unwrap_or(&default_locked);
-            check_well_known_inner(base_url, items, locked, &names_by_artifact_url)
+            check_well_known_inner(
+                base_url,
+                items,
+                locked,
+                &names_by_artifact_url,
+                &is_installed,
+            )
         });
 
     struct PendingWellKnown {
         base_url: String,
-        item_by_name: HashMap<String, WellKnownUpdateItem>,
-        changed_skills: Vec<String>,
+        changed_skills: Vec<ChangedWellKnownSkill>,
     }
     let mut pending: Vec<PendingWellKnown> = Vec::new();
 
     for (index, (base_url, items)) in groups.iter().enumerate() {
-        print_checking_source(base_url);
+        // JSON progress on stderr must not show credentials in the source URL.
+        let display_url = if options.json && sanitize_json_source(base_url).is_none() {
+            collection_key(base_url)
+        } else {
+            base_url.clone()
+        };
+        print_checking_source(&display_url);
         let result = match &results[index] {
             Ok(result) => result,
             Err(error) => {
@@ -2261,7 +2355,7 @@ fn process_well_known_updates(
                 for item in items {
                     report_from_options(options, &item.name, "failed", Some(detail));
                 }
-                println!("  {DIM}✗ Failed to check skills from {base_url}{RESET}");
+                println!("  {DIM}✗ Failed to check skills from {display_url}{RESET}");
                 if error.code != WELLKNOWN_INDEX_NOT_FOUND_CODE {
                     println!("    {}", format_error(error).replace('\n', "\n    "));
                 }
@@ -2269,36 +2363,38 @@ fn process_well_known_updates(
             }
         };
         if result.status == "current" {
-            print_new_well_known_skills(base_url, &result.new_skills, is_global);
+            print_new_well_known_skills(&display_url, &result.new_skills, is_global);
             continue;
         }
 
         outcome.changed = true;
         prompt_deletions(
-            base_url,
+            &display_url,
             result.removed_skills.clone(),
             is_global,
             options,
             None,
             None,
         )?;
-        print_new_well_known_skills(base_url, &result.new_skills, is_global);
-        if result.outdated.is_empty() {
+        print_new_well_known_skills(&display_url, &result.new_skills, is_global);
+        if result.changed_skills.is_empty() {
             continue;
         }
 
         if reporter.active {
-            for name in &result.outdated {
-                reporter.report(name, OutdatedInfo::default());
+            for changed in &result.changed_skills {
+                reporter.report(
+                    &changed.item.name,
+                    OutdatedInfo {
+                        missing: changed.missing,
+                        ..Default::default()
+                    },
+                );
             }
         } else {
             pending.push(PendingWellKnown {
                 base_url: base_url.clone(),
-                item_by_name: items
-                    .iter()
-                    .map(|item| (item.name.clone(), item.clone()))
-                    .collect(),
-                changed_skills: result.outdated.clone(),
+                changed_skills: result.changed_skills.clone(),
             });
         }
     }
@@ -2310,11 +2406,8 @@ fn process_well_known_updates(
             skills: pending_group
                 .changed_skills
                 .iter()
-                .map(|name| match pending_group.item_by_name.get(name) {
-                    Some(item) => {
-                        source_name_of(&item.name, item.skill_name.as_deref()).to_string()
-                    }
-                    None => name.clone(),
+                .map(|ChangedWellKnownSkill { item, .. }| {
+                    source_name_of(&item.name, item.skill_name.as_deref()).to_string()
                 })
                 .collect(),
             parsed,
@@ -2333,15 +2426,7 @@ fn process_well_known_updates(
         }
         let mut pending_error: Option<Diagnostic> = None;
         // One install per skill: each may record different Eve subagents.
-        for name in &pending_group.changed_skills {
-            let item = pending_group
-                .item_by_name
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| WellKnownUpdateItem {
-                    name: name.clone(),
-                    ..Default::default()
-                });
+        for ChangedWellKnownSkill { item, missing } in &pending_group.changed_skills {
             let subagents: Option<&[String]> = if is_global || item.subagents.is_empty() {
                 None
             } else {
@@ -2352,6 +2437,12 @@ fn process_well_known_updates(
                 subagents,
                 install_mode_of_str(item.install_mode.as_deref()),
             );
+            if *missing && has_restore_conflict(&item.name, &placement) {
+                let detail = "Install directory is not empty or cannot be inspected";
+                warn_skill_skipped(&item.name, detail);
+                report_from_options(options, &item.name, "skipped", Some(detail));
+                continue;
+            }
             let install_result =
                 install_fetched_skill(source, &item.name, item.skill_name.as_deref(), &placement);
             let outcome_fetched = match install_result {
@@ -2391,7 +2482,7 @@ fn process_well_known_updates(
             }
             report_install(
                 counts,
-                name,
+                &item.name,
                 &InstallOutcome {
                     ok: !outcome_fetched.installed.is_empty(),
                     failed: outcome_fetched.failed.clone(),
@@ -3488,6 +3579,7 @@ enum SourceCheckout {
         tree: RepoTree,
         tree_paths: HashSet<String>,
         root_tree_hash: Option<Option<String>>,
+        plugin_groups: Option<Box<PluginGroups>>,
     },
     Clone {
         temp_dir: PathBuf,
@@ -3507,6 +3599,7 @@ fn fetch_global_source(
     selected: &[SkillLockEntry],
     locked_skill_paths: &[Option<String>],
     use_tree_api: bool,
+    read_plugin_groups: bool,
 ) -> SourceCheckout {
     let entry = &selected[0];
     let mut note: Option<String> = None;
@@ -3570,10 +3663,17 @@ fn fetch_global_source(
                     }
                 }
             }
+            // Manifests of a Gitea source are not read, so its groups stay as recorded.
+            let plugin_groups = if read_plugin_groups && entry.source_type == "github" {
+                fetch_tree_plugin_groups(&entry.source, &tree, &tree_paths).map(Box::new)
+            } else {
+                None
+            };
             return SourceCheckout::Tree {
                 tree,
                 tree_paths,
                 root_tree_hash,
+                plugin_groups,
             };
         }
         note = Some("Skill paths changed; resolving via Git clone".to_string());
@@ -4032,12 +4132,14 @@ fn load_update_agents_config(cwd: &Path, no_config: bool) -> Option<AgentsCfg> {
     loaded.ok().map(|l| agents_cfg(&l.config))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_global_skill(
     global_updates: &mut Vec<GlobalUpdate>,
     name: &str,
     entry: &SkillLockEntry,
     skill_path: &str,
     latest_hash: Option<&str>,
+    plugin_groups: Option<&PluginGroups>,
     on_disk: &HashSet<String>,
     report_outdated: bool,
 ) -> Result<()> {
@@ -4050,6 +4152,8 @@ fn compare_global_skill(
     if path_changed {
         resolved.skill_path = Some(skill_path.to_string());
     }
+    resolved.plugin_name = current_plugin_name(plugin_groups, name, entry, skill_path);
+    let plugin_changed = resolved.plugin_name != entry.plugin_name;
     if !relocated && latest_hash.is_none() {
         return Ok(());
     }
@@ -4061,7 +4165,7 @@ fn compare_global_skill(
             skill_folder_hash: latest_hash.unwrap_or_default().to_string(),
             missing: !changed,
         });
-    } else if path_changed && !report_outdated {
+    } else if (path_changed || plugin_changed) && !report_outdated {
         add_skill_to_lock(name, &resolved)?;
     }
     Ok(())
@@ -4219,6 +4323,24 @@ fn update_scope_skills(
                     install_mode: global_entry.install_mode.clone(),
                 });
             }
+        } else if !is_global && entry.source_type() == "local" {
+            // A local path has no upstream to check.
+            if let LockEntry::Project(local) = entry {
+                let reason = "Local path".to_string();
+                report_from_options(options, name, "skipped", Some(&reason));
+                skipped.push(SkippedSkill {
+                    name: name.clone(),
+                    reason,
+                    source_url: local
+                        .source_url
+                        .clone()
+                        .unwrap_or_else(|| local.source.clone()),
+                    source_type: local.source_type.clone(),
+                    r#ref: local.r#ref.clone(),
+                    skill_name: local.skill_name.clone(),
+                    install_mode: local.install_mode.clone(),
+                });
+            }
         } else if !is_global && entry.skill_path().is_none_or(|s| s.is_empty()) {
             if let LockEntry::Project(local) = entry {
                 report_from_options(
@@ -4241,6 +4363,7 @@ fn update_scope_skills(
         if git_items.is_empty() && well_known_count == 0 && download_items.is_empty() {
             log_dim("No project skills can be updated in place.");
             print_legacy_project_skills(&legacy);
+            print_skipped_skills(&skipped, is_global);
             return Ok(ScopeResult {
                 success: counts.success,
                 fail: counts.fail,
@@ -4268,7 +4391,7 @@ fn update_scope_skills(
         println!();
     }
 
-    let wk_counts_before = counts.clone();
+    let fail_before = counts.fail;
     let well_known_result = process_well_known_updates(
         &well_known_groups,
         is_global,
@@ -4278,8 +4401,7 @@ fn update_scope_skills(
         &mut resolver,
         &mut counts,
     )?;
-    let wk_success_delta = counts.success - wk_counts_before.success;
-    let wk_fail_delta = counts.fail - wk_counts_before.fail;
+    let wk_fail_delta = counts.fail - fail_before;
     let download_result = process_download_updates(
         download_items.clone(),
         is_global,
@@ -4297,7 +4419,11 @@ fn update_scope_skills(
     } else {
         read_scope_lock(false)?
     };
-    let on_disk = installed_skill_names(is_global);
+    let on_disk = if git_items.is_empty() {
+        HashSet::new()
+    } else {
+        installed_skill_names(is_global)
+    };
 
     // Key by source AND ref: two skills from the same repo pinned to different
     // refs must each be checked against their own ref's tree.
@@ -4315,6 +4441,8 @@ fn update_scope_skills(
         }
     };
 
+    // Read-only checks still report updates.
+    let policy = commit_policy().filter(|_| !reporter.active);
     let git_groups = group_values_preserving(git_items.clone(), &|item| source_key_of(&item.1));
     let groups: Vec<GitGroup> = git_groups
         .into_iter()
@@ -4337,8 +4465,9 @@ fn update_scope_skills(
                 is_global && !options.discover && items[0].1.source_type() == "github";
             // GitHub adds without a tree store SHA-256 content hashes, which
             // need the shared clone.
-            let use_tree_api =
-                check_github && !items.iter().any(|(_, entry)| has_content_hash(entry));
+            let use_tree_api = check_github
+                && policy.is_none()
+                && !items.iter().any(|(_, entry)| has_content_hash(entry));
             // Content-hashed locks can point at internal or symlinked skills
             // skipped by default discovery.
             let has_content_locks = check_github
@@ -4401,7 +4530,12 @@ fn update_scope_skills(
                         .and_then(|e| e.skill_path().map(str::to_string))
                 })
                 .collect();
-            return fetch_global_source(&selected, &locked_paths, group.use_tree_api);
+            return fetch_global_source(
+                &selected,
+                &locked_paths,
+                group.use_tree_api,
+                !reporter.active,
+            );
         }
         if unchanged_project_groups.contains(index) {
             return SourceCheckout::Unchanged;
@@ -4486,6 +4620,7 @@ fn update_scope_skills(
             tree,
             tree_paths,
             root_tree_hash,
+            plugin_groups,
         } = checkout
         {
             for (name, entry) in &group.items {
@@ -4512,6 +4647,7 @@ fn update_scope_skills(
                     global_entry,
                     &resolved_path,
                     latest_hash.as_deref(),
+                    plugin_groups.as_deref(),
                     &on_disk,
                     reporter.active,
                 )?;
@@ -4545,6 +4681,16 @@ fn update_scope_skills(
                            printed_source_notice: &mut bool,
                            global_updates: &mut Vec<GlobalUpdate>|
              -> Result<()> {
+                if let Some(policy) = &policy {
+                    let url = clone_source.clone().unwrap_or_else(|| match first_entry {
+                        LockEntry::Global(entry) if entry.source_url.is_empty() => {
+                            entry.source.clone()
+                        }
+                        LockEntry::Global(entry) => entry.source_url.clone(),
+                        LockEntry::Project(_) => first_entry.source_url_or_source(),
+                    });
+                    check_commit_policy(temp_dir, &url, policy)?;
+                }
                 // Every lock entry for the source must be readable at its locked path.
                 let locked = if !is_global && !options.discover {
                     read_locked_skills(temp_dir, &current_locks, &group.all_locked_for_source)?
@@ -4646,6 +4792,11 @@ fn update_scope_skills(
                     .map(|s| s.as_str())
                     .collect();
                 let is_github_source = first_entry.source_type() == "github";
+                let plugin_groups = if reporter.active {
+                    None
+                } else {
+                    read_clone_plugin_groups(temp_dir, &discovered)
+                };
                 for (name, entry) in &group.items {
                     if deleted_set.contains(name.as_str()) {
                         continue;
@@ -4679,6 +4830,7 @@ fn update_scope_skills(
                         global_entry,
                         skill_path,
                         latest_hash.as_deref(),
+                        plugin_groups.as_ref(),
                         &on_disk,
                         reporter.active,
                     )?;
@@ -4694,6 +4846,15 @@ fn update_scope_skills(
         };
         let _ = cleanup_temp_dir(temp_dir);
         if let Err(error) = &clone_result {
+            if is_commit_policy_error(error) {
+                let reason = format_error(error);
+                for (item_name, _) in &group.items {
+                    report_from_options(options, item_name, "failed", Some(&reason));
+                }
+                log_dim(&format!("✗ {source}: {reason}"));
+                counts.fail += group.items.len();
+                continue;
+            }
             if error.code == "SKILLS_AUDIT_BLOCKED" {
                 return Err(error.clone());
             }
@@ -4732,7 +4893,8 @@ fn update_scope_skills(
                 println!();
             }
             let all_up_to_date = up_to_date_count == git_items.len() + download_items.len()
-                && wk_success_delta == 0
+                && skipped.is_empty()
+                && !well_known_result.changed
                 && wk_fail_delta == 0;
             if all_up_to_date {
                 log_text("✓ All project skills are up to date");
@@ -4743,6 +4905,7 @@ fn update_scope_skills(
             }
         }
         print_legacy_project_skills(&legacy);
+        print_skipped_skills(&skipped, is_global);
         return Ok(ScopeResult {
             success: counts.success,
             fail: counts.fail,
@@ -4798,7 +4961,7 @@ fn update_scope_skills(
         crate::agents::migration::cleanup_legacy_skill_dirs(&names, true, Some(&current_cwd()))?;
     }
 
-    print_skipped_skills(&skipped);
+    print_skipped_skills(&skipped, is_global);
     Ok(ScopeResult {
         success: counts.success,
         fail: counts.fail,

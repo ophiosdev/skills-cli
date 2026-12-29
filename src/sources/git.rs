@@ -1,4 +1,6 @@
-use crate::diagnostics::{Diagnostic, Result};
+use crate::diagnostics::{
+    is_safe_ssh_host, is_safe_unquoted_arg, ssh_port_hint, Diagnostic, Result,
+};
 use crate::lock::global::{get_gitea_token, gitea_authorization_header};
 use crate::sources::clone_marker::mark_clone;
 use crate::sources::git_env::{
@@ -6,10 +8,10 @@ use crate::sources::git_env::{
 };
 use crate::sources::gitea_host::is_gitea_host;
 use crate::sources::github_host::{get_github_host, is_github_host};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::net::Ipv6Addr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,6 +35,8 @@ const GIT_CONFIG_OVERRIDES: &[&str] = &[
     "filter.lfs.clean=",
     "filter.lfs.process=",
     "core.longpaths=true",
+    // A tracked folder laid out like a bare repository must not run as one.
+    "safe.bareRepository=explicit",
     // Leave no detached background gc/maintenance processes behind.
     "gc.auto=0",
     "maintenance.auto=false",
@@ -86,9 +90,12 @@ const GIT_NOT_FOUND: &str = "Git was not found.\n\
     Install Git or add it to your PATH, then run `git --version` to verify.";
 
 fn clone_failed(url: &str, detail: &str) -> Diagnostic {
-    Diagnostic::new(
-        "SKILLS_GIT_CLONE_FAILED",
-        format!("Failed to clone {url}: {detail}"),
+    with_ssh_port_hint(
+        Diagnostic::new(
+            "SKILLS_GIT_CLONE_FAILED",
+            format!("Failed to clone {url}: {detail}"),
+        ),
+        url,
     )
 }
 
@@ -114,51 +121,78 @@ fn auth_error_diag(url: &str, repo: Option<&GitHubRepoUrl>, message: &str) -> Di
         .as_deref()
         .and_then(host_from_ssh_url)
         .or_else(|| hostname_from_url(url))
+        .or_else(|| git_remote_host(url).filter(|host| !host.is_empty()))
         .unwrap_or_else(|| "github.com".to_string());
-    if let Some(ssh_url) = ssh_url
-        .as_ref()
-        .filter(|_| repo.is_some() && is_github_sso_auth_error(message))
-    {
-        return Diagnostic::new(
-            "SKILLS_GIT_SAML_SSO_BLOCKED",
-            format!(
-                "GitHub blocked HTTPS access to {url} because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: skills add {ssh_url}\n  - Verify access with: gh auth status -h {host} or ssh -T git@{host}"
-            ),
-        );
+    // Commands are meant to be pasted, so leave out any value a shell could act on.
+    let safe_host = is_safe_ssh_host(&host).then_some(host.as_str());
+    let safe_ssh_url = ssh_url.as_deref().filter(|url| is_safe_unquoted_arg(url));
+    if ssh_url.is_some() && is_github_sso_auth_error(message) {
+        let mut lines = vec![
+            format!("GitHub blocked HTTPS access to {url} because the organization enforces SAML SSO."),
+            "  skills tried your existing git credentials and available fallbacks, but none succeeded.".to_string(),
+            "  - Re-authorize your GitHub credentials/app for that org's SSO policy".to_string(),
+        ];
+        if let Some(ssh_url) = safe_ssh_url {
+            lines.push(format!("  - Or rerun with SSH: skills add {ssh_url}"));
+        }
+        if let Some(host) = safe_host {
+            lines.push(format!(
+                "  - Verify access with: gh auth status -h {host} or ssh -T git@{host}"
+            ));
+        }
+        return Diagnostic::new("SKILLS_GIT_SAML_SSO_BLOCKED", lines.join("\n"));
     }
-    let message = match &ssh_url {
-        Some(ssh_url) => {
-            let gh_hint = if is_github_host(&host) {
+    let mut lines = vec![
+        format!("Could not access {url}."),
+        "  - Check the repository URL. The repository may have been renamed or deleted."
+            .to_string(),
+        "  - For private repos, ensure you have access".to_string(),
+    ];
+    if ssh_url.is_some() {
+        if let Some(ssh_url) = safe_ssh_url {
+            lines.push(format!("  - Retry with SSH: skills add {ssh_url}"));
+        }
+        if let Some(host) = safe_host {
+            let gh_hint = if is_github_host(host) {
                 format!(" or `gh auth status -h {host}`")
             } else {
                 String::new()
             };
-            let gitea_extra = if is_gitea_host(&host) {
-                "\n  - For HTTPS: configure git credentials or set GITEA_TOKEN"
-            } else {
-                ""
-            };
-            format!(
-                "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add {ssh_url}\n  - Check access with: ssh -T git@{host}{gh_hint}{gitea_extra}"
-            )
+            lines.push(format!("  - Check access with: ssh -T git@{host}{gh_hint}"));
         }
-        None => {
-            let gitea_hint = if is_gitea_host(&host) {
-                " or set GITEA_TOKEN"
-            } else {
-                ""
-            };
-            let github_hint = if is_github_host(&host) {
-                " or run 'gh auth login'"
-            } else {
-                ""
-            };
-            format!(
-                "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@{host}'\n  - For HTTPS: configure git credentials{gitea_hint}{github_hint}"
-            )
+        if is_gitea_host(&host) {
+            lines.push("  - For HTTPS: configure git credentials or set GITEA_TOKEN".to_string());
         }
-    };
-    Diagnostic::new("SKILLS_GIT_AUTH_FAILED", message)
+    } else {
+        lines.push(match safe_host {
+            Some(host) => format!("  - For SSH: Check your keys with 'ssh -T git@{host}'"),
+            None => "  - For SSH: Check your SSH keys".to_string(),
+        });
+        let gitea_hint = if is_gitea_host(&host) {
+            " or set GITEA_TOKEN"
+        } else {
+            ""
+        };
+        let github_hint = if is_github_host(&host) {
+            " or run 'gh auth login'"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "  - For HTTPS: configure git credentials{gitea_hint}{github_hint}"
+        ));
+    }
+    with_ssh_port_hint(
+        Diagnostic::new("SKILLS_GIT_AUTH_FAILED", lines.join("\n")),
+        url,
+    )
+}
+
+fn with_ssh_port_hint(diagnostic: Diagnostic, url: &str) -> Diagnostic {
+    match ssh_port_hint(url) {
+        Some(hint) => diagnostic.with_fix(hint),
+        None => diagnostic,
+    }
 }
 
 /// Reject clone URLs and refs that Git could parse as options or that carry
@@ -863,7 +897,7 @@ fn safe_git_config_args() -> Vec<String> {
 }
 
 struct CmdOutput {
-    stdout: String,
+    stdout: Vec<u8>,
     stderr: String,
     success: bool,
 }
@@ -945,20 +979,14 @@ fn run_command(
     }
     let status = status.map_err(|e| Failure::new(e.to_string()))?;
     Ok(CmdOutput {
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stdout: stdout_bytes,
         stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
         success: status.success(),
     })
 }
 
 fn combined_message(out: &CmdOutput) -> String {
-    if out.stdout.is_empty() {
-        out.stderr.clone()
-    } else if out.stderr.is_empty() {
-        out.stdout.clone()
-    } else {
-        format!("{}{}", out.stdout, out.stderr)
-    }
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr)
 }
 
 fn run_and_ensure(
@@ -968,6 +996,17 @@ fn run_and_ensure(
     cwd: Option<&Path>,
     timeout_ms: u64,
 ) -> std::result::Result<String, Failure> {
+    let stdout = run_and_ensure_bytes(program, args, env, cwd, timeout_ms)?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+fn run_and_ensure_bytes(
+    program: &str,
+    args: &[String],
+    env: &EnvPairs,
+    cwd: Option<&Path>,
+    timeout_ms: u64,
+) -> std::result::Result<Vec<u8>, Failure> {
     let out = run_command(program, args, env, cwd, timeout_ms)?;
     if out.success {
         Ok(out.stdout)
@@ -994,6 +1033,16 @@ fn exec_git_in_repo(
     args: &[String],
     extra_env: &[(String, String)],
 ) -> std::result::Result<String, Failure> {
+    let stdout = exec_git_in_repo_bytes(repo_dir, args, extra_env)?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// Raw output, for names and paths that need not be valid UTF-8.
+fn exec_git_in_repo_bytes(
+    repo_dir: &Path,
+    args: &[String],
+    extra_env: &[(String, String)],
+) -> std::result::Result<Vec<u8>, Failure> {
     let mut env = git_env_for_other_repo();
     env_set(&mut env, "GIT_OPTIONAL_LOCKS", "0");
     env_set(&mut env, "LC_ALL", "C");
@@ -1003,7 +1052,7 @@ fn exec_git_in_repo(
     let mut full = safe_git_config_args();
     full.extend(["-C".to_string(), repo_dir.to_string_lossy().into_owned()]);
     full.extend(args.iter().cloned());
-    run_and_ensure("git", &full, &env, None, clone_timeout_ms())
+    run_and_ensure_bytes("git", &full, &env, None, clone_timeout_ms())
 }
 
 fn rev_parse(repo_dir: &Path, revision: &str) -> Option<String> {
@@ -1120,38 +1169,135 @@ fn has_explicit_file_protocol_opt_in(env: &EnvPairs) -> bool {
     }
 }
 
-fn read_submodule_config(
-    repo_dir: &Path,
-    extra_env: &EnvPairs,
-    source: &[String],
-    field: &str,
-) -> HashMap<String, String> {
-    let mut args = vec!["config".to_string()];
-    args.extend(source.iter().cloned());
-    args.extend([
-        "-z".to_string(),
-        "--get-regexp".to_string(),
-        format!("^submodule\\..*\\.{field}$"),
-    ]);
-    let Ok(output) = client_run(&args, extra_env, Some(repo_dir)) else {
-        return HashMap::new();
-    };
-    let mut values = HashMap::new();
-    for entry in output.split('\0') {
-        let Some((key, value)) = entry.split_once('\n') else {
+/// One `submodule.<name>.<field>` setting; `None` marks invalid UTF-8.
+struct SubmoduleConfigEntry {
+    name: Option<String>,
+    value: Option<String>,
+    duplicate: bool,
+}
+
+impl SubmoduleConfigEntry {
+    /// The value, unless the setting is ambiguous.
+    fn single_value(&self) -> Option<&str> {
+        self.value.as_deref().filter(|_| !self.duplicate)
+    }
+}
+
+#[derive(Default)]
+struct SubmoduleConfig {
+    /// By raw name bytes, so names that only differ in invalid UTF-8 stay apart.
+    entries: BTreeMap<Vec<u8>, SubmoduleConfigEntry>,
+    ambiguous_values: HashSet<String>,
+}
+
+/// Parse NUL-delimited `git config -z --list` bytes for `submodule.<name>.<field>`.
+fn parse_submodule_config(output: &[u8], field: &str) -> SubmoduleConfig {
+    let suffix = format!(".{field}");
+    let mut config = SubmoduleConfig::default();
+    let mut seen_values: HashSet<String> = HashSet::new();
+    for record in output.split(|byte| *byte == 0) {
+        let Some(newline) = record.iter().position(|byte| *byte == b'\n') else {
             continue;
         };
-        if !key.starts_with("submodule.") {
+        let Some(raw_name) = record[..newline]
+            .strip_prefix(b"submodule.")
+            .and_then(|key| key.strip_suffix(suffix.as_bytes()))
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let to_text = |bytes: &[u8]| std::str::from_utf8(bytes).ok().map(str::to_string);
+        let name = to_text(raw_name);
+        let value = to_text(&record[newline + 1..]);
+
+        if let Some(existing) = config.entries.get_mut(raw_name) {
+            existing.duplicate = true;
+            config.ambiguous_values.extend(existing.value.clone());
+            config.ambiguous_values.extend(value);
             continue;
         }
-        if let Some(name) = key
-            .strip_prefix("submodule.")
-            .and_then(|key| key.strip_suffix(&format!(".{field}")))
-        {
-            values.insert(name.to_string(), value.to_string());
+        if let Some(value) = &value {
+            if name.is_none() || !seen_values.insert(value.clone()) {
+                config.ambiguous_values.insert(value.clone());
+            }
+        }
+        config.entries.insert(
+            raw_name.to_vec(),
+            SubmoduleConfigEntry {
+                name,
+                value,
+                duplicate: false,
+            },
+        );
+    }
+    config
+}
+
+/// Raw `git config -z --list` output; empty when it cannot be read.
+fn read_git_config_list(repo_dir: &Path, source: &[&str], extra_env: &EnvPairs) -> Vec<u8> {
+    let args: Vec<String> = ["config"]
+        .iter()
+        .chain(source)
+        .chain(&["-z", "--list"])
+        .map(|arg| arg.to_string())
+        .collect();
+    exec_git_in_repo_bytes(repo_dir, &args, extra_env).unwrap_or_default()
+}
+
+fn is_safe_submodule_path(path: &str) -> bool {
+    !path.contains(|c: char| c == '\\' || c.is_ascii_control())
+        && path
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// The subset of `candidates` that are `160000` gitlink entries in `HEAD`.
+fn list_gitlink_paths(
+    repo_dir: &Path,
+    candidates: &[String],
+    extra_env: &EnvPairs,
+) -> std::result::Result<HashSet<String>, Failure> {
+    let mut gitlinks = HashSet::new();
+    for chunk in candidates.chunks(SUBMODULE_PATH_BATCH) {
+        let mut args: Vec<String> = [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-d",
+            "-z",
+            "--full-tree",
+            "HEAD",
+            "--",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        args.extend(chunk.iter().cloned());
+        let output = exec_git_in_repo_bytes(repo_dir, &args, extra_env)?;
+        for record in output.split(|byte| *byte == 0) {
+            if !record.starts_with(b"160000 ") {
+                continue;
+            }
+            let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            if let Ok(path) = std::str::from_utf8(&record[tab + 1..]) {
+                gitlinks.insert(path.to_string());
+            }
         }
     }
-    values
+    Ok(gitlinks)
+}
+
+/// An initialized submodule directory inside `parent_dir`; `None` when its `.git`
+/// is missing or a symlink leads outside.
+fn resolve_contained_submodule_dir(parent_dir: &Path, sub_path: &str) -> Option<PathBuf> {
+    let candidate = parent_dir.join(sub_path);
+    if !candidate.join(".git").exists() {
+        return None;
+    }
+    let real_parent = std::fs::canonicalize(parent_dir).ok()?;
+    let real_candidate = std::fs::canonicalize(&candidate).ok()?;
+    // Git cannot open the verbatim paths that canonicalize returns on Windows.
+    (real_candidate != real_parent && real_candidate.starts_with(&real_parent)).then_some(candidate)
 }
 
 fn submodule_warning(url: &str) {
@@ -1198,59 +1344,86 @@ fn update_same_host_submodules(
             )?;
         }
     }
-    let urls = read_submodule_config(repo_dir, &init_env, &["--local".to_string()], "url");
-    if urls.is_empty() {
+    let local_config = read_git_config_list(repo_dir, &["--local"], extra_env);
+    let urls = parse_submodule_config(&local_config, "url");
+    if urls.entries.is_empty() {
         return Ok(());
     }
-    let paths = read_submodule_config(
-        repo_dir,
-        &init_env,
-        &["-f".to_string(), ".gitmodules".to_string()],
-        "path",
-    );
-    let declared_urls = read_submodule_config(
-        repo_dir,
-        &init_env,
-        &["-f".to_string(), ".gitmodules".to_string()],
-        "url",
-    );
+    let gitmodules = read_git_config_list(repo_dir, &["-f", ".gitmodules"], extra_env);
+    let paths = parse_submodule_config(&gitmodules, "path");
+    let declared_urls = parse_submodule_config(&gitmodules, "url");
 
-    let requested_set: Option<std::collections::HashSet<&str>> =
-        requested_paths.map(|paths| paths.iter().map(|s| s.as_str()).collect());
+    let path_of = |raw_name: &[u8]| {
+        paths
+            .entries
+            .get(raw_name)
+            .and_then(SubmoduleConfigEntry::single_value)
+    };
+    let is_requested = |path: Option<&str>| match requested_paths {
+        Some(requested) => path.is_some_and(|path| requested.iter().any(|r| r == path)),
+        None => true,
+    };
+    let is_same_host = |url: &str| is_same_host_submodule_url(url, repo_host);
 
-    let mut allowed_paths = Vec::new();
-    let mut names: Vec<String> = urls.keys().cloned().collect();
-    names.sort();
-    names.dedup();
-    for name in names {
-        let url = urls.get(&name).map(String::as_str).unwrap_or("");
-        let Some(path) = paths.get(&name).map(String::as_str) else {
+    let mut eligible: BTreeMap<&[u8], String> = BTreeMap::new();
+    for (raw_name, url_entry) in &urls.entries {
+        let Some(path) = path_of(raw_name) else {
             continue;
         };
-        if let Some(requested) = &requested_set {
-            if !requested.contains(path) {
-                continue;
-            }
+        let declared_ok = declared_urls
+            .entries
+            .get(raw_name)
+            .is_none_or(|declared| declared.single_value().is_some());
+        if is_requested(Some(path))
+            && url_entry.name.is_some()
+            && url_entry.single_value().is_some_and(is_same_host)
+            && !paths.ambiguous_values.contains(path)
+            && is_safe_submodule_path(path)
+            && declared_ok
+        {
+            eligible.insert(raw_name, path.to_string());
         }
-        if is_same_host_submodule_url(url, repo_host) {
-            allowed_paths.push(path.to_string());
-        } else {
-            let remove_args = vec![
-                "config".to_string(),
-                "--local".to_string(),
-                "--remove-section".to_string(),
-                format!("submodule.{name}"),
+    }
+    let candidates: Vec<String> = eligible.values().cloned().collect();
+    let gitlinks = list_gitlink_paths(repo_dir, &candidates, extra_env)?;
+
+    let mut allowed_paths = Vec::new();
+    for (raw_name, url_entry) in &urls.entries {
+        let path = path_of(raw_name);
+        if !is_requested(path) {
+            continue;
+        }
+        if let Some(path) = eligible
+            .get(raw_name.as_slice())
+            .filter(|path| gitlinks.contains(*path))
+        {
+            allowed_paths.push(path.clone());
+            continue;
+        }
+        if let Some(name) = &url_entry.name {
+            let remove_args = [
+                "config",
+                "--local",
+                "--remove-section",
+                &format!("submodule.{name}"),
             ];
-            let _ = client_run(&remove_args, extra_env, Some(repo_dir));
-            let disable_args = vec![
-                "config".to_string(),
-                "--local".to_string(),
-                format!("submodule.{name}.active"),
-                "false".to_string(),
+            client_run(&remove_args.map(str::to_string), extra_env, Some(repo_dir))?;
+            let disable_args = [
+                "config",
+                "--local",
+                &format!("submodule.{name}.active"),
+                "false",
             ];
-            let _ = client_run(&disable_args, extra_env, Some(repo_dir));
-            let warning_url = declared_urls.get(&name).map(String::as_str).unwrap_or(url);
-            submodule_warning(warning_url);
+            client_run(&disable_args.map(str::to_string), extra_env, Some(repo_dir))?;
+        }
+        if let (Some(_), Some(url)) = (path, &url_entry.value) {
+            if !is_same_host(url) {
+                let declared = declared_urls
+                    .entries
+                    .get(raw_name)
+                    .and_then(|declared| declared.value.as_deref());
+                submodule_warning(declared.unwrap_or(url));
+            }
         }
     }
     if allowed_paths.is_empty() {
@@ -1269,21 +1442,10 @@ fn update_same_host_submodules(
         client_run(&args, extra_env, Some(repo_dir))?;
     }
 
-    let repo_root = crate::utils::paths::resolve_lexical(repo_dir);
     for path in allowed_paths {
-        let path = Path::new(&path);
-        if path.is_absolute()
-            || path
-                .components()
-                .any(|part| matches!(part, Component::ParentDir))
-        {
-            continue;
+        if let Some(submodule_dir) = resolve_contained_submodule_dir(repo_dir, &path) {
+            update_same_host_submodules(&submodule_dir, repo_host, depth + 1, extra_env, None)?;
         }
-        let submodule_dir = crate::utils::paths::resolve_lexical(&repo_dir.join(path));
-        if submodule_dir == repo_root || !submodule_dir.starts_with(&repo_root) {
-            continue;
-        }
-        update_same_host_submodules(&submodule_dir, repo_host, depth + 1, extra_env, None)?;
     }
     Ok(())
 }
@@ -1345,9 +1507,10 @@ pub fn fetch_submodules(repo_dir: &Path, paths: Option<&[String]>, warn_on_failu
         Ok(()) => true,
         Err(_) => {
             if warn_on_failure {
-                eprintln!(
-                    "Warning: failed to initialize Git submodules; installed skills may be incomplete."
-                );
+                crate::diagnostics::warn(&Diagnostic::new(
+                    "SKILLS_SUBMODULE_FETCH_FAILED",
+                    "Failed to initialize Git submodules; installed skills may be incomplete",
+                ));
             }
             false
         }
@@ -1511,7 +1674,7 @@ fn try_gh_clone(
         .collect();
     match run_command("gh", &auth_args, &base_env, None, 5_000) {
         Ok(out) if out.success => {
-            let combined = format!("{}{}", out.stdout, out.stderr).to_lowercase();
+            let combined = combined_message(&out).to_lowercase();
             // /Git operations protocol:\s+ssh/i
             if let Some(pos) = combined.find("git operations protocol:") {
                 let rest = combined[pos + "git operations protocol:".len()..].trim_start();
@@ -1671,12 +1834,13 @@ fn try_sparse_clone(
         let mut ls_env = env.clone();
         env_set(&mut ls_env, "GIT_OPTIONAL_LOCKS", "0");
         let ls_tree = |recursive: bool, specs: &[String]| -> std::result::Result<String, Failure> {
-            let mut ls_args: Vec<String> = vec![
+            let mut ls_args = safe_git_config_args();
+            ls_args.extend([
                 "-C".to_string(),
                 temp_dir.to_string_lossy().into_owned(),
                 "--literal-pathspecs".to_string(),
                 "ls-tree".to_string(),
-            ];
+            ]);
             if recursive {
                 ls_args.push("-r".to_string());
             }
@@ -2050,19 +2214,42 @@ pub fn get_git_tree_hash(repo_dir: &std::path::Path, skill_path: &str) -> Result
         let Some(gitlink) = gitlink else {
             return Ok(rev_parse(&repo_dir, &format!("{revision}:{folder}")));
         };
-        repo_dir = repo_dir.join(&gitlink.path);
-        // An uninitialized submodule must not resolve Git commands against
-        // the parent checkout.
-        if !path_exists(&repo_dir.join(".git"))
-            || get_head_commit(&repo_dir).ok().flatten().as_deref() != Some(gitlink.sha.as_str())
-        {
+        // An uninitialized or symlink-escaping submodule must not resolve Git
+        // commands against the parent checkout.
+        let Some(next_repo_dir) = resolve_contained_submodule_dir(&repo_dir, &gitlink.path) else {
+            return Ok(None);
+        };
+        if get_head_commit(&next_repo_dir).ok().flatten().as_deref() != Some(gitlink.sha.as_str()) {
             return Ok(None);
         }
+        repo_dir = next_repo_dir;
         revision = gitlink.sha.clone();
         let consumed = gitlink.path.split('/').count();
         parts.drain(..consumed.min(parts.len()));
     }
     Ok(None)
+}
+
+/// The checked-out commit and its committer date in epoch milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadMetadata {
+    pub sha: String,
+    pub time: i64,
+}
+
+pub fn get_head_metadata(repo_dir: &std::path::Path) -> Option<HeadMetadata> {
+    let args = ["log", "-1", "--format=%H %ct", "HEAD"].map(str::to_string);
+    let output = exec_git_in_repo(repo_dir, &args, &[]).ok()?;
+    let (sha, seconds) = output.trim().split_once(' ')?;
+    let is_sha = sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !is_sha || seconds.is_empty() || !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let time = seconds.parse::<i64>().ok()?.checked_mul(1000)?;
+    Some(HeadMetadata {
+        sha: sha.to_string(),
+        time,
+    })
 }
 
 pub fn get_head_commit(repo_dir: &std::path::Path) -> Result<Option<String>> {
@@ -2146,7 +2333,7 @@ fn try_get_remote_head_commit(url: &str, reference: Option<&str>) -> Option<Stri
         return None;
     }
     let mut entries: Vec<(String, String)> = Vec::new();
-    for line in out.stdout.lines() {
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;

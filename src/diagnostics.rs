@@ -79,6 +79,11 @@ fn fix_for(error: &Diagnostic) -> Option<String> {
         "SKILLS_CONFIG_PARSE_ERROR" => "Fix the YAML syntax error or run `skills config validate` to inspect the file.",
         "SKILLS_CONFIG_FILE_EXISTS" => "Edit it with `skills config edit` or pass `--force` to overwrite.",
         "SKILLS_SUBMODULE_OTHER_HOST" => "Run `skills config set -g git.submodules all` if you trust this repository",
+        "SKILLS_UNVERIFIED_COMMIT_AGE" => "Unset git.verifiedOnly to require GitHub verification.",
+        "SKILLS_VERIFICATION_UNSUPPORTED" => "Use a GitHub source or configure GH_HOST for GitHub Enterprise.",
+        "SKILLS_VERIFICATION_UNAVAILABLE" => "Check GitHub access and rate limits, then retry.",
+        "SKILLS_COMMIT_UNVERIFIED" => "Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.",
+        "SKILLS_COMMIT_AGE_BLOCKED" => "Wait or pin an older eligible commit.",
         _ => return fix_derived(error),
     };
     Some(constant.to_string())
@@ -99,6 +104,7 @@ pub fn is_diagnostic(error: &Diagnostic, codes: &[&str]) -> bool {
 
 pub fn is_known_code(code: &str) -> bool {
     BASE_DIAGNOSTIC_CODES.contains(&code)
+        || COMMIT_POLICY_DIAGNOSTIC_CODES.contains(&code)
         || GIT_CLONE_DIAGNOSTIC_CODES.contains(&code)
         || REJECTED_ARCHIVE_DIAGNOSTIC_CODES.contains(&code)
         || CONFIG_DIAGNOSTIC_CODES.contains(&code)
@@ -149,6 +155,61 @@ pub fn with_warnings<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     run_with_handler(Some(Rc::new(|_| {})), f)
 }
 
+/// Strict cross-shell safe allowlists for unquoted copy-paste command hints.
+fn matches_allowlist(value: &str, first: &str, rest: &str) -> bool {
+    let allowed = |c: char, extra: &str| c.is_ascii_alphanumeric() || extra.contains(c);
+    let mut chars = value.chars();
+    chars.next().is_some_and(|c| allowed(c, first)) && chars.all(|c| allowed(c, rest))
+}
+
+fn is_safe_ssh_user(user: &str) -> bool {
+    matches_allowlist(user, "_", "._+-")
+}
+
+pub(crate) fn is_safe_ssh_host(host: &str) -> bool {
+    matches_allowlist(host, "", "._-")
+}
+
+fn is_safe_ssh_path(path: &str) -> bool {
+    matches_allowlist(path, "._+-", "._/+-")
+}
+
+/// Whether a value can be shown inside a copy-paste command without quotes.
+pub fn is_safe_unquoted_arg(value: &str) -> bool {
+    matches_allowlist(value, "._/", "._/:@+-")
+}
+
+/// `user@host:2222/path` is scp-like syntax, which has no port: Git reads
+/// `2222` as part of the path.
+pub fn ssh_port_hint(url: &str) -> Option<String> {
+    let (user, rest) = url.split_once('@')?;
+    let (host, rest) = rest.split_once(':')?;
+    let (port, path) = rest.split_once('/')?;
+    let not_in = |value: &str, extra: &str| {
+        !value.is_empty()
+            && !value
+                .chars()
+                .any(|c| c.is_whitespace() || "@/:".contains(c) || extra.contains(c))
+    };
+    if !not_in(user, "")
+        || !not_in(host, "[]")
+        || path.is_empty()
+        || port.starts_with('0')
+        || !port.chars().all(|c| c.is_ascii_digit())
+        || port.parse::<u16>().is_err()
+    {
+        return None;
+    }
+    if !is_safe_ssh_user(user) || !is_safe_ssh_host(host) || !is_safe_ssh_path(path) {
+        return Some(format!(
+            "If {port} is an SSH port: user@host:path URLs cannot set a port, so Git used port 22. Use the ssh://user@host:port/path URL form."
+        ));
+    }
+    Some(format!(
+        "If {port} is an SSH port: {user}@{host}:path URLs cannot set a port, so Git used port 22 and the path \"{port}/{path}\". Use: skills add ssh://{user}@{host}:{port}/{path}"
+    ))
+}
+
 /// Every code in the base catalog (`baseDiagnostics` in upstream).
 pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_INVALID_AGENTS",
@@ -170,6 +231,7 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_NO_MATCHING_SKILLS",
     "SKILLS_NO_VALID_SKILLS",
     "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
+    "SKILLS_SUBMODULE_FETCH_FAILED",
     "SKILLS_INSTALL_NAME_COLLISION",
     "SKILLS_RENAME_MULTIPLE_SKILLS",
     "SKILLS_AMBIGUOUS_SKILL_SELECTOR",
@@ -198,6 +260,7 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_WELLKNOWN_ARCHIVE_TOO_MANY_FILES",
     "SKILLS_UNSAFE_SKILL_NAME",
     "SKILLS_CATEGORY_DIR_CONFLICT",
+    "SKILLS_UNVERIFIED_COMMIT_AGE",
     "SKILLS_AUDIT_FLAGGED",
     "SKILLS_AUDIT_BLOCKED",
     "SKILLS_CONFIG_LOCK_BUSY",
@@ -255,6 +318,15 @@ pub const BASE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_PROVIDER_ALREADY_REGISTERED",
 ];
 
+/// A checkout refused by the commit policy (`commitPolicyDiagnostics`).
+pub const COMMIT_POLICY_DIAGNOSTIC_CODES: &[&str] = &[
+    "SKILLS_COMMIT_METADATA_UNAVAILABLE",
+    "SKILLS_VERIFICATION_UNSUPPORTED",
+    "SKILLS_VERIFICATION_UNAVAILABLE",
+    "SKILLS_COMMIT_UNVERIFIED",
+    "SKILLS_COMMIT_AGE_BLOCKED",
+];
+
 /// Git clone failures (`gitCloneDiagnostics` in upstream), matched as a group.
 pub const GIT_CLONE_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_UNSUPPORTED_GIT_TRANSPORT",
@@ -286,3 +358,31 @@ pub const CONFIG_DIAGNOSTIC_CODES: &[&str] = &[
     "SKILLS_CONFIG_UNKNOWN_SET_KEY",
     "SKILLS_CONFIG_FILE_EXISTS",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_port_hints_never_put_unsafe_values_in_a_command() {
+        for url in [
+            "git@git.example.com:2222/org/repo$(id)",
+            "git@git.example.com:2222/org/repo;id",
+            "git@git.example.com:2222/org/%PATH%",
+            "git@git.example.com:2222/org/my repo",
+            "git@git.example.com:2222/org/repo' && id",
+            "git@git.example.com:2222/org/repo`id`",
+            "git@git.example.com:2222/org/repo\nid",
+            "git@git.example.com:2222/org/\u{1b}]0;repo",
+            "git@git.example.com:2222/org\\repo",
+            "git@host';id;':2222/org/repo.git",
+            "-oProxyCommand=id@git.example.com:2222/org/repo",
+        ] {
+            assert_eq!(
+                ssh_port_hint(url).as_deref(),
+                Some("If 2222 is an SSH port: user@host:path URLs cannot set a port, so Git used port 22. Use the ssh://user@host:port/path URL form."),
+                "{url}"
+            );
+        }
+    }
+}

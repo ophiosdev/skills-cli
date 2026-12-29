@@ -165,30 +165,13 @@ fn parse_url(url: &str) -> Option<ParsedUrl> {
     })
 }
 
-/// Whether a skill folder can be safely appended to the given source as a
-/// subpath. Only true for folders the source-parser can tell apart from the
-/// repository and ref: owner/repo shorthand or a github.com HTTPS URL. Full SSH
-/// URLs and generic Git URLs cannot carry one.
+/// Only append folders that the parser can distinguish from the repository and
+/// ref. Only `owner/repo` shorthand accepts a plain folder: a `#` starts a ref,
+/// and colons or line breaks keep the parser from recognizing the shorthand.
 fn supports_appended_subpath(source: &str, skill_path: &str) -> bool {
-    // A literal # would start a Git ref fragment.
-    if skill_path.contains('#') {
-        return false;
-    }
-    // A file:// URL names a local repository root; appending the skill folder
-    // would name a subdirectory that is not itself a cloneable repository.
-    // Callers fall back to clone + locked-subpath discovery instead.
-    if source.starts_with("git@")
-        || source.starts_with("ssh://")
-        || source.starts_with("file://")
-        || source.ends_with(".git")
-    {
-        return false;
-    }
-    if source.starts_with("http://") || source.starts_with("https://") {
-        // GitLab interprets extra path segments as nested groups.
-        return parse_url(source).is_some_and(|parsed| parsed.hostname == "github.com");
-    }
-    true
+    matches_github_full_name(source)
+        && !source.ends_with(".git")
+        && !skill_path.contains(['#', ':', '\r', '\n', '\u{2028}', '\u{2029}'])
 }
 
 /// `^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$` (parser::GITHUB_FULL_NAME).

@@ -1,3 +1,4 @@
+pub(crate) mod plugin_groups;
 pub mod prune;
 #[expect(
     clippy::module_inception,

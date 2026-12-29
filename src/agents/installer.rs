@@ -817,6 +817,21 @@ where
         options.create_missing_agent_root,
     );
 
+    // A root skill cannot be copied into its own project (`skills add .`).
+    let write_dir = if install_mode == InstallMode::Copy {
+        &agent_dir
+    } else {
+        &canonical_dir
+    };
+    if let Some(src) = source_path {
+        if resolve_path(src) != resolve_path(write_dir) && is_path_safe(src, write_dir) {
+            return Err(Diagnostic::new(
+                "SKILLS_INSTALL_FAILED",
+                "The skill source contains the install directory, so it cannot be copied there. Install it globally or from another directory.",
+            ));
+        }
+    }
+
     // Never install onto (or inside) the source directory.
     if let Some(src) = source_path {
         if paths_overlap(src, &agent_dir) {

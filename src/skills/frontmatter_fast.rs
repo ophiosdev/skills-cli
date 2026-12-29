@@ -91,22 +91,18 @@ pub(crate) fn match_closing_delimiter(s: &str, at: usize) -> Option<usize> {
     }
 }
 
+/// End offset of an opening delimiter at the start of `s`, matching
+/// `---[ \t]*\r?\n`.
+pub(crate) fn match_opening_delimiter(s: &str) -> Option<usize> {
+    match_closing_delimiter(s, 0).filter(|end| s[..*end].ends_with('\n'))
+}
+
 /// (body_start, body_end, content_start) as byte offsets into `raw`.
 pub(crate) fn match_frontmatter_parts(raw: &str) -> Option<(usize, usize, usize)> {
     let offset = frontmatter_offset(raw);
     let s = &raw[offset..];
     let bytes = s.as_bytes();
-    if !s.starts_with("---") {
-        return None;
-    }
-    let mut body_start = 3;
-    if s[body_start..].starts_with("\r\n") {
-        body_start += 2;
-    } else if s[body_start..].starts_with('\n') {
-        body_start += 1;
-    } else {
-        return None;
-    }
+    let body_start = match_opening_delimiter(s)?;
     // Find the first standalone closing `---` line at or after body_start.
     let mut p = body_start;
     while p < bytes.len() {
@@ -133,6 +129,10 @@ pub fn match_frontmatter(raw: &str) -> Option<(usize, usize)> {
     match_frontmatter_parts(raw).map(|(start, end, _)| (start, end))
 }
 
+fn is_ascii_spaces_only(value: &str) -> bool {
+    value.bytes().all(|byte| byte == b' ')
+}
+
 fn is_simple_key(key: &str) -> bool {
     let mut chars = key.chars();
     match chars.next() {
@@ -149,7 +149,7 @@ fn parse_simple_key_value(content: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     let key = &content[..colon];
-    if !is_simple_key(key) {
+    if !is_simple_key(key) || is_yaml_keyword(key) {
         return None;
     }
     let after = colon + 1;
@@ -199,7 +199,8 @@ fn is_yaml_number_like(val: &str) -> bool {
 
 /// `None` = bail to the full YAML parser.
 fn parse_simple_scalar(raw: &str) -> Option<Scalar> {
-    let val = raw.trim_end();
+    // Only ASCII spaces: YAML 1.2 keeps other Unicode whitespace in the value.
+    let val = raw.trim_end_matches(' ');
     if val.is_empty() {
         return None;
     }
@@ -276,7 +277,7 @@ pub fn try_fast_parse_simple_yaml(body: &str) -> Option<Map<String, Value>> {
         {
             return None;
         }
-        if line.trim().is_empty() {
+        if is_ascii_spaces_only(line) {
             continue;
         }
         let mut indent = 0usize;
@@ -303,7 +304,7 @@ pub fn try_fast_parse_simple_yaml(body: &str) -> Option<Map<String, Value>> {
                     result.insert(key.clone(), Value::Object(Map::new()));
                     current_key = Some(key);
                 }
-                Some(ref v) if v.trim().is_empty() => {
+                Some(ref v) if is_ascii_spaces_only(v) => {
                     result.insert(key.clone(), Value::Object(Map::new()));
                     current_key = Some(key);
                 }

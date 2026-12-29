@@ -4,12 +4,14 @@
 //! follows the upstream original.
 
 use crate::agents::definitions::{get_agent_skills_dir_map, get_all_subagent_skills_dirs};
+use crate::commands::update::update::warn_skill_skipped;
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
 use crate::lock::global::{add_skills_to_lock, get_github_token, SkillLockEntry};
 use crate::lock::local::{
     add_skills_to_local_lock, compute_skill_file_hash, compute_skill_folder_hash,
     pin_local_skill_commits, read_local_lock_for_pinning, LocalSkillLockEntry,
 };
+use crate::security::commit_policy::{check_commit_policy, commit_policy};
 use crate::skills::discovery::{
     discover_skills, filter_skills, filter_skills_for_add, get_skill_display_name,
     get_skill_search_dirs, is_skill_glob, is_subpath_safe, parse_skill_md, DiscoverSkillsOptions,
@@ -27,8 +29,8 @@ use crate::skills::targets::{
 use crate::sources::blob::{
     fetch_repo_tree, fetch_tree_commit, find_skill_md_paths, get_skill_folder_hash_from_tree,
     skill_md_contents_match_tree, take_last_blob_fallback, to_skill_slug, try_blob_install,
-    BlobFallback, BlobInstallResult, BlobSkill, TryBlobInstallOptions, BLOB_ALLOWED_OWNERS,
-    BLOB_ALLOWED_REPOS,
+    BlobFallback, BlobInstallResult, BlobSkill, SkillSnapshotFile, TryBlobInstallOptions,
+    BLOB_ALLOWED_OWNERS, BLOB_ALLOWED_REPOS,
 };
 use crate::sources::download::{download_source, DownloadSourceOptions};
 use crate::sources::git::{
@@ -37,8 +39,7 @@ use crate::sources::git::{
 };
 use crate::sources::parser::{get_owner_repo, parse_source, ParseSourceOptions};
 use crate::sources::update_source::{
-    build_local_clone_source, build_local_update_source, locked_subpath_for_update,
-    LocalUpdateSourceEntry,
+    build_local_clone_source, build_local_update_source, LocalUpdateSourceEntry,
 };
 use crate::sources::wellknown::{
     compute_well_known_skill_digest, WellKnownSkill, WELL_KNOWN_PROVIDER,
@@ -155,6 +156,8 @@ pub struct ResolveSkillsOptions {
     pub include_duplicate_names: bool,
     /// Shared clone dir for a fetchSources batch (same url+ref group).
     pub shared_temp_dir: Option<PathBuf>,
+    /// Commit policy result for `shared_temp_dir`, checked once per clone.
+    pub shared_commit: Option<Result<String>>,
     /// Locked SKILL.md paths to read directly instead of walking the repository.
     pub skill_paths: Vec<String>,
 }
@@ -601,6 +604,62 @@ fn register_blob_skills(skills: &[BlobSkill]) {
 fn lookup_blob_skill(name: &str) -> Option<BlobSkill> {
     let guard = BLOB_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().and_then(|m| m.get(name).cloned())
+}
+
+/// Root skills of a clone whose blob install locked only `SKILL.md`, by clone
+/// folder and skill name.
+static LOCKED_ROOT_FILES: Mutex<Option<HashMap<(PathBuf, String), BlobSkill>>> = Mutex::new(None);
+
+/// Reduce a cloned root-level skill to `SKILL.md` when its blob install locked
+/// only that file (upstream `withLockedScope`).
+pub(crate) fn keep_locked_scope(
+    resolved: &ResolvedSkills,
+    skill: &Skill,
+    entry: Option<&LocalSkillLockEntry>,
+) {
+    let Some(contents) = skill.raw_content.as_ref().filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let is_clone_root = resolved.temp_dir.as_deref() == Some(Path::new(&skill.path));
+    let locked_file_only =
+        entry.is_some_and(|e| e.computed_hash_scope.as_deref() == Some("skill-file"));
+    if !locked_file_only || !is_clone_root {
+        return;
+    }
+    let path = skill
+        .skill_md_file
+        .clone()
+        .unwrap_or_else(|| "SKILL.md".to_string());
+    let blob = BlobSkill {
+        name: skill.name.clone(),
+        description: skill.description.clone(),
+        raw_content: contents.clone(),
+        metadata: skill.metadata.clone(),
+        files: vec![SkillSnapshotFile {
+            path: path.clone(),
+            contents: contents.clone(),
+        }],
+        executables: HashSet::new(),
+        snapshot_hash: hash_skill_files(&[HashedFile {
+            path: path.clone(),
+            content: contents.clone().into_bytes(),
+        }])
+        .unwrap_or_default(),
+        repo_path: path,
+    };
+    LOCKED_ROOT_FILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert((PathBuf::from(&skill.path), skill.name.clone()), blob);
+}
+
+fn locked_root_file(skill: &Skill) -> Option<BlobSkill> {
+    let guard = LOCKED_ROOT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()?
+        .get(&(PathBuf::from(&skill.path), skill.name.clone()))
+        .cloned()
 }
 
 // Placement side-channels (the stub InstallPlacement has no callback fields;
@@ -1296,7 +1355,11 @@ pub(crate) fn resolve_skills(
         if options.shared_temp_dir.is_some() {
             *temp_dir = Some(dir.clone());
         }
-        *commit = get_head_commit(&dir).ok().flatten();
+        *commit = match (&options.shared_commit, commit_policy()) {
+            (Some(checked), _) => Some(checked.clone()?),
+            (None, Some(policy)) => Some(check_commit_policy(&dir, &parsed.url, &policy)?),
+            (None, None) => get_head_commit(&dir).ok().flatten(),
+        };
         spinner_stop("Repository cloned");
         spinner_start("Discovering skills…");
         *discovered_root = Some(dir.clone());
@@ -1343,7 +1406,13 @@ pub(crate) fn resolve_skills(
                 });
                 discovered_root = Some(downloaded.root_dir);
             }
-            SourceKind::Github if !options.full_depth && options.skill_paths.is_empty() => {
+            SourceKind::Github
+                if !options.full_depth
+                    && options.skill_paths.is_empty()
+                    // Snapshots are chosen by folder; duplicate names need every SKILL.md.
+                    && !options.include_duplicate_names
+                    && commit_policy().is_none() =>
+            {
                 let owner_repo = get_owner_repo(parsed);
                 let owner = owner_repo
                     .as_deref()
@@ -1740,12 +1809,15 @@ pub fn install_to_targets(
             } else if let Some(blob) = {
                 let display = get_skill_display_name(skill);
                 let source_name = source_skill_name(skill);
-                resolved
-                    .blob_skills
-                    .get(&display)
-                    .or_else(|| resolved.blob_skills.get(&skill.name))
-                    .or_else(|| resolved.blob_skills.get(&source_name))
-                    .cloned()
+                locked_root_file(skill)
+                    .or_else(|| {
+                        resolved
+                            .blob_skills
+                            .get(&display)
+                            .or_else(|| resolved.blob_skills.get(&skill.name))
+                            .or_else(|| resolved.blob_skills.get(&source_name))
+                            .cloned()
+                    })
                     .or_else(|| {
                         if resolved.blob_result.is_some() {
                             lookup_blob_skill(&display).or_else(|| lookup_blob_skill(&source_name))
@@ -2333,6 +2405,7 @@ fn manual_well_known_index(url: &str) -> Result<Vec<ManualWkEntry>> {
                 };
                 entries.push(ManualWkEntry {
                     entry: crate::sources::wellknown::NormalizedWellKnownEntry {
+                        source: None,
                         name: name.to_string(),
                         description,
                         source_url,
@@ -2610,6 +2683,8 @@ pub fn fetch_sources(requests: &[SourceRequest]) -> Vec<FetchedSource> {
         }
     }
     let mut shared_dirs: HashMap<(String, String), PathBuf> = HashMap::new();
+    let mut shared_commits: HashMap<PathBuf, Result<String>> = HashMap::new();
+    let policy = commit_policy();
     for ((url, git_ref), count) in &counts {
         if *count > 1 {
             let r = requests
@@ -2617,6 +2692,9 @@ pub fn fetch_sources(requests: &[SourceRequest]) -> Vec<FetchedSource> {
                 .find(|req| &req.parsed.url == url)
                 .and_then(|req| req.parsed.r#ref.as_deref());
             if let Ok(dir) = clone_repo(url, r, &CloneOptions::default()) {
+                if let Some(policy) = &policy {
+                    shared_commits.insert(dir.clone(), check_commit_policy(&dir, url, policy));
+                }
                 shared_dirs.insert((url.clone(), git_ref.clone()), dir);
             }
         }
@@ -2636,11 +2714,16 @@ pub fn fetch_sources(requests: &[SourceRequest]) -> Vec<FetchedSource> {
     let limit = crate::utils::concurrency::fetch_concurrency();
     let indices: Vec<usize> = (0..requests.len()).collect();
     let shared_ref = &shared_for;
+    let shared_commits = &shared_commits;
     let fetched =
         crate::utils::concurrency::map_concurrent(&indices, limit, move |index: &usize| {
             let request = &requests[*index];
             match shared_ref.get(index) {
-                Some(dir) => fetch_source_with_shared(request, Some(dir.clone())),
+                Some(dir) => fetch_source_with_shared(
+                    request,
+                    Some(dir.clone()),
+                    shared_commits.get(dir).cloned(),
+                ),
                 None => fetch_source(request).unwrap_or_else(|_| FetchedSource {
                     parsed: request.parsed.clone(),
                     resolved: None,
@@ -2682,7 +2765,11 @@ pub fn fetch_sources(requests: &[SourceRequest]) -> Vec<FetchedSource> {
     fetched
 }
 
-fn fetch_source_with_shared(request: &SourceRequest, shared: Option<PathBuf>) -> FetchedSource {
+fn fetch_source_with_shared(
+    request: &SourceRequest,
+    shared: Option<PathBuf>,
+    shared_commit: Option<Result<String>>,
+) -> FetchedSource {
     if shared.is_none() {
         return fetch_source(request).unwrap_or(FetchedSource {
             parsed: request.parsed.clone(),
@@ -2699,6 +2786,7 @@ fn fetch_source_with_shared(request: &SourceRequest, shared: Option<PathBuf>) ->
             requested_skills: request.skills.clone(),
             include_duplicate_names: request.include_duplicate_names,
             shared_temp_dir: shared,
+            shared_commit,
             skill_paths: request.skill_paths.clone().unwrap_or_default(),
             ..Default::default()
         },
@@ -2869,13 +2957,6 @@ impl LockWriteFailureHandler {
     }
 }
 
-pub(crate) fn record_project_lock(
-    fetched: &FetchedSource,
-    installed: &[InstalledSkill],
-) -> Result<()> {
-    record_project_lock_ex(fetched, installed, None, None, None, None)
-}
-
 type ResolveVia<'a> = Option<&'a dyn Fn(&str) -> Option<String>>;
 
 /// Build the project lock entries for `installed` skills of `fetched`.
@@ -2932,7 +3013,7 @@ pub(crate) fn build_project_lock_entries(
                 repo_paths.get(&skill.name).map(|s| s.as_str()),
                 &item.hash,
                 resolved.commit.as_deref(),
-                resolved.blob_result.is_some(),
+                resolved.blob_result.is_some() || locked_root_file(skill).is_some(),
             );
         }
         let skill_name = locked_source_name(skill);
@@ -3249,7 +3330,8 @@ fn hashed_files_with_renamed_entrypoint(
 }
 
 pub fn source_skill_hash(skill: &Skill, skill_file_name: Option<&str>) -> String {
-    let blob = lookup_blob_skill(&get_skill_display_name(skill))
+    let blob = locked_root_file(skill)
+        .or_else(|| lookup_blob_skill(&get_skill_display_name(skill)))
         .or_else(|| lookup_blob_skill(&skill.name))
         .or_else(|| skill.renamed_from.as_deref().and_then(lookup_blob_skill));
     if skill.renamed_from.is_none() {
@@ -3416,16 +3498,14 @@ pub(crate) fn find_restorable_project_skill(
     }
 
     let source_name = source_name_of(name, entry.skill_name.as_deref());
-    let subpath = locked_subpath_for_update(&local_entry_to_local_source(entry))
-        .or_else(|| restore.subpath.clone());
     let fetched = fetch_source(&SourceRequest {
         parsed: ParsedSourceT {
             kind: SourceKind::Local,
             url: temp_dir.to_string_lossy().into_owned(),
             local_path: Some(temp_dir.to_string_lossy().into_owned()),
-            subpath,
             ..Default::default()
         },
+        skill_paths: Some(vec![skill_path.to_string()]),
         skills: vec![source_name.to_string()],
         ..Default::default()
     })?;
@@ -3442,6 +3522,58 @@ pub(crate) fn find_restorable_project_skill(
         }
     }
     Ok(None)
+}
+
+/// Every candidate skill directory of a scope with its parsed skill name, if
+/// any. Unlike `list_installed_skills`, copies with a missing or invalid
+/// SKILL.md are included (upstream `onSkillDirectory`).
+pub(crate) fn scan_skill_directories(
+    is_global: bool,
+    cwd: &Path,
+) -> Vec<(PathBuf, Option<String>)> {
+    let mut scan_dirs: Vec<PathBuf> = vec![crate::agents::installer::get_canonical_skills_dir(
+        is_global,
+        Some(cwd),
+    )];
+    scan_dirs.extend(
+        get_agent_skills_dir_map(is_global, Some(cwd))
+            .into_values()
+            .map(PathBuf::from),
+    );
+    if !is_global {
+        scan_dirs.extend(
+            get_all_subagent_skills_dirs(Some(cwd))
+                .into_iter()
+                .map(|(_, dir)| dir),
+        );
+    }
+    scan_dirs.sort();
+    scan_dirs.dedup();
+
+    let mut found = Vec::new();
+    for base in &scan_dirs {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let is_dir_like = entry
+                .file_type()
+                .is_ok_and(|ft| ft.is_dir() || ft.is_symlink());
+            if !is_dir_like {
+                continue;
+            }
+            let skill_dir = entry.path();
+            let parsed_name = crate::skills::discovery::find_skill_md_file(&skill_dir)
+                .and_then(|md| {
+                    parse_skill_md(&md, &ParseSkillMdOptions::default())
+                        .ok()
+                        .flatten()
+                })
+                .map(|skill| skill.name);
+            found.push((skill_dir, parsed_name));
+        }
+    }
+    found
 }
 
 /**
@@ -3473,50 +3605,18 @@ pub(crate) fn pin_project_skill_commits(names: &[String], cwd: &Path) -> Result<
         return Ok(());
     }
 
-    // upstream listInstalledSkills' onSkillDirectory observes every candidate
-    // directory (including invalid/missing SKILL.md copies); the Rust list
-    // options have no such callback, so scan the same dirs directly.
     let mut installed_at: HashMap<String, HashSet<PathBuf>> = HashMap::new();
-    let mut scan_dirs: Vec<PathBuf> = vec![crate::agents::installer::get_canonical_skills_dir(
-        false,
-        Some(cwd),
-    )];
-    for dir in get_agent_skills_dir_map(false, Some(cwd)).values() {
-        scan_dirs.push(PathBuf::from(dir));
-    }
-    for (_agent, dir) in get_all_subagent_skills_dirs(Some(cwd)) {
-        scan_dirs.push(dir);
-    }
-    scan_dirs.sort();
-    scan_dirs.dedup();
-    for base in &scan_dirs {
-        let Ok(entries) = std::fs::read_dir(base) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let is_dir_like = entry
-                .file_type()
-                .map(|ft| ft.is_dir() || ft.is_symlink())
-                .unwrap_or(false);
-            if !is_dir_like {
-                continue;
-            }
-            let skill_dir = entry.path();
-            let dir_name = entry.file_name().to_string_lossy().into_owned();
-            let parsed_name = crate::skills::discovery::find_skill_md_file(&skill_dir)
-                .and_then(|md| {
-                    parse_skill_md(&md, &ParseSkillMdOptions::default())
-                        .ok()
-                        .flatten()
-                })
-                .map(|skill| skill.name);
-            let name_key = parsed_name.as_deref().unwrap_or(dir_name.as_str());
-            for key in [sanitize_name(&dir_name), sanitize_name(name_key)] {
-                installed_at
-                    .entry(key)
-                    .or_default()
-                    .insert(skill_dir.clone());
-            }
+    for (skill_dir, parsed_name) in scan_skill_directories(false, cwd) {
+        let dir_name = skill_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name_key = parsed_name.as_deref().unwrap_or(dir_name.as_str());
+        for key in [sanitize_name(&dir_name), sanitize_name(name_key)] {
+            installed_at
+                .entry(key)
+                .or_default()
+                .insert(skill_dir.clone());
         }
     }
 
@@ -3538,19 +3638,33 @@ pub(crate) fn pin_project_skill_commits(names: &[String], cwd: &Path) -> Result<
         let (_, first_entry) = &group[0];
         let clone_url = build_local_clone_source(&local_entry_to_local_source(first_entry));
         // Pinning is best effort: a source that cannot be fetched stays unpinned
-        let temp_dir = clone_url.and_then(|url| {
-            clone_repo(&url, first_entry.r#ref.as_deref(), &CloneOptions::default()).ok()
-        });
         let mut pins: Vec<(String, LocalSkillLockEntry, String)> = Vec::new();
-        let Some(temp_dir) = temp_dir else {
+        let Some(clone_url) = clone_url else {
+            return pins;
+        };
+        let Ok(temp_dir) = clone_repo(
+            &clone_url,
+            first_entry.r#ref.as_deref(),
+            &CloneOptions::default(),
+        ) else {
+            return pins;
+        };
+        let commit = match commit_policy() {
+            Some(policy) => check_commit_policy(&temp_dir, &clone_url, &policy)
+                .map_err(|error| {
+                    for (name, _) in group.iter() {
+                        warn_skill_skipped(name, &format_error(&error));
+                    }
+                })
+                .ok(),
+            None => get_head_commit(&temp_dir).ok().flatten(),
+        };
+        let Some(commit) = commit.filter(|commit| !commit.is_empty()) else {
+            let _ = cleanup_temp_dir(&temp_dir);
             return pins;
         };
         fetch_submodules(&temp_dir, None, true);
         let inner = |pins: &mut Vec<(String, LocalSkillLockEntry, String)>| -> Result<()> {
-            let commit = match get_head_commit(&temp_dir).ok().flatten() {
-                Some(commit) if !commit.is_empty() => commit,
-                _ => return Ok(()),
-            };
             for (name, entry) in group.iter() {
                 let Some(paths) = installed_at.get(&sanitize_name(name)) else {
                     continue;
@@ -3567,7 +3681,12 @@ pub(crate) fn pin_project_skill_commits(names: &[String], cwd: &Path) -> Result<
                     Err(_) => continue,
                 };
                 let locked = as_locked_skill(&skill, name, entry.skill_name.as_deref());
-                let hash = source_skill_hash(&locked, None);
+                let skill_file_name = entry
+                    .skill_path
+                    .as_deref()
+                    .filter(|_| entry.computed_hash_scope.as_deref() == Some("skill-file"))
+                    .and_then(|path| path.rsplit('/').next());
+                let hash = source_skill_hash(&locked, skill_file_name);
                 if hash == entry.computed_hash {
                     pins.push((name.clone(), entry.clone(), commit.clone()));
                 }

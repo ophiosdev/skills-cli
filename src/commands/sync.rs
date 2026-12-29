@@ -18,7 +18,7 @@ use crate::skills::discovery::{has_skill_md, parse_skill_md, ParseSkillMdOptions
 use crate::skills::package_field::parse_skills_field;
 use crate::skills::pipeline::{
     clear_placement_side_channels, fetch_sources, get_project_lock_source, install_fetched_select,
-    project_placement, record_project_lock_ex, release_source, rename_skill,
+    keep_locked_scope, project_placement, record_project_lock_ex, release_source, rename_skill,
     set_create_missing_roots, ResolvedSkills, SourceRequest,
 };
 use crate::skills::targets::{
@@ -40,7 +40,7 @@ use crate::utils::gitignore::{
     UpdateSyncGitignoreOptions,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -56,6 +56,8 @@ pub struct SyncOptions {
     pub exclude: Vec<String>,
     pub remote: bool,
     pub recursive: bool,
+    /// Direct dependency skill names and their source packages, supplied only by install.
+    pub locked_dependencies: Option<BTreeMap<String, String>>,
     pub frozen_lockfile: bool,
     pub gitignore: Option<GitignoreMode>,
     pub no_config: bool,
@@ -623,6 +625,64 @@ fn find_installed_package(from: &Path, package_name: &str) -> Option<PathBuf> {
     }
 }
 
+struct Project {
+    name: String,
+    dir: PathBuf,
+    pkg: PackageJson,
+    depth: usize,
+}
+
+/// The readable workspace packages; unreadable manifests go to `invalid`.
+fn workspace_projects(
+    cwd: &Path,
+    pkg: &PackageJson,
+    invalid: &mut InvalidManifests,
+) -> Vec<Project> {
+    find_workspace_packages(cwd, pkg)
+        .into_iter()
+        .filter_map(|dir| {
+            let pkg = read_package_json_or_record(&dir, invalid)?;
+            Some(Project {
+                name: pkg_string(&pkg, "name").unwrap_or_else(|| relative_posix(cwd, &dir)),
+                dir,
+                pkg,
+                depth: 1,
+            })
+        })
+        .collect()
+}
+
+fn dependency_names(pkg: &PackageJson) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for field in DEPENDENCY_FIELDS {
+        if let Some(obj) = pkg.get(*field).and_then(|v| v.as_object()) {
+            for key in obj.keys() {
+                if !names.contains(key) {
+                    names.push(key.clone());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The `package.json` glob of a workspace directory pattern, normalized so that
+/// `./apps/web` and `apps/web/` match like `apps/web`.
+fn manifest_glob(pattern: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in pattern.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if segments.last().is_some_and(|last| *last != "..") => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    segments.push("package.json");
+    segments.join("/")
+}
+
 fn find_workspace_packages(cwd: &Path, pkg: &PackageJson) -> Vec<PathBuf> {
     let mut patterns: Vec<String> = Vec::new();
     if let Some(ws) = pkg.get("workspaces") {
@@ -651,15 +711,16 @@ fn find_workspace_packages(cwd: &Path, pkg: &PackageJson) -> Vec<PathBuf> {
             }
         }
     }
-    let negated: Vec<String> = patterns
-        .iter()
-        .filter(|p| p.starts_with('!'))
-        .map(|p| p[1..].to_string())
-        .collect();
-    let included: Vec<String> = patterns
-        .into_iter()
-        .filter(|p| !p.starts_with('!'))
-        .collect();
+    // Match both kinds of workspace globs against the manifest, so e.g. !**/test/**
+    // also excludes the package at test/package.json itself.
+    let mut included: Vec<String> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
+    for pattern in &patterns {
+        match pattern.strip_prefix('!') {
+            Some(pattern) => excluded.push(manifest_glob(pattern)),
+            None => included.push(manifest_glob(pattern)),
+        }
+    }
     let mut dirs: HashSet<PathBuf> = HashSet::new();
     // Walk the tree collecting dirs with package.json (bounded depth).
     fn walk(base: &Path, current: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -689,16 +750,24 @@ fn find_workspace_packages(cwd: &Path, pkg: &PackageJson) -> Vec<PathBuf> {
         if rel == "." || rel.split('/').any(|s| s == "node_modules") {
             continue;
         }
-        if negated.iter().any(|p| glob_match(p, &rel)) {
+        let manifest = format!("{rel}/package.json");
+        if excluded.iter().any(|p| glob_match(p, &manifest)) {
             continue;
         }
-        if included.iter().any(|p| glob_match(p, &rel)) {
+        if included.iter().any(|p| glob_match(p, &manifest)) {
             dirs.insert(dir);
         }
     }
     let mut out: Vec<PathBuf> = dirs.into_iter().collect();
     out.sort();
     out
+}
+
+fn unresolved_npm(declarer: &str, package: &str) -> Diagnostic {
+    diag(
+        "SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM",
+        format!("{declarer}: cannot resolve \"npm:{package}\"; is it a dependency?"),
+    )
 }
 
 struct Discovery {
@@ -710,7 +779,7 @@ struct Discovery {
     incomplete: bool,
 }
 
-fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
+fn discover_node_modules_skills(cwd: &Path, options: &SyncOptions) -> Discovery {
     let mut warnings: Vec<Diagnostic> = Vec::new();
     let mut errors: Vec<Diagnostic> = Vec::new();
     let mut remote_by_key: HashMap<String, FieldReq> = HashMap::new();
@@ -750,26 +819,14 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
         }
     };
 
-    struct Project {
-        name: String,
-        dir: PathBuf,
-        depth: usize,
-    }
     let mut projects: Vec<Project> = vec![Project {
         name: ".".to_string(),
         dir: cwd.to_path_buf(),
+        pkg: root_pkg.clone(),
         depth: 0,
     }];
-    if recursive {
-        for dir in find_workspace_packages(cwd, &root_pkg) {
-            if let Some(pkg) = read_package_json_or_record(&dir, &mut invalid_manifests) {
-                projects.push(Project {
-                    name: pkg_string(&pkg, "name").unwrap_or_else(|| relative_posix(cwd, &dir)),
-                    dir,
-                    depth: 1,
-                });
-            }
-        }
+    if options.recursive {
+        projects.extend(workspace_projects(cwd, &root_pkg, &mut invalid_manifests));
     }
 
     struct Declarer {
@@ -779,23 +836,10 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
     }
     let mut declarers: Vec<Declarer> = Vec::new();
     for project in &projects {
-        let Some(pkg) = read_package_json_or_record(&project.dir, &mut invalid_manifests) else {
-            continue;
-        };
-        let mut dep_names: Vec<String> = Vec::new();
-        for field in DEPENDENCY_FIELDS {
-            if let Some(obj) = pkg.get(*field).and_then(|v| v.as_object()) {
-                for key in obj.keys() {
-                    if !dep_names.contains(key) {
-                        dep_names.push(key.clone());
-                    }
-                }
-            }
-        }
         let mut installed: Vec<(String, PathBuf)> = Vec::new();
-        for name in &dep_names {
-            if let Some(dir) = find_installed_package(&project.dir, name) {
-                installed.push((name.clone(), dir));
+        for name in dependency_names(&project.pkg) {
+            if let Some(dir) = find_installed_package(&project.dir, &name) {
+                installed.push((name, dir));
             }
         }
         let mut shipped: Vec<PackageSkill> = Vec::new();
@@ -897,13 +941,7 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
 
         for request in &parsed_field.npm {
             let Some(target_dir) = find_installed_package(&real_dir, &request.package) else {
-                let d = diag(
-                    "SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM",
-                    format!(
-                        "{}: cannot resolve \"npm:{}\"; is it a dependency?",
-                        declarer_name, request.package
-                    ),
-                );
+                let d = unresolved_npm(&declarer_name, &request.package);
                 if is_root {
                     errors.push(d);
                 } else {
@@ -938,6 +976,58 @@ fn discover_node_modules_skills(cwd: &Path, recursive: bool) -> Discovery {
                 dir: target_dir,
                 depth: declarer_depth + 1,
             });
+        }
+    }
+
+    // A lock written by sync -r may include dependencies declared only in workspaces.
+    let mut missing = options.locked_dependencies.clone().unwrap_or_default();
+    for skill in &skills {
+        missing.remove(&skill.skill.name);
+    }
+    if !missing.is_empty() {
+        let mut unresolved: HashMap<String, String> = HashMap::new();
+        let mut scanned: HashSet<PathBuf> = HashSet::new();
+        for project in workspace_projects(cwd, &root_pkg, &mut invalid_manifests) {
+            for name in dependency_names(&project.pkg) {
+                if !missing.values().any(|source| *source == name) {
+                    continue;
+                }
+                let Some(dir) = find_installed_package(&project.dir, &name) else {
+                    unresolved.insert(name, project.name.clone());
+                    continue;
+                };
+                let real_dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                if !scanned.insert(real_dir) {
+                    continue;
+                }
+                let found = discover_package_skills(
+                    &dir,
+                    &name,
+                    project.depth,
+                    None,
+                    &mut invalid_manifests,
+                )
+                .into_iter()
+                .filter(|skill| missing.get(&skill.skill.name) == Some(&name))
+                .collect();
+                add_unique(found, &mut skills);
+            }
+        }
+
+        // Another workspace may provide a dependency missing here. Only report unresolved skills.
+        for skill in &skills {
+            missing.remove(&skill.skill.name);
+        }
+        let mut reported: HashSet<&String> = HashSet::new();
+        for package in missing.values() {
+            if let Some(declarer) = unresolved.get(package) {
+                if reported.insert(package) {
+                    errors.push(unresolved_npm(declarer, package));
+                }
+            }
+        }
+        if options.frozen_lockfile && !missing.is_empty() {
+            errors.extend(invalid_manifests.iter().map(|(_, d)| d.clone()));
         }
     }
 
@@ -1583,13 +1673,17 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
 
     let mut spinner = ClackSpinner::new();
     spinner.start_with("Scanning node_modules for skills…");
-    let discovery = discover_node_modules_skills(&cwd, opts.recursive);
+    let discovery = discover_node_modules_skills(&cwd, &opts);
     if !discovery.errors.is_empty() {
         spinner.stop(&PC.red("Could not discover skills from package.json"));
         for error in &discovery.errors {
             clack_log_error(&format_error(error));
         }
-        clack_outro(&PC.red("Fix the package.json error and run sync again."));
+        clack_outro(&PC.red(if opts.locked_dependencies.is_some() {
+            "Check package.json and install any missing dependencies, then retry `skills install`."
+        } else {
+            "Fix the package.json error and run sync again."
+        }));
         return Ok(1);
     }
 
@@ -1986,6 +2080,15 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                 );
             }
             if winners.len() > 1 {
+                // Skipping every workspace copy would bypass the frozen checks on to_install.
+                if frozen
+                    && opts.locked_dependencies.is_some()
+                    && winners.iter().any(|s| s.depth > 0 && s.via.is_none())
+                {
+                    let reason = format!("{name} is provided by multiple workspace copies");
+                    clack_log_error(&frozen_lockfile_error(&[reason]).message);
+                    return Ok(1);
+                }
                 let package_list = winners
                     .iter()
                     .map(|s| s.package_name.as_str())
@@ -2615,6 +2718,8 @@ pub fn run_sync(args: &[String], options: &SyncOptions) -> Result<i32> {
                             ));
                         }
                         None => {
+                            let entry = find_lock_entry(lock_ref, &sanitized_name);
+                            keep_locked_scope(resolved, &skill, entry);
                             claimed_ref.borrow_mut().insert(sanitized_name);
                             selected.push(skill);
                         }
@@ -2875,6 +2980,7 @@ pub fn parse_sync_options(args: &[String]) -> Result<SyncOptions> {
         exclude: value_list(values, "exclude").unwrap_or_default(),
         remote: !value_bool(values, "no-remote"),
         recursive: value_bool(values, "recursive"),
+        locked_dependencies: None,
         frozen_lockfile,
         gitignore,
         no_config: value_bool(values, "no-config"),

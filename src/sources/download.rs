@@ -4,8 +4,9 @@
 use crate::diagnostics::{Diagnostic, Result, REJECTED_ARCHIVE_DIAGNOSTIC_CODES};
 use crate::lock::global::{get_gitea_token, gitea_authorization_header};
 use crate::skills::frontmatter_fast::parse_frontmatter_async;
-use crate::skills::sanitize::sanitize_metadata;
-use crate::sources::archive::{read_zip_archive_full, ArchiveLimits};
+use crate::sources::archive::{
+    has_drive_prefix, read_zip_archive_full, unsafe_archive_path, ArchiveLimits, ArchivePathTracker,
+};
 use crate::utils::concurrency::parse_strict_positive;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -328,31 +329,25 @@ fn is_path_safe(base_path: &Path, target_path: &Path) -> bool {
 }
 
 fn validate_archive_path(entry_path: &str) -> Option<String> {
-    let mut normalized = entry_path.replace('\\', "/");
-    if let Some(stripped) = normalized.strip_prefix("./") {
-        normalized = stripped.to_string();
-    }
-    if normalized.is_empty() || normalized.ends_with('/') {
-        return Some(normalized);
-    }
-    if normalized.starts_with('/') {
+    if entry_path.is_empty() || entry_path.contains('\0') {
         return None;
     }
-    let bytes = normalized.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+    let path = entry_path.replace('\\', "/");
+    if path.starts_with('/') || has_drive_prefix(&path) || path.split('/').any(|p| p == "..") {
         return None;
     }
-    if normalized.split('/').any(|p| p == "..") {
+    let normalized = path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    if has_drive_prefix(&normalized) {
         return None;
+    }
+    if path.ends_with('/') && !normalized.is_empty() {
+        return Some(format!("{normalized}/"));
     }
     Some(normalized)
-}
-
-fn unsafe_path_diag(path: &str) -> Diagnostic {
-    diag(
-        "SKILLS_ARCHIVE_UNSAFE_PATH",
-        format!("Archive contains unsafe path: {}", sanitize_metadata(path)),
-    )
 }
 
 #[cfg(unix)]
@@ -437,7 +432,7 @@ fn extract_zip(file_path: &Path, extract_dir: &Path, limits: DownloadLimits) -> 
     for entry in &files {
         let target_path = extract_dir.join(&entry.path);
         if !is_path_safe(extract_dir, &target_path) {
-            return Err(unsafe_path_diag(&entry.path));
+            return Err(unsafe_archive_path(&entry.path));
         }
         entries.push((entry.path.clone(), target_path, entry.contents.clone()));
     }
@@ -481,6 +476,7 @@ fn extract_tar_archive<R: Read>(
 ) -> std::result::Result<(), TarExtractError> {
     let mut extracted_bytes: u64 = 0;
     let mut entry_count: u64 = 0;
+    let mut path_tracker = ArchivePathTracker::default();
 
     let mut entries_iter = archive
         .entries()
@@ -496,11 +492,11 @@ fn extract_tar_archive<R: Read>(
         let entry_type = entry.header().entry_type();
 
         let Some(safe_path) = validate_archive_path(&entry_path) else {
-            return Err(TarExtractError::Rejected(unsafe_path_diag(&entry_path)));
+            return Err(TarExtractError::Rejected(unsafe_archive_path(&entry_path)));
         };
         let target = extract_dir.join(&safe_path);
         if !is_path_safe(extract_dir, &target) {
-            return Err(TarExtractError::Rejected(unsafe_path_diag(&entry_path)));
+            return Err(TarExtractError::Rejected(unsafe_archive_path(&entry_path)));
         }
 
         entry_count = entry_count.saturating_add(1);
@@ -532,13 +528,20 @@ fn extract_tar_archive<R: Read>(
         if !allowed {
             continue;
         }
-        if entry_type == EntryType::Directory {
+        // Old tar versions mark a folder as a file whose name ends in a slash.
+        if entry_type == EntryType::Directory || entry_path.ends_with('/') {
             if !safe_path.is_empty() {
                 std::fs::create_dir_all(&target)
                     .map_err(|e| TarExtractError::Generic(e.to_string()))?;
             }
             continue;
         }
+        if safe_path.is_empty() || safe_path.ends_with('/') {
+            return Err(TarExtractError::Rejected(unsafe_archive_path(&entry_path)));
+        }
+        path_tracker
+            .add_file(&safe_path)
+            .map_err(TarExtractError::Rejected)?;
         let mut contents: Vec<u8> = Vec::new();
         let mut entry = entry;
         entry

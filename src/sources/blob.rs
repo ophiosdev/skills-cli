@@ -454,13 +454,38 @@ pub fn fetch_tree_skill_frontmatter(
     if !is_git_blob_sha(blob_sha) {
         return None;
     }
+    let content = fetch_blob_content(owner_repo, blob_sha, &get_github_host())?;
+    parse_tree_skill_frontmatter(&content)
+}
+
+fn fetch_blob_content(owner_repo: &str, blob_sha: &str, host: &str) -> Option<String> {
     let targets: Vec<ApiTarget<String>> = vec![(
         format!("repos/{owner_repo}/git/blobs/{blob_sha}"),
         Box::new(parse_blob_content),
     )];
+    fetch_first_github_api(owner_repo, &targets, host, None)
+}
+
+/// Read one file of a fetched tree at the same commit: anonymously from
+/// raw.githubusercontent.com when its Git blob SHA matches, else from the blob API.
+pub fn fetch_tree_file(
+    owner_repo: &str,
+    branch: &str,
+    path: &str,
+    blob_sha: &str,
+) -> Option<String> {
+    if !is_git_blob_sha(blob_sha) {
+        return None;
+    }
     let host = get_github_host();
-    let content = fetch_first_github_api(owner_repo, &targets, &host, None)?;
-    parse_tree_skill_frontmatter(&content)
+    if host == "github.com" {
+        if let Some(raw) = fetch_raw_content(owner_repo, branch, path) {
+            if git_blob_sha(&raw) == blob_sha.to_lowercase() {
+                return Some(raw);
+            }
+        }
+    }
+    fetch_blob_content(owner_repo, blob_sha, &host)
 }
 
 enum RawFrontmatterOutcome {
@@ -833,6 +858,42 @@ fn fetch_tree_commit_with_host(owner_repo: &str, tree: &RepoTree, host: &str) ->
                 None
             }
         }),
+    )];
+    fetch_first_github_api(owner_repo, &targets, host, None)
+}
+
+/// GitHub's record of a commit signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitVerification {
+    pub verified: bool,
+    /// When GitHub verified it, in epoch milliseconds.
+    pub time: Option<i64>,
+}
+
+pub fn parse_commit_verification(sha: &str, body: &[u8]) -> Option<CommitVerification> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    if value.get("sha").and_then(Value::as_str) != Some(sha) {
+        return None;
+    }
+    let record = value.get("verification")?;
+    Some(CommitVerification {
+        verified: record.get("verified")?.as_bool()?,
+        time: record
+            .get("verified_at")
+            .and_then(Value::as_str)
+            .and_then(crate::security::commit_policy::parse_utc_timestamp),
+    })
+}
+
+pub fn fetch_commit_verification(
+    owner_repo: &str,
+    sha: &str,
+    host: &str,
+) -> Option<CommitVerification> {
+    let expected = sha.to_string();
+    let targets: Vec<ApiTarget<CommitVerification>> = vec![(
+        format!("repos/{owner_repo}/git/commits/{sha}"),
+        Box::new(move |body: &[u8]| parse_commit_verification(&expected, body)),
     )];
     fetch_first_github_api(owner_repo, &targets, host, None)
 }

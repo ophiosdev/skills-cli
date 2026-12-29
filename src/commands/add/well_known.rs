@@ -8,6 +8,7 @@ use crate::commands::add::output::{
     format_confirm_proceed_message, log_auto_selected_skills, print_done, render_install_summary,
     result_rows, show_skill_list, start_update_notice, SummaryItem,
 };
+use crate::commands::add::strict_install;
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::lock::global::get_skill_lock_path;
 use crate::lock::local::get_local_lock_path;
@@ -205,6 +206,12 @@ fn compute_fetched_skill_tree_hash(skill: &Skill, resolved: &ResolvedSkills) -> 
     Some(compute_skills_sh_tree_hash(&files))
 }
 
+struct PackSourceOptions<'a> {
+    write_lockfile: bool,
+    locked_mode: Option<&'a str>,
+    reject_symlinks: bool,
+}
+
 /// Install pack entries that point at public repos from those repos when the
 /// content still matches the pack pin. Returns the pack entries installed.
 fn install_pack_pointer_skills(
@@ -213,6 +220,7 @@ fn install_pack_pointer_skills(
     global: bool,
     mode: InstallMode,
     create_missing: &dyn Fn(AgentType) -> bool,
+    options: &PackSourceOptions<'_>,
 ) -> HashSet<String> {
     // Group by repo (lowercased), preserving entry order.
     type RepoGroup = (Vec<usize>, Vec<String>, HashMap<String, String>);
@@ -277,6 +285,18 @@ fn install_pack_pointer_skills(
         let select = |candidates: &[Skill], _resolved: &ResolvedSkills| -> Vec<Skill> {
             let mut matching = Vec::new();
             for candidate in candidates {
+                let has_symlinks = options.reject_symlinks
+                    && source.resolved.as_ref().is_none_or(|resolved| {
+                        strict_install::find_symlinks_in_skill(resolved, candidate)
+                            .map_or(true, |links| !links.is_empty())
+                    });
+                if has_symlinks {
+                    out_line(&crate::ui::color::PC.dim(&format!(
+                        "  {} contains symlinks in {repo}; using the pack's copy",
+                        get_skill_display_name(candidate)
+                    )));
+                    continue;
+                }
                 let hash = source
                     .resolved
                     .as_ref()
@@ -324,10 +344,24 @@ fn install_pack_pointer_skills(
             }
             let installed_skills: Vec<Skill> =
                 outcome.installed.iter().map(|i| i.skill.clone()).collect();
-            if global {
-                let _ = pipeline::record_global_lock_ex(source, &installed_skills, None, None);
+            if !options.write_lockfile {
+                // `--no-lockfile`: installed, but not tracked.
+            } else if global {
+                let _ = pipeline::record_global_lock_ex(
+                    source,
+                    &installed_skills,
+                    options.locked_mode,
+                    None,
+                );
             } else {
-                let _ = pipeline::record_project_lock(source, &outcome.installed);
+                let _ = pipeline::record_project_lock_ex(
+                    source,
+                    &outcome.installed,
+                    None,
+                    None,
+                    options.locked_mode,
+                    None,
+                );
             }
         }
         pipeline::release_source(source);
@@ -436,10 +470,7 @@ pub fn handle_well_known_skills(
             internal,
         });
     }
-    let include_internal_discovery =
-        pipeline::includes_named_internal_skills(options.skill.as_deref())
-            || crate::skills::discovery::should_install_internal_skills();
-    if !include_internal_discovery {
+    if options.include_internal != Some(true) {
         enriched.retain(|e| !e.internal);
     }
     let synthetic_skills: Vec<Skill> = enriched
@@ -650,6 +681,15 @@ pub fn handle_well_known_skills(
             .collect()
     };
 
+    if strict_install::config_is(options.config.as_ref(), "duplicates", "error") {
+        let names: Vec<String> = selected_entries.iter().map(|e| e.name.clone()).collect();
+        let located: Vec<(String, Option<String>)> = enriched
+            .iter()
+            .map(|e| (e.entry.name.clone(), Some(e.entry.source_url.clone())))
+            .collect();
+        strict_install::reject_duplicate_names(&names, &located)?;
+    }
+
     // Finish all selected downloads before any installation or lock writes.
     let mut selected_skills: Vec<WellKnownSkill> = Vec::new();
     for entry in &selected_entries {
@@ -677,6 +717,7 @@ pub fn handle_well_known_skills(
         if wk.index_entry.url.is_none() {
             wk.index_entry.url = Some(entry.source_url.clone());
         }
+        wk.index_entry.source = entry.source.clone();
         wk.name = entry.name.clone();
         selected_skills.push(wk);
     }
@@ -826,6 +867,15 @@ pub fn handle_well_known_skills(
             install_globally,
             install_mode,
             &create_missing,
+            &PackSourceOptions {
+                write_lockfile,
+                locked_mode: locked_mode.as_deref(),
+                reject_symlinks: strict_install::config_is(
+                    options.config.as_ref(),
+                    "symlinks",
+                    "reject",
+                ),
+            },
         );
         if should_update_gitignore && !install_globally && !installed_from_source.is_empty() {
             let mut written_paths: Vec<String> = Vec::new();
