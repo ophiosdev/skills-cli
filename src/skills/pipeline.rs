@@ -4,7 +4,7 @@
 //! follows the upstream original.
 
 use crate::agents::definitions::{get_agent_skills_dir_map, get_all_subagent_skills_dirs};
-use crate::commands::update::update::warn_skill_skipped;
+use crate::commands::update::report::warn_skill_skipped;
 use crate::diagnostics::{format_error, warn, Diagnostic, Result};
 use crate::lock::global::{add_skills_to_lock, get_github_token, SkillLockEntry};
 use crate::lock::local::{
