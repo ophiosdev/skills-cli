@@ -36,6 +36,21 @@ Confirm write access to the target directory.
 skills config set wellKnown.maxIndexSize 8MiB
 ```
 
+### Self-hosted Git servers
+
+`skills` clones with your installed `git`, so your Git and SSH configuration applies, including per-host settings.
+
+- **SSH on a custom port**: use `ssh://git@git.example.com:2222/team/skills.git`. In `git@git.example.com:2222/team/skills.git`, Git reads `2222` as part of the path and connects to port 22.
+- **Private certificate authority for clones**: trust the CA for that host only, instead of turning verification off:
+
+  ```bash
+  git config --global http.https://git.example.com/.sslCAInfo /path/to/company-ca.pem
+  # Windows with the schannel backend also needs:
+  git config --global http.https://git.example.com/.schannelUseSSLCAInfo true
+  ```
+
+- **Private certificate authority for downloads**: well-known endpoints, direct `SKILL.md` and archive downloads, and API requests ignore Git settings and the operating system's certificate store. They trust only the public certificate authorities built into `skills`, so a server with a private CA must be used as a Git source.
+
 ## Environment Variables
 
 | Variable | Description |
