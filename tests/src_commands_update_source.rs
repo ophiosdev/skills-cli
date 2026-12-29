@@ -435,21 +435,6 @@ fn does_not_append_folder_to_self_hosted_https_git_url() {
 }
 
 #[test]
-fn appends_folder_to_github_https_url() {
-    assert_eq!(
-        build_local_update_source(&local(
-            "https://github.com/owner/repo",
-            None,
-            None,
-            None,
-            Some("skills/my-skill/SKILL.md")
-        ))
-        .as_deref(),
-        Some("https://github.com/owner/repo/skills/my-skill")
-    );
-}
-
-#[test]
 fn uses_source_url_for_self_hosted_gitlab_lock_entry() {
     assert_eq!(
         build_local_update_source(&local(
@@ -815,6 +800,11 @@ fn keeps_ambiguous_folders_out_of_the_clone_url_and_ref() {
             "skills/review",
         ),
         ("github", "owner/repo", "skills/c#"),
+        ("github", "https://github.com/owner/repo", "skills/my-skill"),
+        ("github", "https://github.com/owner/repo", "tree/docs"),
+        ("github", "github.com/owner/repo", "tree/docs"),
+        ("github", "owner/repo", "skills/review:code"),
+        ("github", "owner/repo", "skills/line\nbreak"),
     ] {
         let path = format!("{folder}/SKILL.md");
         let locked = local(
@@ -944,4 +934,20 @@ fn omits_reinstall_commands_with_unsafe_sources_names_or_renames() {
         );
         assert_eq!(hints.omitted, rejected);
     }
+}
+
+#[test]
+fn does_not_append_the_skill_folder_to_scp_style_sources_with_any_ssh_user() {
+    let entry = local(
+        "deploy@git.example.com:team/skills",
+        Some("git"),
+        None,
+        Some("release"),
+        Some("skills/review/SKILL.md"),
+    );
+    assert!(should_use_full_depth_for_update(&entry));
+    assert_eq!(
+        build_local_update_source(&entry).as_deref(),
+        Some("deploy@git.example.com:team/skills#release")
+    );
 }

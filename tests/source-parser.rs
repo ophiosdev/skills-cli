@@ -2,7 +2,7 @@ mod common;
 use common::assert_err_contains;
 use skills::sources::parser::{
     get_owner_repo, has_github_root_fragment_ref, may_have_unencoded_ref_slash, parse_add_source,
-    parse_source, ParseSourceOptions,
+    parse_add_source_with_options, parse_source, ParseSourceOptions,
 };
 use skills::types::{ParsedSource, SourceKind};
 
@@ -519,6 +519,8 @@ fn github_shorthand_pins_filters_aliases_and_prefixes() {
 #[test]
 fn fragment_filter_cases() {
     let rows = [
+        ("owner/repo/", None),
+        ("github:owner/repo.git/", None),
         ("https://www.github.com/owner/repo", None),
         ("https://www.gitlab.com/group/subgroup/repo", None),
         ("https://github.com/owner/repo", None),
@@ -1084,4 +1086,69 @@ fn unencoded_ref_slash_cases() {
         "https://github.example.com/owner/repo/tree/feature/foo",
         &enterprise
     ));
+}
+
+#[test]
+fn hosted_artifacts_on_www_hosts_are_downloads() {
+    for url in [
+        "https://github.com/acme/skills/releases/download/v1/skills.tgz",
+        "https://www.github.com/acme/skills/releases/download/v1/skills.tgz",
+        "https://gitlab.com/acme/skills/-/archive/main/skills-main.tar.gz",
+        "https://www.gitlab.com/acme/skills/-/archive/main/skills-main.tar.gz",
+    ] {
+        fields(url, SourceKind::Download, url, None, None, None);
+    }
+}
+
+#[test]
+fn ssh_tree_paths_ignore_a_trailing_slash() {
+    for (path, subpath) in [("main/", None), ("main/skills/", Some("skills"))] {
+        fields(
+            &format!("git@github.com:owner/repo/tree/{path}"),
+            SourceKind::Git,
+            "git@github.com:owner/repo.git",
+            Some("main"),
+            subpath,
+            None,
+        );
+    }
+}
+
+#[test]
+fn scp_style_fragment_is_a_git_ref_for_any_ssh_user() {
+    fields(
+        "org-123@github.com:owner/repo.git#v1",
+        SourceKind::Git,
+        "org-123@github.com:owner/repo.git",
+        Some("v1"),
+        None,
+        None,
+    );
+    fields(
+        "deploy@git.example.com:team/skills#v1@review",
+        SourceKind::Git,
+        "deploy@git.example.com:team/skills",
+        Some("v1"),
+        None,
+        Some("review"),
+    );
+}
+
+#[test]
+fn bare_domain_selects_a_skill_like_its_https_url() {
+    let cwd = tempfile::tempdir().unwrap();
+    let options = ParseSourceOptions {
+        cwd: Some(cwd.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let got =
+        parse_add_source_with_options("skills.example.com:8443#@code%20review", &options).unwrap();
+    assert_eq!(got.kind, SourceKind::WellKnown);
+    assert_eq!(got.url, "https://skills.example.com:8443");
+    assert_eq!(got.skill_filter.as_deref(), Some("code review"));
+
+    // An existing local folder with that exact name wins.
+    std::fs::create_dir(cwd.path().join("skills.example.com#@review")).unwrap();
+    let local = parse_add_source_with_options("skills.example.com#@review", &options);
+    assert!(local.map_or(true, |source| source.kind != SourceKind::WellKnown));
 }

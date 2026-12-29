@@ -518,3 +518,40 @@ fn counts_tar_directory_entries_toward_the_archive_entry_limit() {
         "{err:?}"
     );
 }
+
+#[test]
+fn rejects_unsafe_and_colliding_paths_in_tar_archive_downloads() {
+    let skill = skill_md("demo", "Demo");
+    let cases: [(&[&str], &str); 7] = [
+        (&["./C:/evil.txt"], "C:/evil.txt"),
+        (&["././D:evil.txt"], "D:evil.txt"),
+        (&[".\\C:\\evil.txt"], "evil.txt"),
+        (&["./C:/"], "C:/"),
+        (
+            &["demo/guide.md", "demo/guide.md"],
+            "demo/guide.md (duplicate archive entry)",
+        ),
+        (
+            &["demo/Guide.md", "demo/guide.md"],
+            "demo/guide.md (collides with demo/Guide.md)",
+        ),
+        (
+            &["demo/guide", "demo/Guide/notes.md"],
+            "demo/Guide/notes.md (collides with demo/guide)",
+        ),
+    ];
+    for (paths, expected) in cases {
+        let mut entries: Vec<(&str, bool, &[u8])> = vec![("demo/SKILL.md", false, &skill)];
+        entries.extend(paths.iter().map(|path| {
+            let is_dir = path.ends_with('/');
+            (*path, is_dir, if is_dir { &b""[..] } else { &b"x"[..] })
+        }));
+        let server = serve(make_tar(&entries), None);
+        let err = expect_err(download_source(
+            &format!("{}/download", server.base),
+            &DownloadSourceOptions::default(),
+        ));
+        assert_eq!(err.code, "SKILLS_ARCHIVE_UNSAFE_PATH", "{paths:?}");
+        assert!(err.message.contains(expected), "{}", err.message);
+    }
+}

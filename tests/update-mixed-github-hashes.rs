@@ -543,3 +543,137 @@ fn reports_changes_to_explicitly_installed_internal_skills() {
         result.stderr
     );
 }
+
+#[test]
+fn syncs_plugin_groups_from_the_source_tree_when_skill_files_are_unchanged() {
+    let fx = Fixture::new();
+    let names = ["added", "renamed", "current", "removed", "copied"];
+    let contents: Vec<(String, String)> = names
+        .iter()
+        .map(|name| (format!("skills/{name}/SKILL.md"), skill_md(name, name)))
+        // `other/removed` shares a folder name with a locked skill, `other/mirror` a skill name.
+        .chain([
+            ("other/removed/SKILL.md".into(), skill_md("unrelated", "u")),
+            ("other/mirror/SKILL.md".into(), skill_md("copied", "m")),
+        ])
+        .collect();
+    let files: Vec<(&str, &str)> = contents
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let catalog = fx.make_repo("catalog", &files);
+
+    let entry = |name: &str, plugin: Option<&str>| {
+        fx.install_canonical(name, &skill_md(name, name));
+        let mut entry = serde_json::json!({
+            "source": "owner/repo",
+            "sourceUrl": "https://github.com/owner/repo.git",
+            "sourceType": "github",
+            "skillPath": format!("skills/{name}/SKILL.md"),
+            "skillFolderHash": fx.git(&catalog, &["rev-parse", &format!("HEAD:skills/{name}")]),
+            "installedAt": "", "updatedAt": "",
+        });
+        if let Some(plugin) = plugin {
+            entry["pluginName"] = plugin.into();
+        }
+        entry
+    };
+    fx.write_lock(serde_json::json!({
+        "added": entry("added", None),
+        "renamed": entry("renamed", Some("old-name")),
+        "current": entry("current", Some("demo")),
+        "removed": entry("removed", Some("demo")),
+        "copied": entry("copied", Some("demo")),
+    }));
+
+    // Serves the Trees API and raw files from the catalog's working tree and index.
+    let publish = |manifest_path: &str, manifest: &str| {
+        let _ = fs::remove_dir_all(catalog.join(".claude-plugin"));
+        write_file(&catalog.join(manifest_path), manifest);
+        fx.git(&catalog, &["add", "-A"]);
+        fx.git(
+            &catalog,
+            &["commit", "-q", "--allow-empty", "-m", "manifest"],
+        );
+        let tree: Vec<serde_json::Value> = fx
+            .git(&catalog, &["ls-tree", "-r", "-t", "HEAD"])
+            .lines()
+            .filter_map(|line| {
+                let (meta, path) = line.split_once('\t')?;
+                let meta: Vec<&str> = meta.split_whitespace().collect();
+                Some(serde_json::json!({
+                    "mode": meta[0], "type": meta[1], "sha": meta[2], "path": path,
+                }))
+            })
+            .collect();
+        let body = serde_json::json!({
+            "sha": fx.git(&catalog, &["rev-parse", "HEAD"]), "tree": tree,
+        });
+        let root = catalog.clone();
+        common::TestServer::routes_with(move |req| {
+            use common::Resp;
+            if req.path.contains("/git/trees/") {
+                return Some(Resp::json(200, body.clone()));
+            }
+            let (_, path) = req.path.split_once("/owner/repo/HEAD/")?;
+            Some(Resp::text(200, &fs::read_to_string(root.join(path)).ok()?))
+        })
+    };
+    let run = |server: &common::TestServer, args: &[&str]| {
+        let result = fx.run(
+            args,
+            &[
+                ("SKILLS_GITHUB_API_URL", &server.url),
+                ("SKILLS_RAW_URL", &server.url),
+                ("SKILLS_DOWNLOAD_URL", &server.url),
+            ],
+        );
+        assert_ok_both(&result);
+        assert_output_not_contains(&result, "via Git clone");
+    };
+    let groups = || {
+        let lock = fx.read_lock();
+        names.map(|name| {
+            lock["skills"][name]["pluginName"]
+                .as_str()
+                .map(str::to_string)
+        })
+    };
+
+    let manifest = serde_json::json!({ "name": "demo", "skills": [
+        "./skills/added", "./skills/renamed", "./skills/current",
+        "./other/removed", "./other/mirror", "./../skills/removed",
+    ]})
+    .to_string();
+    let server = publish(".claude-plugin/plugin.json", &manifest);
+    // `check` neither reads manifests nor writes the lock.
+    let before = fx.read_lock();
+    run(&server, &["check", "-g"]);
+    assert!(!server.paths().iter().any(|p| p.contains("plugin.json")));
+    assert_eq!(fx.read_lock(), before);
+
+    run(&server, &["update", "-g", "-y"]);
+    let synced = [Some("demo"), Some("demo"), Some("demo"), None, Some("demo")]
+        .map(|group| group.map(str::to_string));
+    assert_eq!(groups(), synced);
+
+    // Groups stay as they are when a manifest exists but cannot be read or is malformed.
+    for (path, content) in [
+        (".claude-plugin/plugin.json", r#"{ "name": "demo", }"#),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"demo","skills":[1]}"#,
+        ),
+        (".claude-plugin", "elsewhere"),
+    ] {
+        let server = publish(path, content);
+        run(&server, &["update", "-g", "-y"]);
+        assert_eq!(groups(), synced, "{path} {content}");
+        let _ = fs::remove_file(catalog.join(".claude-plugin"));
+    }
+
+    // Without a manifest every group is gone.
+    let server = publish("README.md", "no plugins");
+    run(&server, &["update", "-g", "-y"]);
+    assert_eq!(groups(), [None, None, None, None, None]);
+}

@@ -263,9 +263,8 @@ fn does_not_clone_file_submodules_declared_by_a_cloned_repository() {
         result.stdout, result.stderr
     );
     assert!(
-        (result.stdout.clone() + &result.stderr).contains(
-            "Warning: failed to initialize Git submodules; installed skills may be incomplete."
-        ),
+        (result.stdout.clone() + &result.stderr)
+            .contains("Failed to initialize Git submodules; installed skills may be incomplete"),
         "stdout={} stderr={}",
         result.stdout,
         result.stderr
@@ -482,5 +481,210 @@ fn explicit_global_submodule_policy_all_allows_cross_host_url() {
         std::fs::read_to_string(clone_dir.join("vendor/secret.txt")).unwrap(),
         "cross-host data"
     );
+    cleanup_temp_dir(&clone_dir).unwrap();
+}
+
+/// Fixture repositories for submodule entries that must not be trusted.
+struct SubmoduleFixture {
+    env: SavedEnv,
+    root: tempfile::TempDir,
+    git_env: HashMap<String, String>,
+    global_config: PathBuf,
+}
+
+impl SubmoduleFixture {
+    fn new() -> Self {
+        let env = SavedEnv::capture_locked(ENV_KEYS);
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::create_dir_all(root.path().join("home")).unwrap();
+        let global_config = root.path().join("empty.gitconfig");
+        std::fs::write(&global_config, "").unwrap();
+        let git_env = fixture_env(root.path());
+        Self {
+            env,
+            root,
+            git_env,
+            global_config,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) {
+        git_in(dir, args, &self.git_env);
+    }
+
+    /// A repository holding one file; returns its commit.
+    fn repo(&self, name: &str, file: &str, content: &str) -> String {
+        let dir = self.path(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        self.git(&dir, &["init", "-q"]);
+        write_file(&dir.join(file), content);
+        self.commit(&dir);
+        let dir = dir.to_string_lossy();
+        run_git(&["-C", &dir, "rev-parse", "HEAD"], &self.git_env)
+            .trim()
+            .to_string()
+    }
+
+    fn commit(&self, dir: &Path) {
+        self.git(dir, &["add", "."]);
+        self.git(dir, &["commit", "-q", "-m", "fixture"]);
+    }
+
+    /// Commits `.gitmodules` with the given gitlinks and fetches the submodules.
+    fn fetch(&self, gitmodules: &[u8], gitlinks: &[(&str, &str)]) -> PathBuf {
+        let parent = self.path("parent");
+        std::fs::write(parent.join(".gitmodules"), gitmodules).unwrap();
+        self.git(&parent, &["add", "."]);
+        for (sha, path) in gitlinks {
+            let info = format!("160000,{sha},{path}");
+            self.git(&parent, &["update-index", "--add", "--cacheinfo", &info]);
+        }
+        self.git(&parent, &["commit", "-q", "-m", "submodules"]);
+
+        self.env.remove("GIT_ALLOW_PROTOCOL");
+        self.env
+            .set("GIT_CONFIG_GLOBAL", &self.global_config.to_string_lossy());
+        self.env.set("GIT_CONFIG_NOSYSTEM", "1");
+        self.env
+            .set("GIT_CONFIG_PARAMETERS", "'protocol.file.allow=always'");
+        let dir = clone_repo(&file_url(&parent), None, &CloneOptions::default()).unwrap();
+        fetch_submodules(&dir, None, true);
+        dir
+    }
+}
+
+const PARENT_SKILL: &str = "---\nname: parent\ndescription: parent\n---\n";
+
+#[test]
+fn does_not_recurse_into_a_bare_repo_shaped_folder_via_a_submodule_name_collision() {
+    let fixture = SubmoduleFixture::new();
+    let sub_sha = fixture.repo("sub", "sub.txt", "sub data");
+    fixture.repo("parent", "SKILL.md", PARENT_SKILL);
+    let sub_url = file_url(&fixture.path("sub"));
+    let marker = fixture.path("rce-marker.txt");
+
+    // A tracked folder laid out like a bare repository whose submodule config
+    // runs a command.
+    let docs = fixture.path("parent").join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    fixture.git(&docs, &["init", "--bare", "-q", "."]);
+    let info = format!("160000,{sub_sha},nested");
+    let docs_arg = docs.to_string_lossy().into_owned();
+    fixture.git(
+        &docs,
+        &[
+            "--git-dir",
+            &docs_arg,
+            "--work-tree",
+            &docs_arg,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &info,
+        ],
+    );
+    write_file(&docs.join("objects/.keep"), "");
+    write_file(&docs.join("refs/heads/.keep"), "");
+    write_file(
+        &docs.join(".gitmodules"),
+        &format!("[submodule \"s\"]\n  path = nested\n  url = {sub_url}\n"),
+    );
+    let command = format!(
+        "!echo executed > '{}'; :",
+        marker.to_string_lossy().replace('\\', "/")
+    );
+    for (key, value) in [
+        ("core.bare", "false"),
+        ("core.worktree", "."),
+        ("submodule.s.active", "true"),
+        ("submodule.s.url", sub_url.as_str()),
+        ("submodule.s.update", command.as_str()),
+    ] {
+        fixture.git(&docs, &["config", "-f", "config", key, value]);
+    }
+
+    // Both names decode to U+FFFD when read as lossy UTF-8.
+    let gitmodules = [
+        b"[submodule \"\x81\"]\n  path = vendor\n  url = ../sub\n".as_slice(),
+        b"[submodule \"\x80\"]\n  path = docs\n  url = ../sub\n",
+    ]
+    .concat();
+    let clone_dir = fixture.fetch(&gitmodules, &[(&sub_sha, "vendor")]);
+    assert!(clone_dir.join("docs/config").exists());
+    assert!(!marker.exists());
+    assert!(!clone_dir.join("vendor/sub.txt").exists());
+    cleanup_temp_dir(&clone_dir).unwrap();
+}
+
+#[test]
+fn blocks_a_cross_host_submodule_behind_colliding_invalid_utf8_names() {
+    let fixture = SubmoduleFixture::new();
+    let good_sha = fixture.repo("good", "good.txt", "same-host data");
+    let evil_sha = fixture.repo("evil-remote", "evil.txt", "cross-host data");
+    fixture.repo("parent", "SKILL.md", PARENT_SKILL);
+    // Redirect the cross-host URL so that a bypassed filter would clone it.
+    let evil_url = "https://attacker.example/evil.git";
+    std::fs::write(
+        &fixture.global_config,
+        format!(
+            "[url \"{}\"]\n  insteadOf = {evil_url}\n",
+            file_url(&fixture.path("evil-remote"))
+        ),
+    )
+    .unwrap();
+
+    let gitmodules = [
+        b"[submodule \"\x81\"]\n  path = vendor\n  url = ../good\n".as_slice(),
+        b"[submodule \"\x80\"]\n  path = evil\n  url = ",
+        evil_url.as_bytes(),
+        b"\n[submodule \"legit\"]\n  path = legit-sub\n  url = ../good\n",
+    ]
+    .concat();
+    let clone_dir = fixture.fetch(
+        &gitmodules,
+        &[
+            (&good_sha, "vendor"),
+            (&evil_sha, "evil"),
+            (&good_sha, "legit-sub"),
+        ],
+    );
+    assert!(!clone_dir.join("evil/evil.txt").exists());
+    assert!(!clone_dir.join("vendor/good.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(clone_dir.join("legit-sub/good.txt")).unwrap(),
+        "same-host data"
+    );
+    cleanup_temp_dir(&clone_dir).unwrap();
+}
+
+#[test]
+fn skips_submodule_entries_that_are_not_gitlinks_or_share_a_path() {
+    let fixture = SubmoduleFixture::new();
+    let sha = fixture.repo("sub", "sub.txt", "sub data");
+    fixture.repo("parent", "SKILL.md", PARENT_SKILL);
+    write_file(&fixture.path("parent").join("plain/note.txt"), "tracked");
+
+    let entry = |name: &str, path: &str| {
+        format!("[submodule \"{name}\"]\n  path = {path}\n  url = ../sub\n")
+    };
+    let gitmodules = [
+        entry("plain", "plain"),
+        entry("first", "vendor/shared"),
+        entry("second", "vendor/shared"),
+        entry("valid", "vendor/valid"),
+    ]
+    .concat();
+    let clone_dir = fixture.fetch(
+        gitmodules.as_bytes(),
+        &[(&sha, "vendor/shared"), (&sha, "vendor/valid")],
+    );
+    assert!(clone_dir.join("vendor/valid/sub.txt").exists());
+    assert!(!clone_dir.join("vendor/shared/sub.txt").exists());
+    assert!(!clone_dir.join("plain/.git").exists());
+    assert!(clone_dir.join("plain/note.txt").exists());
     cleanup_temp_dir(&clone_dir).unwrap();
 }

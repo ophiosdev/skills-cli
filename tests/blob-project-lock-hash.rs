@@ -411,6 +411,29 @@ fn run_row(row: Row) {
     assert_eq!(locked_entry.skill_path.as_deref(), Some(row.skill_path));
     assert_eq!(locked_entry.computed_hash, installed_hash);
 
+    // --- restore from the lock: same content, same lock ---
+    for flag in ["--frozen-lockfile", "--no-frozen-lockfile"] {
+        std::fs::remove_dir_all(&installed_dir).expect("remove install");
+        run_cli_ok(&["install", flag, "-a", "codex"], &fx, &env);
+        assert_eq!(
+            compute_skill_folder_hash(&installed_dir).expect("restored hash"),
+            installed_hash,
+            "{} {flag}",
+            row.label
+        );
+        let mut restored = read_lock_json(&fx.project);
+        if flag == "--no-frozen-lockfile" && entry["commit"].is_null() {
+            // A plain install also pins the commit the lock did not record yet.
+            let restored_entry = restored["skills"][installed_name].as_object_mut().unwrap();
+            let commit = restored_entry.remove("commit").expect("pinned commit");
+            assert_eq!(
+                commit.as_str(),
+                Some(git_output(&fx.repo, &["rev-parse", "HEAD"]).trim())
+            );
+        }
+        assert_eq!(restored, lock, "{} {flag}", row.label);
+    }
+
     // --- update: no-op ---
     // upstream: updateProjectSkills -> {successCount:0, failCount:0, foundCount:1}
     let up_to_date = run_cli_ok(&["update", "-y", "--bypass-audit"], &fx, &env);
@@ -530,4 +553,77 @@ fn restore_at_skills_example_skill_md_keeps_blob_install_unchanged_on_update() {
         skill_path: "skills/example/SKILL.md",
         rename: None,
     });
+}
+
+#[test]
+fn restores_a_root_blob_install_with_a_frozen_sync() {
+    let fx = make_fixture("SKILL.md");
+    let state = Arc::new(ServerState {
+        repo: fx.repo.clone(),
+        skill_path: "SKILL.md".to_string(),
+        supporting_path: fx.supporting_path.clone(),
+        root_skill: true,
+    });
+    let (base, _requests) = spawn_server(state);
+    let env = cli_env(&fx, &base);
+    let computed_hash = compute_skill_file_hash(&fx.repo, "SKILL.md").unwrap();
+    let commit = git_output(&fx.repo, &["rev-parse", "HEAD"]);
+    write_file(
+        &fx.project.join("skills-lock.json"),
+        &serde_json::json!({"version": 2, "skills": {"example": {
+            "source": "vercel-labs/hash-fixture",
+            "sourceType": "github",
+            "commit": commit.trim(),
+            "skillPath": "SKILL.md",
+            "via": ".",
+            "computedHash": computed_hash,
+            "computedHashScope": "skill-file",
+        }}})
+        .to_string(),
+    );
+    write_file(
+        &fx.project.join("package.json"),
+        r#"{"skills":["vercel-labs/hash-fixture"]}"#,
+    );
+    run_cli_ok(
+        &["sync", "-y", "-a", "codex", "--frozen-lockfile"],
+        &fx,
+        &env,
+    );
+    let installed = fx.project.join(".agents").join("skills").join("example");
+    assert_eq!(
+        compute_skill_folder_hash(&installed).unwrap(),
+        computed_hash
+    );
+}
+
+#[test]
+fn pins_commits_for_unpinned_root_blob_installs_with_skill_file_hash_scope() {
+    let fx = make_fixture("SKILL.md");
+    let state = Arc::new(ServerState {
+        repo: fx.repo.clone(),
+        skill_path: "SKILL.md".to_string(),
+        supporting_path: fx.supporting_path.clone(),
+        root_skill: true,
+    });
+    let (base, _requests) = spawn_server(state);
+    let env = cli_env(&fx, &base);
+    run_cli_ok(
+        &["add", "vercel-labs/hash-fixture", "-a", "codex", "-y"],
+        &fx,
+        &env,
+    );
+    let mut lock = read_lock_json(&fx.project);
+    assert_eq!(lock["skills"]["example"]["computedHashScope"], "skill-file");
+    lock["skills"]["example"]
+        .as_object_mut()
+        .unwrap()
+        .remove("commit");
+    write_file(&fx.project.join("skills-lock.json"), &lock.to_string());
+
+    run_cli_ok(&["install", "-a", "codex"], &fx, &env);
+    let after = read_lock_json(&fx.project)["skills"]["example"].clone();
+    let commit = git_output(&fx.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(after["commit"], commit.trim());
+    assert_eq!(after["computedHashScope"], "skill-file");
 }

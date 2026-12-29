@@ -897,9 +897,17 @@ fn warns_but_completes_the_clone_when_submodule_initialization_fails() {
     // no console seam. Observable equivalent: the clone completes, the
     // parent skill is present, and the failed submodule is absent. The
     // literal is asserted on CLI stderr in git-transport-allowlist.rs:
-    // "Warning: failed to initialize Git submodules; installed skills may be incomplete."
+    // "Failed to initialize Git submodules; installed skills may be incomplete"
     let dir = clone_expect(&parent_url, None);
-    assert!(!fetch_submodules(&dir, None, true));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    let fetched = skills::diagnostics::with_warning_handler(
+        move |warning| sink.borrow_mut().push(warning.code.clone()),
+        || Ok(fetch_submodules(&dir, None, true)),
+    )
+    .unwrap();
+    assert!(!fetched);
+    assert_eq!(*seen.borrow(), ["SKILLS_SUBMODULE_FETCH_FAILED"]);
     let skill_md = std::fs::read_to_string(dir.join("SKILL.md")).expect("read SKILL.md");
     assert!(skill_md.contains("name: parent"), "{skill_md:?}");
     assert!(!dir.join("vendor").join("secret.txt").exists());
@@ -1536,4 +1544,59 @@ fn does_not_attempt_the_sha_fetch_when_the_failure_is_not_a_missing_ref() {
     assert!(!git_log.contains(" fetch "), "{git_log:?}");
     assert!(!git_log.contains("ARGV fetch"), "{git_log:?}");
     let _ = fixture_url;
+}
+
+#[cfg(unix)]
+#[test]
+fn points_self_hosted_ssh_failures_at_the_real_host_and_the_ssh_form_for_a_port() {
+    let port_url = "git@git.example.com:10022/team/skills.git";
+    let hint = "skills add ssh://git@git.example.com:10022/team/skills.git";
+    let host_key = "Host key verification failed.";
+    let denied = "Permission denied (publickey).";
+    let deploy_url = "deploy@git.example.com:team/skills.git";
+    let _fx = clone_fx(
+        &[("SKILL.md", "---\nname: demo\ndescription: demo\n---\n")],
+        &[],
+        &[
+            (port_url, denied),
+            ("git@git.example.com:team/skills.git", host_key),
+            ("git@git.example.com:0/team/skills.git", host_key),
+            ("git@git.example.com:99999/team/skills.git", host_key),
+            ("git@git.example.com:2222/team/skills.git", host_key),
+            (deploy_url, denied),
+        ],
+        None,
+        "https",
+        "ok",
+        &[],
+    );
+    let clone = |url: &str| clone_repo(url, None, &CloneOptions::default()).unwrap_err();
+
+    let auth = clone(port_url);
+    assert_eq!(auth.code, "SKILLS_GIT_AUTH_FAILED");
+    assert!(auth.message.contains("ssh -T git@git.example.com'"));
+    assert!(!auth.message.contains("github.com"), "{}", auth.message);
+    assert!(auth.fix.unwrap().contains(hint));
+
+    let failed = clone("git@git.example.com:2222/team/skills.git");
+    assert_eq!(failed.code, "SKILLS_GIT_CLONE_FAILED");
+    assert!(failed
+        .fix
+        .unwrap()
+        .contains("skills add ssh://git@git.example.com:2222/team/skills.git"));
+
+    let deploy = clone(deploy_url);
+    assert!(
+        deploy.message.contains("ssh -T git@git.example.com'"),
+        "{}",
+        deploy.message
+    );
+
+    for url in [
+        "git@git.example.com:team/skills.git",
+        "git@git.example.com:0/team/skills.git",
+        "git@git.example.com:99999/team/skills.git",
+    ] {
+        assert_eq!(clone(url).fix, None, "{url}");
+    }
 }

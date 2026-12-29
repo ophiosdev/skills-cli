@@ -1065,3 +1065,130 @@ fn check_json_reports_one_entry_per_skill_without_changing_the_lock_or_skill() {
     assert_eq!(check(1, "missing", false), None);
     assert!(!installed.exists());
 }
+
+#[test]
+fn prunes_a_deleted_root_level_skill_installed_with_skill_file_hash_scope() {
+    let fx = Fx::new();
+    let repo = fx.root_path.join("root-repo");
+    write_file(
+        &repo.join("SKILL.md"),
+        "---\nname: root-skill\ndescription: Root skill\n---\n# root\n",
+    );
+    write_file(&repo.join("README.md"), "# Repo readme\n");
+    // Prune compares exact bytes, so keep the original checkout LF.
+    write_file(&repo.join(".gitattributes"), "*.md text eol=lf\n");
+    fx.git_in(&repo, &["init", "-q"]);
+    fx.git_in(&repo, &["add", "."]);
+    fx.git_in(&repo, &["commit", "-q", "-m", "add root skill"]);
+    let project = fx.root_path.join("blob-root-project");
+    fs::create_dir_all(project.join(".claude")).unwrap();
+    let cli = |args: &[&str]| run_cli(args, Some(&project), None, None, None);
+    assert_ok(&cli(&[
+        "add",
+        &file_url(&repo),
+        "-a",
+        "claude-code",
+        "codex",
+        "-y",
+    ]));
+
+    // Mirror a root GitHub blob install: only SKILL.md is written, with skill-file scope.
+    let skill_dir = project.join(".agents").join("skills").join("root-skill");
+    for entry in fs::read_dir(&skill_dir).unwrap().flatten() {
+        if entry.file_name() != "SKILL.md" {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let lock_path = project.join("skills-lock.json");
+    let mut lock: serde_json::Value = serde_json::from_str(&read_text(&lock_path)).unwrap();
+    let entry = &mut lock["skills"]["root-skill"];
+    entry["computedHash"] = skills::lock::local::compute_skill_file_hash(&skill_dir, "SKILL.md")
+        .unwrap()
+        .into();
+    entry["computedHashScope"] = "skill-file".into();
+    write_file(&lock_path, &lock.to_string());
+
+    // Delete the upstream SKILL.md while keeping README.md.
+    fs::remove_file(repo.join("SKILL.md")).unwrap();
+    fx.git_in(&repo, &["add", "-A"]);
+    fx.git_in(&repo, &["commit", "-q", "-m", "remove root skill"]);
+
+    // An extra local file must prevent pruning.
+    let extra = skill_dir.join("notes.txt");
+    write_file(&extra, "local note\n");
+    let blocked = cli(&["update", "-p", "-y", "--prune"]);
+    assert_output_contains(&blocked, "local changes");
+    assert!(skill_dir.join("SKILL.md").exists());
+    fs::remove_file(&extra).unwrap();
+
+    assert_ok(&cli(&["update", "-p", "-y", "--prune"]));
+    assert!(!skill_dir.exists());
+    assert!(gone(&project.join(".claude/skills/root-skill")));
+    let lock: serde_json::Value = serde_json::from_str(&read_text(&lock_path)).unwrap();
+    assert!(lock["skills"].get("root-skill").is_none());
+}
+
+#[test]
+fn lists_a_project_skill_from_a_local_path_as_skipped_with_a_working_reinstall_command() {
+    let fx = Fx::new();
+    let cli = |args: &[&str]| run_cli(args, Some(&fx.project), None, None, None);
+    let source = fs::canonicalize(&fx.root_path).unwrap().join("team skills");
+    let source = PathBuf::from(source.to_string_lossy().trim_start_matches(r"\\?\"));
+    let source_arg = source.to_string_lossy().into_owned();
+    let skill_md = source.join("beta").join("SKILL.md");
+    let body = |v: &str| format!("---\nname: beta\ndescription: beta\n---\n# beta {v}\n");
+    write_file(&skill_md, &body("v1"));
+    assert_ok(&cli(&["add", &source_arg, "-a", "claude-code", "-y"]));
+    write_file(&skill_md, &body("v2"));
+    let hint = match skills::sources::update_source::shell_quote(&source_arg, cfg!(windows)) {
+        Some(quoted) => format!("To update: skills add {quoted} --skill beta -y"),
+        None => "To update: reinstall manually; the source or skill name cannot be safely represented as a command.".to_string(),
+    };
+
+    for args in [
+        &["update", "-p", "-y"][..],
+        &["update", "beta", "-p", "-y"],
+        &["check", "-p"],
+    ] {
+        let result = cli(args);
+        assert_ok(&result);
+        assert_stdout_contains(&result, "beta (Local path)");
+        assert_stdout_contains(&result, &hint);
+        assert_stdout_not_contains(&result, "No project skills to update");
+        assert_stdout_not_contains(&result, "No installed skills found");
+    }
+
+    // A checked Git skill must not make the run claim that everything is up to date.
+    assert_ok(&fx.add());
+    let mixed = cli(&["update", "-p", "-y"]);
+    assert_stdout_contains(&mixed, "1 project skill(s) already up to date");
+    assert_stdout_contains(&mixed, &hint);
+
+    let json = parse_json_entries(&cli(&["update", "-p", "-y", "--json"]).stdout);
+    let beta = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "beta")
+        .unwrap();
+    assert!(beta["source"].as_str().unwrap().contains("team skills"));
+    assert_eq!(
+        beta,
+        &serde_json::json!({
+            "name": "beta", "scope": "project", "source": beta["source"],
+            "status": "skipped", "hash": null, "reason": "Local path",
+        })
+    );
+
+    assert_ok(&cli(&[
+        "add",
+        &source_arg,
+        "--skill",
+        "beta",
+        "-a",
+        "claude-code",
+        "-y",
+    ]));
+    let installed = fx.project.join(".claude").join("skills").join("beta");
+    assert!(read_text(&installed.join("SKILL.md")).contains("# beta v2"));
+}

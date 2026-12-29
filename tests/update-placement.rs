@@ -191,6 +191,47 @@ fn refreshes_only_the_agent_folders_that_hold_a_copy() {
 }
 
 #[test]
+fn refreshes_a_copied_agent_skill_after_install_copy_without_recording_the_mode() {
+    let fx = Fx::new();
+    fs::create_dir_all(fx.project.join(".continue")).unwrap();
+    let cli = |args: &[&str]| run_cli(args, Some(&fx.project), None, None, None);
+    let rel = |agent: &str| format!("{agent}{MAIN_SEPARATOR}skills{MAIN_SEPARATOR}alpha");
+    assert_ok(&cli(&[
+        "add",
+        &fx.repo_url,
+        "--skill",
+        "alpha",
+        "-a",
+        "claude-code",
+        "continue",
+        "universal",
+        "-y",
+    ]));
+    fx.assert_symlink(&rel(".claude"), true);
+    fx.assert_symlink(&rel(".continue"), true);
+    let lock_path = fx.project.join("skills-lock.json");
+    let before = read_text(&lock_path);
+    assert!(!before.contains("installMode"));
+    assert_ok(&cli(&["install", "--copy", "-a", "claude-code"]));
+    fx.assert_symlink(&rel(".claude"), false);
+    assert_eq!(read_text(&lock_path), before);
+    fx.assert_skill_contains(&rel(".claude"), "v1");
+    fx.assert_skill_contains(&rel(".agents"), "v1");
+
+    fs::create_dir_all(fx.project.join(".adal")).unwrap();
+    fx.publish("v2");
+    assert_ok(&cli(&["update", "-y"]));
+
+    for agent in [".agents", ".claude", ".continue"] {
+        fx.assert_skill_contains(&rel(agent), "v2");
+    }
+    fx.assert_symlink(&rel(".continue"), true);
+    fx.assert_symlink(&rel(".claude"), false);
+    fx.assert_absent(&rel(".adal"));
+    assert!(!read_text(&lock_path).contains("installMode"));
+}
+
+#[test]
 fn finds_a_renamed_skill_under_its_installed_name() {
     let fx = Fx::new();
     assert_eq!(fx.add(&["--rename", "beta"]).exit_code, 0);

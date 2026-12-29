@@ -212,8 +212,8 @@ fn should_show_message_when_no_skills_found() {
 fn should_show_error_for_non_existent_skill_name_when_none_installed() {
     let d = project();
     let result = run_remove(d.path(), &["remove", "non-existent-skill", "-y"]);
-    assert_ok(&result);
-    assert_stdout_contains(&result, "No skills found");
+    assert_exit1(&result);
+    assert_stdout_contains(&result, "No matching skills found for: non-existent-skill");
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn reports_a_named_quiet_removal_from_an_empty_project_on_stderr() {
     let d = project();
     let result = run_remove(d.path(), &["remove", "missing", "--quiet", "-y"]);
 
-    assert_ok(&result);
+    assert_exit1(&result);
     assert_eq!(result.stdout, "");
     assert_stderr_contains(&result, "SKILLS_NO_MATCHING_SKILLS");
     assert!(
@@ -505,7 +505,7 @@ fn should_ignore_a_symlink_to_a_directory_without_skill_md() {
 
     let result = run_remove(p, &["remove", "not-a-skill", "-y"]);
 
-    assert_ok(&result);
+    assert_exit1(&result);
     assert_stdout_contains(&result, "No matching skills");
     assert!(is_symlink(&link));
     assert!(target_dir.join("README.md").exists());
@@ -517,7 +517,7 @@ fn should_show_error_for_non_existent_skill_name_when_skills_exist() {
     let d = with_installed_skills();
     let result = run_remove(d.path(), &["remove", "non-existent", "-y"]);
 
-    assert_ok(&result);
+    assert_exit1(&result);
     assert_stdout_contains(&result, "No matching skills");
     assert!(skills_dir(d.path()).join("skill-one").exists());
     assert!(skills_dir(d.path()).join("skill-two").exists());
@@ -851,7 +851,7 @@ fn should_not_offer_an_agent_internal_dot_directory_as_an_installed_skill() {
         None,
     );
 
-    assert_ok(&result);
+    assert_exit1(&result);
     assert_stdout_contains(&result, "Found 1 installed skill");
     assert_stdout_contains(&result, "No matching skills found");
     assert_stdout_not_contains(&result, "◆  Removed ");
@@ -1249,11 +1249,11 @@ fn with_parse_test_skill() -> tempfile::TempDir {
 fn should_parse_g_as_global() {
     let d = with_parse_test_skill();
     let result = run_remove(d.path(), &["remove", "parse-test-skill", "-g", "-y"]);
-    assert_ok(&result);
+    assert_exit1(&result);
     assert_stdout_not_contains(&result, "error");
     assert_stdout_not_contains(&result, "unrecognized");
     // Global scope found nothing in the isolated home; the project skill is untouched.
-    assert_stdout_contains(&result, "No skills found");
+    assert_stdout_contains(&result, "No matching skills found for: parse-test-skill");
     assert!(skills_dir(d.path()).join("parse-test-skill").exists());
 }
 
@@ -2263,4 +2263,25 @@ fn resolve_skills_to_remove_prefers_exact_keys_and_sources() {
         ),
         vec!["lint".to_string(), "fmt".to_string()]
     );
+}
+
+#[test]
+fn reports_names_that_are_not_installed_removes_the_others_and_exits_1() {
+    let d = with_installed_skills();
+    let partial = run_remove(d.path(), &["remove", "skill-one", "skil-two", "-y"]);
+    assert_exit1(&partial);
+    assert_stdout_contains(&partial, "No matching skills found for: skil-two");
+    assert_stdout_contains(&partial, "Removed 1 skill");
+    assert!(!skills_dir(d.path()).join("skill-one").exists());
+    assert!(skills_dir(d.path()).join("skill-two").exists());
+
+    let none = run_remove(d.path(), &["remove", "skil-two", "-y"]);
+    assert_exit1(&none);
+    assert_stdout_contains(&none, "No matching skills found for: skil-two");
+
+    let empty_project = d.path().join("empty");
+    std::fs::create_dir_all(&empty_project).unwrap();
+    let empty = run_remove(&empty_project, &["remove", "skil-two", "-y"]);
+    assert_exit1(&empty);
+    assert_stdout_contains(&empty, "No matching skills found for: skil-two");
 }

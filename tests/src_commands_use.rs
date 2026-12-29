@@ -791,6 +791,15 @@ fn cli_fails_with_available_names_when_multiple_skills_have_no_selector() {
     );
     assert_stderr_contains(&result, "one");
     assert_stderr_contains(&result, "two");
+    assert_stderr_contains(&result, "--skill one");
+
+    // Values a shell could act on are left out of the example commands.
+    let odd = test_dir.path().join("my $(id) skills");
+    write_skill(&odd.join("skills").join("one"), "one", "One.");
+    write_skill(&odd.join("skills").join("two"), "two", "Two.");
+    let odd = odd.to_string_lossy().into_owned();
+    let result = run_cli(&["use", &odd], Some(test_dir.path()), None, None, None);
+    assert_stderr_contains(&result, "skills use <source> --skill one");
 }
 
 #[test]
@@ -1018,4 +1027,52 @@ fn cli_does_not_register_run_as_command_alias() {
     let src = test_dir.path().to_string_lossy().into_owned();
     let result = run_cli(&["run", &src], Some(test_dir.path()), None, None, None);
     assert_stdout_contains(&result, "Unknown command: run");
+}
+
+#[test]
+fn finds_the_program_behind_a_windows_cmd_shim() {
+    use skills::commands::use_::resolve_command_shim;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    // npm's shim for a script, and pnpm's for an .exe such as Claude Code's.
+    write_file(
+        &dir.join("codex.cmd"),
+        r#"IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+)
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\agent\cli.js" %*"#,
+    );
+    write_file(
+        &dir.join("claude.cmd"),
+        r#"@"%~dp0\node_modules\agent\claude.exe"   %*"#,
+    );
+    write_file(&dir.join("other.cmd"), "@echo off");
+    let package = dir.join("node_modules").join("agent");
+    let quoted = format!("\"{}\"", dir.display());
+    for path in [dir.as_os_str(), quoted.as_ref()] {
+        assert_eq!(
+            resolve_command_shim("codex", path),
+            (PathBuf::from("node"), vec![package.join("cli.js")])
+        );
+        assert_eq!(
+            resolve_command_shim("claude", path),
+            (package.join("claude.exe"), vec![])
+        );
+    }
+    let path = dir.as_os_str();
+    for command in ["other", "absent"] {
+        assert_eq!(
+            resolve_command_shim(command, path),
+            (PathBuf::from(command), vec![])
+        );
+    }
+    write_file(&dir.join("node.exe"), "");
+    assert_eq!(resolve_command_shim("codex", path).0, dir.join("node.exe"));
+    write_file(&dir.join("claude.exe"), "");
+    assert_eq!(
+        resolve_command_shim("claude", path),
+        (PathBuf::from("claude"), vec![])
+    );
 }

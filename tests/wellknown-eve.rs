@@ -583,6 +583,13 @@ fn keeps_locked_subagents_across_a_restricted_restore_and_the_next_update() {
     );
     assert_ok_both(&added);
     assert_eq!(lock_subagents(&f.project), ["research"]);
+    // An explicit subagent copy counts even when its agent is not auto-detected.
+    let checked = run(&f, &["check", "-p", "--json"]);
+    assert_ok_both(&checked);
+    assert_eq!(
+        parse_json_entries(&checked.stdout)[0]["status"],
+        "up_to_date"
+    );
     std::fs::remove_dir_all(f.project.join(format!(
         "agent{MAIN_SEPARATOR}subagents{MAIN_SEPARATOR}research"
     )))

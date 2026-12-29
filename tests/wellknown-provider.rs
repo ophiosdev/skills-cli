@@ -903,6 +903,7 @@ fn rejects_incomplete_legacy_skills_for_each_http_error_status() {
             "status={status} err={err:?}"
         );
         let normalized = skills::sources::wellknown::NormalizedWellKnownEntry {
+            source: None,
             name: "legacy-skill".into(),
             description: "Legacy skill.".into(),
             source_url: format!(
@@ -1786,3 +1787,46 @@ fn should_parse_direct_skill_md_url_as_well_known_no_more_direct_url_type() {
 // keep HashMap import used by future fixture maps without warnings
 #[allow(dead_code)]
 fn _unused(_: &HashMap<String, String>, _: &Path, _: HashSet<String>) {}
+
+fn make_tar_gz(entries: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut tar = Vec::new();
+    for (name, contents) in entries {
+        let mut header = tar::Header::new_ustar();
+        header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_mode(0o644);
+        header.set_size(contents.len() as u64);
+        header.set_cksum();
+        tar.extend_from_slice(header.as_bytes());
+        tar.extend_from_slice(contents.as_bytes());
+        tar.resize(tar.len().next_multiple_of(512), 0);
+    }
+    tar.resize(tar.len() + 1024, 0);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar).unwrap();
+    gz.finish().unwrap()
+}
+
+#[test]
+fn rejects_dot_prefixed_drives_and_colliding_paths_in_tar_gz_archives() {
+    let skill = (
+        "./SKILL.md",
+        "---\nname: archive-skill\ndescription: Archive skill.\n---\n",
+    );
+    for path in ["./C:/evil.txt", "././D:evil.txt"] {
+        let err = PROVIDER
+            .extract_tar_gz(&make_tar_gz(&[skill, (path, "evil")]))
+            .unwrap_err();
+        assert_eq!(err.code, "SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH", "{path}");
+    }
+    for (first, second, expected) in [
+        ("guide.md", "guide.md", "guide.md (duplicate archive entry)"),
+        ("Guide.md", "guide.md", "guide.md (collides with Guide.md)"),
+    ] {
+        let err = PROVIDER
+            .extract_tar_gz(&make_tar_gz(&[skill, (first, "first"), (second, "second")]))
+            .unwrap_err();
+        assert_eq!(err.code, "SKILLS_ARCHIVE_UNSAFE_PATH");
+        assert!(err.message.contains(expected), "{}", err.message);
+    }
+}

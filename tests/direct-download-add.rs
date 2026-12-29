@@ -649,6 +649,67 @@ fn installs_public_skills_without_downloading_a_hidden_internal_skill() {
     assert_healthy_only(&fx);
 }
 
+#[test]
+fn honors_include_internal_config_and_explicit_opt_out_for_well_known_sources() {
+    let fx = Fixture::new();
+    legacy_pack(&fx.server, true, false);
+    fx.server.set_text(
+        &format!("{PACK_BASE_PATH}/incomplete/references/README.md"),
+        200,
+        "reference",
+    );
+    let env = fx.env_extra(&[("INSTALL_INTERNAL_SKILLS", "")]);
+    write_file(
+        &fx.project.join("skills.config.yaml"),
+        "includeInternal: true\n",
+    );
+    let hidden = add_env(
+        &fx,
+        INSTALL_URL,
+        &["-l", "--skill", "incomplete", "--no-include-internal"],
+        &env,
+    );
+    assert_ok(&hidden);
+    assert!(hidden.stdout.contains("healthy"), "{}", hidden.stdout);
+    assert!(!hidden.stdout.contains("incomplete"), "{}", hidden.stdout);
+
+    assert_ok(&add_env(&fx, INSTALL_URL, &[], &env));
+    for name in ["healthy", "incomplete"] {
+        assert!(fx.installed_path(name).join("SKILL.md").exists(), "{name}");
+    }
+}
+
+#[test]
+fn rejects_a_duplicate_well_known_name_when_config_sets_duplicates_error() {
+    let fx = Fixture::new();
+    legacy_pack(&fx.server, false, true);
+    let entry = |name: &str| serde_json::json!({ "name": name, "description": "Skill.", "files": ["SKILL.md"] });
+    let index =
+        serde_json::json!({ "skills": [entry("healthy"), entry("another"), entry("healthy")] });
+    fx.server.set_text(
+        &format!("{PACK_BASE_PATH}/index.json"),
+        200,
+        &index.to_string(),
+    );
+    write_file(
+        &fx.project.join("skills.config.yaml"),
+        "duplicates: error\n",
+    );
+    let rejected = add(&fx, INSTALL_URL, &["--skill", "healthy"]);
+    assert_eq!(rejected.exit_code, 1);
+    let url = format!("{}{PACK_BASE_PATH}/healthy/SKILL.md", fx.server.base);
+    assert!(
+        out(&rejected).contains(&format!("healthy: {url}, {url}")),
+        "{}",
+        out(&rejected)
+    );
+    assert!(!fx.project.join(".agents").exists());
+    assert!(!fx.lock_path().exists());
+
+    assert_ok(&add(&fx, INSTALL_URL, &["--skill", "another"]));
+    assert!(fx.installed_path("another").join("SKILL.md").exists());
+}
+
 // --- upstream: --list ---------------------------------------------------------------
 
 #[test]
