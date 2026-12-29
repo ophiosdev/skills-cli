@@ -143,7 +143,15 @@ fn cli_env(fx: &Fixture, base: &str, opt_out: bool, sources: &[&str]) -> HashMap
             }
         }
     }
-    pairs.push(("GIT_CONFIG_COUNT".to_string(), prefixes.len().to_string()));
+    // These replace the shared test Git config, so keep its LF checkouts:
+    // pack hashes cover the exact bytes.
+    let last = prefixes.len();
+    pairs.push(("GIT_CONFIG_COUNT".to_string(), (last + 1).to_string()));
+    pairs.push((
+        format!("GIT_CONFIG_KEY_{last}"),
+        "core.autocrlf".to_string(),
+    ));
+    pairs.push((format!("GIT_CONFIG_VALUE_{last}"), "false".to_string()));
     for (i, prefix) in prefixes.iter().enumerate() {
         pairs.push((
             format!("GIT_CONFIG_KEY_{i}"),

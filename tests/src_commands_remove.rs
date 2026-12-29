@@ -2267,7 +2267,10 @@ fn resolve_skills_to_remove_prefers_exact_keys_and_sources() {
 
 #[test]
 fn reports_names_that_are_not_installed_removes_the_others_and_exits_1() {
-    let d = with_installed_skills();
+    let d = project();
+    for name in ["skill-one", "skill-two"] {
+        create_skill(&skills_dir(d.path()), name, "A test skill");
+    }
     let partial = run_remove(d.path(), &["remove", "skill-one", "skil-two", "-y"]);
     assert_exit1(&partial);
     assert_stdout_contains(&partial, "No matching skills found for: skil-two");
