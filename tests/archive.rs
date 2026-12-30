@@ -445,3 +445,67 @@ fn rejects_inconsistent_central_directory_metadata() {
     assert_eq!(err.code, "SKILLS_ARCHIVE_INVALID");
     assert!(err.message.contains("Invalid zip"), "{err:?}");
 }
+
+/// Set the "version made by" host of the nth central directory entry.
+fn set_host_system(archive: &mut [u8], entry: usize, host: u8) {
+    let offset = archive
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == 0x0201_4b50u32.to_le_bytes())
+        .nth(entry)
+        .unwrap()
+        .0;
+    archive[offset + 5] = host;
+}
+
+#[test]
+fn reads_unflagged_zip_names_as_utf8_only_when_a_unix_tool_wrote_valid_utf8() {
+    let mut archive = create_zip(&[
+        stored("demo/références/日本語.md".as_bytes(), b"x"),
+        stored(b"demo/latin-\x81.md", b"x"),
+        stored("demo/é.md".as_bytes(), b"x"),
+    ]);
+    set_host_system(&mut archive, 2, 0);
+    let files = read_zip_archive(&archive, &limits(10)).unwrap();
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["demo/références/日本語.md", "demo/latin-ü.md", "demo/├⌐.md"]
+    );
+}
+
+#[test]
+fn rejects_dot_prefixed_drives_and_colliding_deep_or_long_paths() {
+    let deep = format!("{}file.md", "a/".repeat(200));
+    let long = format!("demo/{}.md", "x".repeat(4200));
+    let cases: [(&[&str], &str); 10] = [
+        (&["./C:/evil.txt"], "C:/evil.txt"),
+        (&[".\\C:\\evil.txt"], "evil.txt"),
+        (&["././D:evil.txt"], "D:evil.txt"),
+        (&["./C:/"], "C:/"),
+        (
+            &["demo/guide.md", "demo/guide.md"],
+            "demo/guide.md (duplicate archive entry)",
+        ),
+        (
+            &["demo/Guide.md", "demo/guide.md"],
+            "demo/guide.md (collides with demo/Guide.md)",
+        ),
+        (
+            &["demo/guide", "demo/Guide/notes.md"],
+            "demo/Guide/notes.md (collides with demo/guide)",
+        ),
+        (
+            &["demo/Guide/notes.md", "demo/guide"],
+            "demo/guide (collides with demo/Guide/notes.md)",
+        ),
+        (&[&deep], "(path too deep)"),
+        (&[&long], "(path too long)"),
+    ];
+    for (paths, expected) in cases {
+        let entries: Vec<Entry<'_>> = paths.iter().map(|p| stored(p.as_bytes(), b"x")).collect();
+        let error = read_zip_archive(&create_zip(&entries), &limits(10)).unwrap_err();
+        assert_eq!(error.code, "SKILLS_ARCHIVE_UNSAFE_PATH", "{paths:?}");
+        assert!(error.message.contains(expected), "{}", error.message);
+    }
+}

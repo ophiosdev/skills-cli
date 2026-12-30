@@ -1495,7 +1495,7 @@ fn match_gitlab_generic_tree_path(pathname: &str) -> bool {
 }
 
 fn shorthand_like(input: &str) -> bool {
-    // ^([^/]+)\/([^/]+)(?:\/(.+)|@(.+))?$
+    // ^([^/]+)\/([^/]+)(?:\/(.*)|@(.+))?$
     let Some(slash) = input.find('/') else {
         return false;
     };
@@ -1503,14 +1503,20 @@ fn shorthand_like(input: &str) -> bool {
         return false;
     }
     let rest = &input[slash + 1..];
-    if rest.is_empty() {
+    !rest.is_empty() && !rest.starts_with('/')
+}
+
+/// scp-like SSH with any user, e.g. `org-123@github.com:owner/repo.git`.
+/// Mirrors `/^[^@/:]+@[^/:]+:/`.
+pub(crate) fn is_scp_like(input: &str) -> bool {
+    let Some((user, rest)) = input.split_once('@') else {
         return false;
-    }
-    let repo_end = rest.find(['/', '@']).unwrap_or(rest.len());
-    if repo_end == 0 {
-        return false;
-    }
-    repo_end == rest.len() || rest.len() > repo_end + 1
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or_default();
+    !user.is_empty()
+        && !user.contains(['/', ':'])
+        && !host.is_empty()
+        && rest[host.len()..].starts_with(':')
 }
 
 fn looks_like_git_source(input: &str) -> bool {
@@ -1520,6 +1526,7 @@ fn looks_like_git_source(input: &str) -> bool {
         || lower.starts_with("gitea:")
         || lower.starts_with("git@")
         || lower.starts_with("ssh://")
+        || is_scp_like(input)
     {
         return true;
     }
@@ -1733,7 +1740,7 @@ fn is_hosted_artifact_url(input: &str) -> bool {
     ) {
         return true;
     }
-    if host == "github.com" {
+    if matches!(host, "github.com" | "www.github.com") {
         // ^/[^/]+/[^/]+/(?:archive/|raw/|releases/(?:download/|latest/download/))
         let parts: Vec<&str> = parsed.pathname.split('/').collect();
         if parts.len() >= 4 && !parts[1].is_empty() && !parts[2].is_empty() {
@@ -1749,7 +1756,7 @@ fn is_hosted_artifact_url(input: &str) -> bool {
         // Raw segments keep `..` visible so tree-path validation can reject it.
         return split_web_url(input, true).is_some_and(|web| is_gitea_artifact_path(&web.segments));
     }
-    host == "gitlab.com"
+    matches!(host, "gitlab.com" | "www.gitlab.com")
         && (parsed.pathname.contains("/-/archive/") || parsed.pathname.contains("/-/raw/"))
 }
 
@@ -1865,7 +1872,7 @@ fn parse_ssh_tree_url(
     fragment_skill_filter: Option<&str>,
     configured_host: Option<&str>,
 ) -> Result<Option<ParsedSource>> {
-    // /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
+    // /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.*)?)$/
     let Some(rest) = input.strip_prefix("git@") else {
         return Ok(None);
     };
@@ -1890,7 +1897,11 @@ fn parse_ssh_tree_url(
         return Ok(None);
     }
     // Split before decoding, so `%2F` in the ref stays part of the ref.
-    let tree: Vec<String> = parts[3..].iter().map(|s| s.to_string()).collect();
+    let tree: Vec<String> = parts[3..]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     let (reference, subpath) = tree_ref_and_subpath(&tree)?;
     Ok(Some(build_parsed_source(
         SourceKind::Git,
@@ -2247,11 +2258,15 @@ pub fn parse_add_source_with_options(
     input: &str,
     options: &ParseSourceOptions,
 ) -> Result<ParsedSource> {
-    // ^(https?:\/\/[^#]+)#@(.*)$ with the `s` flag (case-sensitive scheme).
-    if input.starts_with("http://") || input.starts_with("https://") {
-        if let Some(hash) = input.find('#') {
-            if input[hash + 1..].starts_with('@') {
-                let prefix = &input[..hash];
+    // Bare domains take a selector too: ^([^#]+)#@(.*)$
+    if let Some(hash) = input.find('#').filter(|hash| *hash > 0) {
+        if input[hash + 1..].starts_with('@') {
+            let prefix = &input[..hash];
+            if input.starts_with("http://")
+                || input.starts_with("https://")
+                || (is_bare_domain(prefix)
+                    && !has_existing_local_target(input, options.cwd.as_deref()))
+            {
                 let selector = &input[hash + 2..];
                 let source = parse_source(prefix, options)?;
                 if source.kind == SourceKind::WellKnown {

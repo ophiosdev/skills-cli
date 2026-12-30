@@ -2,8 +2,10 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::sanitize::sanitize_metadata;
 use crate::utils::http;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 const DEFAULT_SEARCH_API_BASE: &str = "https://skills.sh";
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_EXACT_RESULTS: usize = 10;
 const MAX_FALLBACK_TERMS: usize = 6;
 const MAX_MERGED_RESULTS: usize = 25;
@@ -84,6 +86,14 @@ fn search_failed(detail: &str) -> Diagnostic {
 }
 
 pub fn fetch_search_matches(query: &str, owner: Option<&str>) -> Result<Vec<SearchSkill>> {
+    fetch_search_matches_within(query, owner, SEARCH_TIMEOUT)
+}
+
+fn fetch_search_matches_within(
+    query: &str,
+    owner: Option<&str>,
+    timeout: Duration,
+) -> Result<Vec<SearchSkill>> {
     let mut url = format!(
         "{}/api/search?q={}",
         get_search_api_base(),
@@ -93,7 +103,8 @@ pub fn fetch_search_matches(query: &str, owner: Option<&str>) -> Result<Vec<Sear
         url.push_str(&format!("&owner={}", form_encode(owner)));
     }
     // Avoid printing response bodies from JSON parse errors or proxy pages.
-    let response = http::get(&url).map_err(|_| search_failed("Search request failed"))?;
+    let response = http::get_with_timeout(&url, timeout)
+        .map_err(|_| search_failed("Search request failed"))?;
     if !(200..300).contains(&response.status) {
         return Err(search_failed(&format!("HTTP {}", response.status)));
     }
@@ -216,4 +227,41 @@ where
 
 pub fn search_ranked_skills(query: &str) -> Result<RankedSearchResult> {
     search_ranked_with(query, |term| fetch_search_matches(term, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// Only this test reads `SKILLS_API_URL` in the library's unit tests.
+    #[test]
+    fn times_out_when_the_server_stalls() {
+        for stalled_reply in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"skills\":[",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            std::env::set_var(
+                "SKILLS_API_URL",
+                format!("http://{}", listener.local_addr().unwrap()),
+            );
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(stalled_reply.as_bytes());
+                // Keep the connection open until the client gives up.
+                while stream.read(&mut request).is_ok_and(|n| n > 0) {}
+            });
+            let started = Instant::now();
+            let result = fetch_search_matches_within("next", None, Duration::from_millis(200));
+            std::env::remove_var("SKILLS_API_URL");
+            assert_eq!(result.unwrap_err().code, "SKILLS_SEARCH_FAILED");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            server.join().unwrap();
+        }
+    }
 }

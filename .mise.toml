@@ -9,7 +9,7 @@ arbitre = { version = "3", lazy = true }
 _.file = ".env"
 # Pinned upstream `skills` reference snapshot used by the alignment
 # harness (see PROCESS.md). Bump procedure lives there.
-SKILLS_TS_VERSION = "1.12.2"
+SKILLS_TS_VERSION = "1.13.1"
 # Repo + commit checked out in the local snapshot clone (SKILLS_SNAPSHOT_DIR).
 SKILLS_TS_REPO = "vercel-labs/skills"
 

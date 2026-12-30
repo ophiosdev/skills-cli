@@ -13,9 +13,9 @@ use crate::lock::local::{
 };
 use crate::skills::pipeline::{
     build_project_lock_entries, check_frozen_selection, clear_placement_side_channels,
-    fetch_sources, get_skill_source_path, install_fetched_select, project_placement,
-    release_source, rename_skill, set_create_missing_roots, FetchedSource, ResolvedSkills,
-    SourceRequest,
+    fetch_sources, get_skill_source_path, install_fetched_select, keep_locked_scope,
+    project_placement, release_source, rename_skill, set_create_missing_roots, FetchedSource,
+    ResolvedSkills, SourceRequest,
 };
 use crate::skills::relocation::{
     normalize_skill_path, resolve_skill_locations, DiscoveredSkillLocation, LockSkillLocation,
@@ -32,7 +32,7 @@ use crate::ui::prompts::{
     clack_log_error, clack_log_info, clack_log_message, clack_log_success, clack_log_warn,
 };
 use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -312,7 +312,9 @@ fn select_locked_skills(
             missing.push(lock_key.clone());
             continue;
         };
-        selected.push(rename_skill(skill, lock_key));
+        let skill = rename_skill(skill, lock_key);
+        keep_locked_scope(resolved, &skill, Some(entry));
+        selected.push(skill);
         if let Some(entry_path) = &entry.skill_path {
             if normalize_skill_path(entry_path) != normalize_skill_path(skill_path) {
                 relocated.push((lock_key.clone(), entry_path.clone(), skill_path.clone()));
@@ -517,6 +519,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
         .collect();
 
     let mut node_module_skills: Vec<String> = Vec::new();
+    let mut locked_dependencies: BTreeMap<String, String> = BTreeMap::new();
     let mut already_installed: Vec<String> = Vec::new();
     let mut modified_skills: Vec<String> = Vec::new();
     let mut failed_skills: Vec<String> = Vec::new();
@@ -525,6 +528,9 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
     for (skill_name, entry) in &skill_entries {
         if entry.source_type == "node_modules" {
             node_module_skills.push(skill_name.clone());
+            if entry.via.is_none() {
+                locked_dependencies.insert(skill_name.clone(), entry.source.clone());
+            }
             continue;
         }
         if !force {
@@ -952,6 +958,7 @@ pub fn run_install_from_lock(args: &[String]) -> Result<i32> {
             yes: true,
             copy: options.copy,
             dry_run,
+            locked_dependencies: Some(locked_dependencies),
             frozen_lockfile: frozen,
             cleanup: true,
             remote: true,

@@ -3,12 +3,13 @@ use crate::config::editor::{
     unset_config_value, ConfigScope,
 };
 use crate::config::loader::{
-    get_effective_config_value, get_raw_config_value, load_config_layers, read_config_file,
-    InternalLoadConfigOptions, LoadedConfigInternal,
+    commit_policy_from_config, get_effective_config_value, get_raw_config_value,
+    load_config_layers, read_config_file, InternalLoadConfigOptions, LoadedConfigInternal,
 };
 use crate::config::paths::{discover_config_file, get_global_config_path, get_local_config_path};
 use crate::config::schema::CONFIG_KEY_PATHS;
 use crate::diagnostics::{format_error, Diagnostic, Result};
+use crate::security::commit_policy::unverified_commit_age_warning;
 use crate::skills::sanitize::{sanitize_metadata, strip_terminal_escapes};
 use crate::ui::color::PC;
 use crate::utils::args::{parse_cli_args, throw_first_error, value_bool, ParseCliArgsOptions};
@@ -34,6 +35,8 @@ const DISPLAY_KEYS: &[&str] = &[
     "duplicates",
     "symlinks",
     "git.submodules",
+    "git.minimumAge",
+    "git.verifiedOnly",
     "agents.include",
     "agents.exclude",
     "agents.default",
@@ -441,6 +444,17 @@ fn handle_set(positionals: &[String], flags: &Flags, cwd: &Path) -> Result<i32> 
         value_to_display(&display_value),
         target.display()
     );
+    if key == "git.minimumAge" || key == "git.verifiedOnly" {
+        let parsed = read_config_file(&target, &scope.as_str().to_string(), Some(cwd))?;
+        let policy = commit_policy_from_config(&parsed.config);
+        if policy.minimum_age.unwrap_or(0) > 0 {
+            if policy.verified_only == Some(false) {
+                eprintln!("{}", format_error(&unverified_commit_age_warning()));
+            } else {
+                println!("GitHub verification is required because commit dates can be backdated. Check with `skills config get git.verifiedOnly`.");
+            }
+        }
+    }
     Ok(0)
 }
 
@@ -621,6 +635,34 @@ fn handle_validate(flags: &Flags, cwd: &Path) -> Result<i32> {
     Ok(if issues.is_empty() { 0 } else { 1 })
 }
 
+/// Run the editor through the shell like git does, so quoted editor paths and
+/// Windows `.cmd` launchers work. The target path travels outside the script
+/// (an argument on POSIX, an environment variable on Windows), so shell
+/// metacharacters in it are never expanded.
+#[cfg(not(windows))]
+fn editor_command(editor: &str, target: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("{editor} \"$@\""))
+        .arg(editor)
+        .arg(target);
+    command
+}
+
+#[cfg(windows)]
+fn editor_command(editor: &str, target: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+    let mut command = std::process::Command::new(shell);
+    command
+        .raw_arg(format!(
+            "/d /s /c \"{editor} \"%SKILLS_CONFIG_EDIT_PATH%\"\""
+        ))
+        .env("SKILLS_CONFIG_EDIT_PATH", target);
+    command
+}
+
 fn handle_edit(flags: &Flags, cwd: &Path) -> Result<i32> {
     let scope = resolve_scope(flags.local, flags.global)?;
     let target = resolve_write_path(scope, cwd);
@@ -642,12 +684,7 @@ fn handle_edit(flags: &Flags, cwd: &Path) -> Result<i32> {
                 "vi".to_string()
             }
         });
-    let mut parts = editor.split_whitespace();
-    let cmd = parts.next().unwrap_or("vi");
-    let args: Vec<&str> = parts.collect();
-    let status = std::process::Command::new(cmd)
-        .args(&args)
-        .arg(&target)
+    let status = editor_command(editor.trim(), &target)
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit())
@@ -671,7 +708,7 @@ fn handle_edit(flags: &Flags, cwd: &Path) -> Result<i32> {
 
 fn show_config_help() {
     println!(
-        "\n{} skills config [subcommand] [options]\n\nDescription:\n  View, edit, and validate skills CLI YAML configuration.\n  Write commands target local ({}) by default; pass {}, --global\n  to target global config ({}), mirroring {}.\n\nSubcommands:\n  list (default)            Show effective merged config with source origin\n  get <key>                 Print a single config value (dot-notation, e.g. agents.default)\n  set <key> <value...>      Set a config key (preserves YAML comments)\n  unset <key>               Remove a config key (preserves YAML comments)\n  edit                      Open config in $VISUAL / $EDITOR and validate on close\n  path                      Print resolved config file path(s)\n  init                      Create a commented starter config file\n  validate                  Validate config file(s) strictly (exits 1 on any warning or error)\n\nOptions:\n  -l, --local               Target local project config (./skills.config.yaml)\n  -g, --global              Target global user config (~/.config/skills/config.yaml)\n  --json                    Output as JSON (for list / get / path / validate)\n  --force                   Overwrite existing file (for init)\n  -h, --help                Show this help message\n\nKeys:\n  scope                     'project' | 'global' (global only)\n  telemetry                 true | false (global only)\n  mode                      'auto' | 'symlink' | 'copy'\n  lockfile                  true | false\n  gitignore                 'auto' | 'always' | false (true aliases 'auto')\n  audit                     true | false (global only)\n  audit.enabled             true | false (global only)\n  audit.exclude             <owner/repo | owner/repo@skill>... (global only)\n  fullDepth                 true | false\n  includeInternal           true | false\n  exclude                   <skill | glob>...\n  duplicates                'first' | 'error'\n  symlinks                  'follow' | 'reject'\n  git.submodules            'same-host' | 'all' (global only)\n  agents.include            <agent>...\n  agents.exclude            <agent>...\n  agents.default            <agent>...\n  wellKnown.maxIndexSize    <size> (e.g. '8MiB', '512KiB', or bytes; max 64MiB)\n\nExamples:\n  $ skills config\n  $ skills config set mode copy\n  $ skills config set -g scope global\n  $ skills config set agents.default claude-code codex\n  $ skills config set audit.exclude acme-org/internal-skills\n  $ skills config get agents.default\n  $ skills config edit\n  $ skills config validate\n",
+        "\n{} skills config [subcommand] [options]\n\nDescription:\n  View, edit, and validate skills CLI YAML configuration.\n  Write commands target local ({}) by default; pass {}, --global\n  to target global config ({}), mirroring {}.\n\nSubcommands:\n  list (default)            Show effective merged config with source origin\n  get <key>                 Print a single config value (dot-notation, e.g. agents.default)\n  set <key> <value...>      Set a config key (preserves YAML comments)\n  unset <key>               Remove a config key (preserves YAML comments)\n  edit                      Open config in $VISUAL / $EDITOR and validate on close\n  path                      Print resolved config file path(s)\n  init                      Create a commented starter config file\n  validate                  Validate config file(s) strictly (exits 1 on any warning or error)\n\nOptions:\n  -l, --local               Target local project config (./skills.config.yaml)\n  -g, --global              Target global user config (~/.config/skills/config.yaml)\n  --json                    Output as JSON (for list / get / path / validate)\n  --force                   Overwrite existing file (for init)\n  -h, --help                Show this help message\n\nKeys:\n  scope                     'project' | 'global' (global only)\n  telemetry                 true | false (global only)\n  mode                      'auto' | 'symlink' | 'copy'\n  lockfile                  true | false\n  gitignore                 'auto' | 'always' | false (true aliases 'auto')\n  audit                     true | false (global only)\n  audit.enabled             true | false (global only)\n  audit.exclude             <owner/repo | owner/repo@skill>... (global only)\n  fullDepth                 true | false\n  includeInternal           true | false\n  exclude                   <skill | glob>...\n  duplicates                'first' | 'error'\n  symlinks                  'follow' | 'reject'\n  git.submodules            'same-host' | 'all' (global only)\n  git.minimumAge            Whole minutes, enables verification when positive (global only)\n  git.verifiedOnly          Require GitHub-verified commits (global only)\n  agents.include            <agent>...\n  agents.exclude            <agent>...\n  agents.default            <agent>...\n  wellKnown.maxIndexSize    <size> (e.g. '8MiB', '512KiB', or bytes; max 64MiB)\n\nExamples:\n  $ skills config\n  $ skills config set mode copy\n  $ skills config set -g scope global\n  $ skills config set agents.default claude-code codex\n  $ skills config set audit.exclude acme-org/internal-skills\n  $ skills config get agents.default\n  $ skills config edit\n  $ skills config validate\n",
         PC.bold("Usage:"),
         PC.cyan("./skills.config.yaml"),
         PC.cyan("-g"),

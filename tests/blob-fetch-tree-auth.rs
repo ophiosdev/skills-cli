@@ -1057,6 +1057,32 @@ fn fetch_tree_skill_frontmatters_ghe_skips_raw_and_caps_api() {
 }
 
 #[test]
+fn reads_any_tree_file_at_its_blob_sha_using_the_blob_api_when_the_raw_copy_is_stale() {
+    let current = r#"{"name":"demo"}"#;
+    let sha = git_blob_sha_of(current);
+    let api = {
+        let sha = sha.clone();
+        Server::routes_with(move |req| {
+            req.path
+                .ends_with(&format!("/repos/org/repo/git/blobs/{sha}"))
+                .then(|| blob_resp(current))
+        })
+    };
+    let raw = Server::routes();
+    let _guard = env_guard(&frontmatter_env(&api.base, &raw.base, &[]));
+    skills::sources::blob::reset_repo_tree_auth_state();
+    let read = || skills::sources::blob::fetch_tree_file("org/repo", "main", "a/plugin.json", &sha);
+
+    raw.set_text("/org/repo/main/a/plugin.json", 200, current);
+    assert_eq!(read().as_deref(), Some(current));
+    assert!(api.recorded().is_empty());
+
+    raw.set_text("/org/repo/main/a/plugin.json", 200, r#"{"name":"old"}"#);
+    assert_eq!(read().as_deref(), Some(current));
+    assert_eq!(api.recorded().len(), 1);
+}
+
+#[test]
 fn truncated_head_falls_back_without_trying_a_different_branch() {
     let mut truncated: serde_json::Value = serde_json::from_str(&sample_tree_json()).unwrap();
     truncated["truncated"] = serde_json::Value::Bool(true);

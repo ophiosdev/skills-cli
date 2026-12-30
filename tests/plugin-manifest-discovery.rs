@@ -418,3 +418,50 @@ fn does_not_discover_undeclared_siblings() {
     );
     assert_eq!(names(d.path()), ["declared-skill"]);
 }
+
+#[test]
+fn resolves_a_bare_plugin_name_under_plugin_root() {
+    let d = tempfile::tempdir().unwrap();
+    manifest(
+        d.path(),
+        "marketplace.json",
+        r#"{"metadata":{"pluginRoot":"./plugins"},"plugins":[{"name":"my-plugin","source":"my-plugin","skills":["./skills/review"]}]}"#,
+    );
+    // A standard skill prevents recursive fallback from masking a skipped plugin.
+    skill(d.path(), "skills/base", "base", "Test");
+    skill(
+        d.path(),
+        "plugins/my-plugin/skills/review",
+        "review",
+        "Test",
+    );
+    let found = discover_skills(d.path(), None, &Default::default()).unwrap();
+    let review = found.iter().find(|s| s.name == "review").unwrap();
+    assert_eq!(review.plugin_names, ["my-plugin"]);
+}
+
+#[test]
+fn discovers_and_groups_a_skill_declared_as_a_single_path_string() {
+    let d = tempfile::tempdir().unwrap();
+    manifest(
+        d.path(),
+        "plugin.json",
+        r#"{"name":"string-plugin","skills":"./custom-skills/declared-skill"}"#,
+    );
+    skill(
+        d.path(),
+        "custom-skills/declared-skill",
+        "declared-skill",
+        "Declared as a string",
+    );
+    skill(
+        d.path(),
+        "skills/standard",
+        "standard-skill",
+        "Standard location",
+    );
+    assert_eq!(names(d.path()), ["declared-skill", "standard-skill"]);
+    let found = discover_skills(d.path(), None, &Default::default()).unwrap();
+    let declared = found.iter().find(|s| s.name == "declared-skill").unwrap();
+    assert_eq!(declared.plugin_names, ["string-plugin"]);
+}

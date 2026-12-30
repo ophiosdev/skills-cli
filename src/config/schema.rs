@@ -21,7 +21,7 @@ pub const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
 pub const AUDIT_SUBKEYS: &[&str] = &["enabled", "exclude"];
 pub const AGENTS_SUBKEYS: &[&str] = &["include", "exclude", "default"];
 pub const WELL_KNOWN_SUBKEYS: &[&str] = &["maxIndexSize"];
-pub const GIT_SUBKEYS: &[&str] = &["submodules"];
+pub const GIT_SUBKEYS: &[&str] = &["submodules", "minimumAge", "verifiedOnly"];
 pub const CONFIG_KEY_PATHS: &[&str] = &[
     "scope",
     "mode",
@@ -40,6 +40,8 @@ pub const CONFIG_KEY_PATHS: &[&str] = &[
     "agents.default",
     "wellKnown.maxIndexSize",
     "git.submodules",
+    "git.minimumAge",
+    "git.verifiedOnly",
 ];
 
 pub type ConfigKeyPath = String;
@@ -151,6 +153,25 @@ fn validate_agent_array(
         return None;
     }
     Some(dedupe(list))
+}
+
+pub(crate) const MINIMUM_AGE_EXPECTED: &str = "a non-negative integer in minutes";
+/// JavaScript `Number.MAX_SAFE_INTEGER`.
+pub(crate) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// Whole minutes within JavaScript's safe integer range (`60.0` counts as 60).
+fn parse_minimum_age_value(value: &Value) -> Option<u64> {
+    let minutes = match value.as_u64() {
+        Some(minutes) => minutes,
+        None => {
+            let float = value.as_f64()?;
+            if float < 0.0 || float.fract() != 0.0 || float > MAX_SAFE_INTEGER as f64 {
+                return None;
+            }
+            float as u64
+        }
+    };
+    (minutes <= MAX_SAFE_INTEGER).then_some(minutes)
 }
 
 /// Parse a well-known index size exactly like `parseWellKnownMaxIndexBytes`.
@@ -513,7 +534,27 @@ pub fn validate_raw_config(
                             ));
                             continue;
                         }
-                        if matches!(sub_value.as_str(), Some("same-host") | Some("all")) {
+                        if sub_key == "minimumAge" {
+                            if let Some(minutes) = parse_minimum_age_value(sub_value) {
+                                out.insert(sub_key.clone(), minutes.into());
+                            } else {
+                                warnings.push(invalid_value(
+                                    path,
+                                    "git.minimumAge",
+                                    MINIMUM_AGE_EXPECTED,
+                                ));
+                            }
+                        } else if sub_key == "verifiedOnly" {
+                            if sub_value.is_boolean() {
+                                out.insert(sub_key.clone(), sub_value.clone());
+                            } else {
+                                warnings.push(invalid_value(
+                                    path,
+                                    "git.verifiedOnly",
+                                    "true or false",
+                                ));
+                            }
+                        } else if matches!(sub_value.as_str(), Some("same-host") | Some("all")) {
                             out.insert(sub_key.clone(), sub_value.clone());
                         } else {
                             warnings.push(invalid_value(

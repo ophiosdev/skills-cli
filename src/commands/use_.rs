@@ -1,7 +1,8 @@
 use crate::agents::definitions::{agent_display_name, get_agent};
 use crate::agents::installer::{copy_directory, sanitize_name};
 use crate::diagnostics::Diagnostic as Diag;
-use crate::diagnostics::Result;
+use crate::diagnostics::{is_safe_unquoted_arg, Result};
+use crate::security::commit_policy::{check_commit_policy, commit_policy};
 use crate::skills::discovery::{
     discover_skills, filter_skills, find_skill_md_file, get_skill_display_name,
     DiscoverSkillsOptions,
@@ -150,7 +151,17 @@ fn ambiguous_skill_diag(query: &str) -> Diag {
     )
 }
 
-fn multiple_skills_diag(names: &[String]) -> Diag {
+fn multiple_skills_diag(names: &[String], source: &str) -> Diag {
+    let source = if is_safe_unquoted_arg(source) {
+        source
+    } else {
+        "<source>"
+    };
+    let example = names
+        .first()
+        .map(String::as_str)
+        .filter(|name| is_safe_unquoted_arg(name))
+        .unwrap_or("<skill>");
     diag(
         "SKILLS_MULTIPLE_SKILLS_IN_SOURCE",
         format!(
@@ -162,6 +173,9 @@ fn multiple_skills_diag(names: &[String]) -> Diag {
                 .join("\n")
         ),
     )
+    .with_fix(format!(
+        "Examples:\n  skills use {source}@{example}\n  skills use {source} --skill {example}"
+    ))
 }
 
 fn unsupported_agent_diag(agent: AgentType) -> Diag {
@@ -274,11 +288,78 @@ pub fn materialize_use_skill(skill: &UseSkill) -> Result<MaterializedUseSkill> {
     })
 }
 
+/// The program behind an npm or pnpm shim (`"%~dp0\\..." %*` or `"%dp0%\\..." %*`).
+fn shim_target(script: &str) -> Option<&str> {
+    script.split('"').enumerate().find_map(|(index, quoted)| {
+        let target = quoted
+            .strip_prefix("%~dp0\\")
+            .or_else(|| quoted.strip_prefix("%dp0%\\"))
+            .filter(|target| !target.is_empty())?;
+        let rest = script.split('"').nth(index + 1)?;
+        let args = rest.trim_start();
+        (args.len() < rest.len() && args.starts_with("%*")).then_some(target)
+    })
+}
+
+/// npm and pnpm install CLIs on Windows as `<command>.cmd` shims, which only
+/// cmd.exe can run. It would cut the prompt at its first line break, so find the
+/// program behind the shim on `path` and start that directly.
+pub fn resolve_command_shim(command: &str, path: &std::ffi::OsStr) -> (PathBuf, Vec<PathBuf>) {
+    let unresolved = (PathBuf::from(command), Vec::new());
+    let find_on_path = |file: &str| {
+        std::env::split_paths(path)
+            .filter_map(|dir| {
+                let dir = dir.to_string_lossy().trim_matches('"').to_string();
+                (!dir.is_empty()).then(|| Path::new(&dir).join(file))
+            })
+            .find(|candidate| candidate.is_file())
+    };
+    // An .exe is found without help.
+    if find_on_path(&format!("{command}.exe")).is_some() {
+        return unresolved;
+    }
+    let Some(shim) = find_on_path(&format!("{command}.cmd")) else {
+        return unresolved;
+    };
+    let Ok(script) = std::fs::read_to_string(&shim) else {
+        return unresolved;
+    };
+    let (Some(target), Some(dir)) = (shim_target(&script), shim.parent()) else {
+        return unresolved;
+    };
+    let program = target
+        .split(['/', '\\'])
+        .fold(dir.to_path_buf(), |path, part| path.join(part));
+    if program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return (program, Vec::new());
+    }
+    if !script.contains("\\node.exe\"") {
+        return unresolved;
+    }
+    // Shims for Node.js scripts look for a node.exe next to them first.
+    let local_node = dir.join("node.exe");
+    let node = if local_node.is_file() {
+        local_node
+    } else {
+        PathBuf::from("node")
+    };
+    (node, vec![program])
+}
+
 pub fn launch_agent_interactively(agent: AgentType, prompt: &str) -> Result<i32> {
     let command = get_agent(agent)
         .and_then(|c| c.use_command)
         .ok_or_else(|| unsupported_agent_diag(agent))?;
-    let mut child = std::process::Command::new(&command)
+    let (program, args) = if cfg!(windows) {
+        resolve_command_shim(&command, &std::env::var_os("PATH").unwrap_or_default())
+    } else {
+        (PathBuf::from(&command), Vec::new())
+    };
+    let mut child = std::process::Command::new(program)
+        .args(args)
         .arg(prompt)
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
@@ -306,7 +387,7 @@ pub fn launch_agent_interactively(agent: AgentType, prompt: &str) -> Result<i32>
 // Skill resolution
 // ---------------------------------------------------------------------------
 
-fn pick_disk_skill(skills: Vec<Skill>, selector: &Option<String>, _source: &str) -> Result<Skill> {
+fn pick_disk_skill(skills: Vec<Skill>, selector: &Option<String>, source: &str) -> Result<Skill> {
     if skills.is_empty() {
         return Err(diag(
             "SKILLS_NO_VALID_SKILLS",
@@ -323,7 +404,7 @@ fn pick_disk_skill(skills: Vec<Skill>, selector: &Option<String>, _source: &str)
                     .expect("len checked to have exactly one skill"))
             } else {
                 let names: Vec<String> = skills.iter().map(get_skill_display_name).collect();
-                Err(multiple_skills_diag(&names))
+                Err(multiple_skills_diag(&names, source))
             }
         }
         Some(query) => {
@@ -509,7 +590,7 @@ fn resolve_use_skill(
                     if entries.len() == 1 {
                         entries[0].clone()
                     } else {
-                        return Err(multiple_skills_diag(&names));
+                        return Err(multiple_skills_diag(&names, source));
                     }
                 }
                 Some(query) => {
@@ -616,7 +697,8 @@ fn resolve_use_skill(
         )?;
         selected_skill = Some(pick_disk_skill(skills, &selector, source)?);
     } else {
-        let owner_repo = if parsed.kind == SourceKind::Github && !full_depth {
+        let policy = commit_policy();
+        let owner_repo = if parsed.kind == SourceKind::Github && !full_depth && policy.is_none() {
             get_owner_repo(&parsed)
         } else {
             None
@@ -655,7 +737,7 @@ fn resolve_use_skill(
                     } else {
                         let names: Vec<String> =
                             blob_skills.iter().map(|s| s.name.clone()).collect();
-                        return Err(multiple_skills_diag(&names));
+                        return Err(multiple_skills_diag(&names, source));
                     }
                 }
                 Some(query) => {
@@ -720,6 +802,9 @@ fn resolve_use_skill(
                 &crate::sources::git::CloneOptions::default(),
             )?;
             cleanup_dirs.push(cloned.clone());
+            if let Some(policy) = &policy {
+                check_commit_policy(&cloned, &parsed.url, policy)?;
+            }
             crate::sources::git::fetch_submodules(&cloned, None, true);
             let skills = discover_skills(&cloned, parsed.subpath.as_deref(), &discover_opts)?;
             selected_skill = Some(pick_disk_skill(skills, &selector, source)?);

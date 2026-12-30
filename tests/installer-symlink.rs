@@ -670,3 +670,29 @@ fn skips_astrbot_blob_install_into_bare_data_even_when_astrbot_root_is_set() {
     assert_skip(AgentType::Astrbot, &project, true);
     assert_no_data_skill(&project, skill_name);
 }
+
+#[test]
+fn fails_when_the_source_directory_contains_the_install_directory() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("SKILL.md"),
+        "---\nname: root-skill\ndescription: test\n---\n",
+    )
+    .unwrap();
+    for mode in [InstallMode::Symlink, InstallMode::Copy] {
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            let options = InstallOptions {
+                mode: Some(mode),
+                ..opts(root.path(), true)
+            };
+            let error = install_skill_for_agent(&skill("root-skill", root.path()), agent, &options)
+                .unwrap_err();
+            assert!(
+                error.message.contains("contains the install directory"),
+                "{}",
+                error.message
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}

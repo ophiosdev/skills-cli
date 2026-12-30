@@ -119,6 +119,18 @@ impl Fx {
         .unwrap()
     }
 
+    /// Set the global Git age policy (`verified_only: None` leaves it unset).
+    fn set_age(&mut self, minutes: u64, verified_only: Option<bool>) {
+        let path = self.root_path.join("config.yaml");
+        let mut git = serde_json::json!({ "minimumAge": minutes });
+        if let Some(verified_only) = verified_only {
+            git["verifiedOnly"] = verified_only.into();
+        }
+        write_file(&path, &serde_json::json!({ "git": git }).to_string());
+        self.env
+            .insert("SKILLS_CONFIG".into(), path.to_string_lossy().into_owned());
+    }
+
     fn clear_install(&self) {
         let _ = fs::remove_dir_all(self.project.join(".agents"));
     }
@@ -282,6 +294,123 @@ fn updates_a_proxy_hosted_gitea_tree_install_from_its_complete_locked_url() {
     .contains("v2"));
 }
 
+fn output(result: &CliResult) -> String {
+    format!("{}{}", result.stdout, result.stderr)
+}
+
+#[test]
+fn requires_verification_by_default_and_warns_when_explicitly_disabled() {
+    let mut fx = Fx::new();
+    fx.publish1("unsigned");
+    fx.set_age(60, None);
+    let blocked = fx.add();
+    assert_eq!(blocked.exit_code, 1);
+    assert!(output(&blocked).contains("SKILLS_VERIFICATION_UNSUPPORTED"));
+    assert!(!fx.lock_path().exists());
+    fx.set_age(60, Some(false));
+    let fallback = output(&fx.add());
+    assert!(
+        fallback.contains("SKILLS_UNVERIFIED_COMMIT_AGE"),
+        "{fallback}"
+    );
+    assert!(fallback.contains("SKILLS_COMMIT_AGE_BLOCKED"), "{fallback}");
+}
+
+#[test]
+fn checks_the_resolved_commit_before_adding_restoring_or_updating_a_git_skill() {
+    let mut fx = Fx::new();
+    let alpha = fx.project.join(".agents").join("skills").join("alpha");
+    let v1 = fx.publish1("v1");
+    fx.set_age(1440, Some(false));
+    let blocked = fx.add();
+    assert_eq!(blocked.exit_code, 1);
+    assert!(output(&blocked).contains("SKILLS_COMMIT_AGE_BLOCKED"));
+    assert!(!fx.lock_path().exists());
+    assert!(!alpha.exists());
+
+    fx.set_age(0, Some(false));
+    assert_ok(&fx.add());
+    fx.publish1("v2");
+    fx.set_age(1440, Some(false));
+    let update = fx.cli(&["update", "-y", "--json"]);
+    assert_eq!(update.exit_code, 1);
+    let rows: serde_json::Value = serde_json::from_str(&update.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["status"], "failed");
+    assert!(rows[0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("SKILLS_COMMIT_AGE_BLOCKED"));
+    assert!(fx.installed_body("alpha").contains("v1"));
+    assert_eq!(fx.lock_entry("alpha")["commit"].as_str(), Some(v1.as_str()));
+
+    // A read-only check still reports the update.
+    let check = output(&fx.cli(&["check"]));
+    assert!(!check.contains("SKILLS_COMMIT_AGE_BLOCKED"), "{check}");
+    assert!(check.contains("alpha"), "{check}");
+
+    fx.clear_install();
+    let restore = fx.cli(&["install", "--frozen-lockfile"]);
+    assert_eq!(restore.exit_code, 1);
+    assert!(output(&restore).contains("1440 minutes"));
+    assert!(!alpha.exists());
+}
+
+#[test]
+fn restores_an_old_pin_even_when_the_branch_tip_is_too_recent_to_use() {
+    let mut fx = Fx::new();
+    write_file(
+        &fx.repo.join("skills").join("alpha").join("SKILL.md"),
+        "---\nname: alpha\ndescription: alpha\n---\nold pin\n",
+    );
+    fx.git(&["add", "."]);
+    assert!(Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["commit", "-q", "-m", "old pin"])
+        .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+        .current_dir(&fx.repo)
+        .status()
+        .unwrap()
+        .success());
+    fx.set_age(10_080, Some(false));
+    assert_ok(&fx.add());
+    fx.publish1("recent tip");
+    let used = fx.cli(&["use", SOURCE, "--skill", "alpha"]);
+    assert_eq!(used.exit_code, 1);
+    assert!(
+        used.stderr.contains("SKILLS_COMMIT_AGE_BLOCKED"),
+        "{}",
+        used.stderr
+    );
+
+    fx.clear_install();
+    assert_ok(&fx.cli(&["install", "--frozen-lockfile"]));
+    assert!(fx.installed_body("alpha").contains("old pin"));
+}
+
+#[test]
+fn only_backfills_a_missing_commit_when_the_policy_allows_it() {
+    let mut fx = Fx::new();
+    let commit = fx.publish1("v1");
+    assert_ok(&fx.add());
+    let mut lock = fx.read_lock();
+    delete_commits(&mut lock);
+    write_file(&fx.lock_path(), &lock.to_string());
+
+    fx.set_age(60, Some(false));
+    let skipped = fx.cli(&["install"]);
+    assert_ok(&skipped);
+    assert!(output(&skipped).contains("SKILLS_COMMIT_AGE_BLOCKED"));
+    assert!(fx.lock_entry("alpha").get("commit").is_none());
+
+    fx.set_age(0, None);
+    assert_ok(&fx.cli(&["install"]));
+    assert_eq!(
+        fx.lock_entry("alpha")["commit"].as_str(),
+        Some(commit.as_str())
+    );
+}
+
 #[test]
 fn pins_an_older_lock_entry_without_a_commit_on_update() {
     let fx = Fx::new();
@@ -303,6 +432,34 @@ fn does_not_backfill_a_commit_when_restore_skips_the_locked_skill_directory() {
 
     assert_eq!(fx.cli(&["update", "-p", "-y"]).exit_code, 0);
     assert_eq!(fs::read_to_string(fx.lock_path()).unwrap(), before);
+}
+
+#[test]
+fn pins_the_locked_folder_when_a_github_project_lock_also_records_a_clone_url() {
+    let mut fx = Fx::new();
+    fx.publish1("nested");
+    assert_eq!(fx.add().exit_code, 0);
+    write_file(
+        &fx.repo.join("SKILL.md"),
+        "---\nname: alpha\ndescription: root\n---\nroot\n",
+    );
+    fx.git(&["add", "."]);
+    fx.git(&["commit", "-q", "-m", "Add another alpha at the root"]);
+    let url = "https://github.com/owner/skills.git";
+    let mut lock = fx.read_lock();
+    delete_commits(&mut lock);
+    let alpha = &mut lock["skills"]["alpha"];
+    alpha["sourceType"] = "github".into();
+    alpha["source"] = "owner/skills".into();
+    alpha["sourceUrl"] = url.into();
+    fx.env.insert("GIT_CONFIG_VALUE_0".into(), url.into());
+    write_file(&fx.lock_path(), &lock.to_string());
+
+    assert_ok(&fx.cli(&["install", "-a", "universal"]));
+    assert_eq!(
+        fx.lock_entry("alpha")["commit"].as_str(),
+        Some(fx.git(&["rev-parse", "HEAD"]).as_str())
+    );
 }
 
 #[test]

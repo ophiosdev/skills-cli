@@ -24,6 +24,7 @@ use crate::ui::prompts::{
     prompt_confirm, prompt_read_key, with_quiet_output, ClackSpinner, Key,
 };
 use crate::utils::args::{value_bool, value_list, verify_cli_args, ParseCliArgsOptions};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -814,17 +815,34 @@ fn json_fail_plain(message: &str, json: &Option<JsonEntries>) -> Diagnostic {
     Diagnostic::new("", message.to_string())
 }
 
+/// `skills remove`: exit code 1 when a named skill is not installed, even if
+/// the other named skills were removed.
+pub fn run_remove(skill_names: &[String], options: &RemoveOptions) -> Result<i32> {
+    let missing = Cell::new(false);
+    remove_command_reporting(skill_names, options, &missing)?;
+    Ok(i32::from(missing.get()))
+}
+
 pub fn remove_command(
     skill_names: &[String],
     options: &RemoveOptions,
 ) -> Result<Vec<RemoveSkillResult>> {
+    remove_command_reporting(skill_names, options, &Cell::new(false))
+}
+
+fn remove_command_reporting(
+    skill_names: &[String],
+    options: &RemoveOptions,
+    missing: &Cell<bool>,
+) -> Result<Vec<RemoveSkillResult>> {
     if !options.json {
-        return remove_command_inner(skill_names, options, None);
+        return remove_command_inner(skill_names, options, None, missing);
     }
     // JSON mode: stdout carries one JSON array; progress and errors go to stderr.
     let json: JsonEntries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let result =
-        with_quiet_output(|| remove_command_inner(skill_names, options, Some(json.clone())));
+    let result = with_quiet_output(|| {
+        remove_command_inner(skill_names, options, Some(json.clone()), missing)
+    });
     let entries = json.borrow();
     println!(
         "{}",
@@ -848,13 +866,16 @@ fn remove_command_inner(
     skill_names: &[String],
     options: &RemoveOptions,
     json: Option<JsonEntries>,
+    missing: &Cell<bool>,
 ) -> Result<Vec<RemoveSkillResult>> {
     if options.quiet && !is_quiet() {
-        return with_quiet_output(|| remove_command_inner(skill_names, options, json.clone()));
+        return with_quiet_output(|| {
+            remove_command_inner(skill_names, options, json.clone(), missing)
+        });
     }
     if !crate::ui::prompts::is_in_clack_flow() {
         return crate::ui::prompts::with_clack_warnings(|| {
-            remove_command_inner(skill_names, options, json.clone())
+            remove_command_inner(skill_names, options, json.clone(), missing)
         });
     }
 
@@ -969,33 +990,30 @@ fn remove_command_inner(
         )
     };
 
+    let missing_skills: Vec<&String> = named_skills
+        .iter()
+        .filter(|name| {
+            resolve_skills_to_remove(
+                std::slice::from_ref(name),
+                &installed_skills,
+                &lock_keys,
+                &source_by_key,
+            )
+            .is_empty()
+        })
+        .collect();
     if let Some(entries) = &json {
-        if !opts.all {
-            for name in &skill_names_vec {
-                if !resolve_skills_to_remove(
-                    std::slice::from_ref(name),
-                    &installed_skills,
-                    &lock_keys,
-                    &source_by_key,
-                )
-                .is_empty()
-                {
-                    continue;
-                }
-                entries.borrow_mut().push(serde_json::json!({
-                    "name": name,
-                    "status": "not_found",
-                    "error": format!("No matching skills found for: {name}"),
-                    "code": "SKILLS_NO_MATCHING_SKILLS",
-                }));
-            }
+        for name in &missing_skills {
+            entries.borrow_mut().push(serde_json::json!({
+                "name": name,
+                "status": "not_found",
+                "error": format!("No matching skills found for: {name}"),
+                "code": "SKILLS_NO_MATCHING_SKILLS",
+            }));
         }
     }
 
-    if installed_skills.is_empty()
-        && resolved_requested.is_empty()
-        && !(opts.quiet && !named_skills.is_empty())
-    {
+    if installed_skills.is_empty() && resolved_requested.is_empty() && named_skills.is_empty() {
         out_outro_line(&PC.yellow("No skills found to remove."));
         return Ok(Vec::new());
     }
@@ -1059,15 +1077,16 @@ fn remove_command_inner(
             }
         }
     } else if !skill_names_vec.is_empty() {
-        if selected_skills.is_empty() {
+        if !missing_skills.is_empty() {
+            missing.set(true);
+            let names: Vec<&str> = missing_skills.iter().map(|name| name.as_str()).collect();
             let diag = Diagnostic::new(
                 "SKILLS_NO_MATCHING_SKILLS",
-                format!(
-                    "No matching skills found for: {}",
-                    skill_names_vec.join(", ")
-                ),
+                format!("No matching skills found for: {}", names.join(", ")),
             );
             out_error_line(&format_error(&diag));
+        }
+        if selected_skills.is_empty() {
             return Ok(Vec::new());
         }
     } else {

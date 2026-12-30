@@ -2,7 +2,9 @@ use crate::agents::definitions::{
     get_agent_ids, get_agent_skills_dir_map, get_all_subagent_skills_dirs,
 };
 use crate::agents::installer::{get_canonical_path, get_install_path, InstallOptions};
-use crate::lock::local::{compute_skill_folder_hash, read_local_lock, LocalSkillLockEntry};
+use crate::lock::local::{
+    compute_skill_file_hash, compute_skill_folder_hash, read_local_lock, LocalSkillLockEntry,
+};
 use crate::skills::hash::is_excluded;
 use crate::skills::sanitize::sanitize_name;
 use crate::sources::git::{
@@ -82,8 +84,13 @@ fn try_realpath(target: &Path) -> Option<PathBuf> {
 }
 
 /// Compare exact bytes and modes; lock hashes normalize or omit some content.
+/// With `skill_file_name`, the installed copy must hold only that file.
 /// Err mirrors a throwing lstat/readdir in upstream (caught by the caller).
-fn matches_installed_copy(reference_dir: &Path, installed_dir: &Path) -> Result<bool, ()> {
+fn matches_installed_copy(
+    reference_dir: &Path,
+    installed_dir: &Path,
+    skill_file_name: Option<&str>,
+) -> Result<bool, ()> {
     let mode = |path: &Path| -> Result<u32, ()> {
         fs::symlink_metadata(path)
             .map(|m| file_mode(&m))
@@ -109,7 +116,10 @@ fn matches_installed_copy(reference_dir: &Path, installed_dir: &Path) -> Result<
     };
     let source_entries: Vec<(String, bool, bool)> = read_entries(reference_dir)?
         .into_iter()
-        .filter(|(name, is_dir, _)| !is_excluded(name, *is_dir))
+        .filter(|(name, is_dir, _)| match skill_file_name {
+            Some(file) => name == file,
+            None => !is_excluded(name, *is_dir),
+        })
         .collect();
     let installed_entries = read_entries(installed_dir)?;
     if source_entries.len() != installed_entries.len() {
@@ -128,8 +138,8 @@ fn matches_installed_copy(reference_dir: &Path, installed_dir: &Path) -> Result<
         let installed_path = installed_dir.join(entry_name);
         let source_stats = fs::symlink_metadata(&source_path).map_err(|_| ())?;
         let installed_stats = fs::symlink_metadata(&installed_path).map_err(|_| ())?;
-        if source_stats.is_dir() && installed_stats.is_dir() {
-            if !matches_installed_copy(&source_path, &installed_path)? {
+        if skill_file_name.is_none() && source_stats.is_dir() && installed_stats.is_dir() {
+            if !matches_installed_copy(&source_path, &installed_path, None)? {
                 return Ok(false);
             }
         } else if source_stats.is_file() && installed_stats.is_file() {
@@ -209,6 +219,7 @@ fn lock_fields_match(a: &LocalSkillLockEntry, b: &LocalSkillLockEntry) -> bool {
         && a.skill_path == b.skill_path
         && a.skill_name == b.skill_name
         && a.computed_hash == b.computed_hash
+        && a.computed_hash_scope == b.computed_hash_scope
         && a.commit == b.commit
 }
 
@@ -322,10 +333,29 @@ fn prune_verify_inner(
     let reference_is_dir = fs::symlink_metadata(&reference_dir)
         .map(|m| m.is_dir())
         .map_err(|_| ())?;
-    let reference_hash = compute_skill_folder_hash(&reference_dir).map_err(|_| ())?;
+    let skill_file_name = Path::new(skill_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|_| entry.computed_hash_scope.as_deref() == Some("skill-file"));
     let is_reference_valid = is_within(&real_checkout, &real_reference)
         && reference_is_dir
-        && reference_hash == entry.computed_hash;
+        && match skill_file_name {
+            Some(file) => {
+                let reference_file = reference_dir.join(file);
+                fs::symlink_metadata(&reference_file)
+                    .map_err(|_| ())?
+                    .is_file()
+                    && is_within(
+                        &real_checkout,
+                        &fs::canonicalize(&reference_file).map_err(|_| ())?,
+                    )
+                    && compute_skill_file_hash(&reference_dir, file).map_err(|_| ())?
+                        == entry.computed_hash
+            }
+            None => {
+                compute_skill_folder_hash(&reference_dir).map_err(|_| ())? == entry.computed_hash
+            }
+        };
     if !is_reference_valid {
         return Ok(Some(
             "the original installed contents cannot be verified".to_string(),
@@ -447,7 +477,7 @@ fn prune_verify_inner(
         if !is_directory {
             return Ok(Some("an install path is not a directory".to_string()));
         }
-        if !matches_installed_copy(&reference_dir, install_path)? {
+        if !matches_installed_copy(&reference_dir, install_path, skill_file_name)? {
             return Ok(Some(
                 "it has local changes or cannot be verified".to_string(),
             ));

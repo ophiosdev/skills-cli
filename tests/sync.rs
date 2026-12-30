@@ -2130,43 +2130,27 @@ fn recursive_reads_dependencies_of_npm_workspace_packages_hoisted() {
 }
 
 #[test]
-fn recursive_reads_pnpm_workspace_packages_and_their_own_node_modules() {
+fn recursive_reads_dependencies_only_from_included_pnpm_workspace_packages() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path();
     write_json(&dir.join("package.json"), &json!({"name": "root"}));
     write_file(
         &dir.join("pnpm-workspace.yaml"),
-        "packages:\n  - 'apps/*'\n  - '!apps/legacy'\n",
+        "packages: ['apps/*', '!apps/old', '!./apps/legacy', '!apps/unused/', '!**/test/**']\n",
     );
-    write_json(
-        &dir.join(format!(
-            "apps{MAIN_SEPARATOR}web{MAIN_SEPARATOR}package.json"
-        )),
-        &json!({"name": "web", "dependencies": {"lib-b": "*"}}),
-    );
-    create_skill_package(
-        &dir.join(format!(
-            "apps{MAIN_SEPARATOR}web{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}lib-b"
-        )),
-        "lib-b",
-        "skill-b",
-    );
-    write_json(
-        &dir.join(format!(
-            "apps{MAIN_SEPARATOR}legacy{MAIN_SEPARATOR}package.json"
-        )),
-        &json!({"name": "legacy", "dependencies": {"lib-c": "*"}}),
-    );
-    create_skill_package(
-        &dir.join(format!(
-            "apps{MAIN_SEPARATOR}legacy{MAIN_SEPARATOR}node_modules{MAIN_SEPARATOR}lib-c"
-        )),
-        "lib-c",
-        "skill-c",
-    );
+    let apps = ["web", "old", "legacy", "unused", "test"];
+    for app in apps {
+        let app_dir = dir.join("apps").join(app);
+        let dep = format!("lib-{app}");
+        write_json(
+            &app_dir.join("package.json"),
+            &json!({"name": app, "dependencies": {(dep.as_str()): "*"}}),
+        );
+        create_skill_package(&app_dir.join("node_modules").join(&dep), &dep, app);
+    }
     sync(dir, &["-r"]);
-    assert!(installed(dir, "skill-b"));
-    assert!(!installed(dir, "skill-c"));
+    let synced: Vec<&str> = apps.into_iter().filter(|app| installed(dir, app)).collect();
+    assert_eq!(synced, ["web"]);
 }
 
 #[test]
@@ -3012,4 +2996,150 @@ fn sync_rejects_explicit_disallowed_agent() {
     assert!(!dir.path().join(".agents").exists());
     assert!(!dir.path().join(".claude").exists());
     assert!(!lock_path(dir.path()).exists());
+}
+
+struct SyncedWorkspace {
+    td: tempfile::TempDir,
+    manifest: PathBuf,
+    pkg: PathBuf,
+    link: PathBuf,
+    original: String,
+}
+
+fn sync_workspace() -> SyncedWorkspace {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let manifest = dir.join("packages").join("app").join("package.json");
+    let pkg = dir.join("node_modules").join("demo-pack");
+    write_json(
+        &dir.join("package.json"),
+        &json!({"workspaces": ["packages/*"]}),
+    );
+    write_json(&manifest, &json!({"dependencies": {"demo-pack": "1.0.0"}}));
+    create_skill_package(&pkg, "demo-pack", "demo");
+    assert_ok(&cli(dir, &["sync", "-r", "-y", "-a", "codex"]));
+    let link = canonical(dir, "demo");
+    assert!(!is_real_dir(&link));
+    let original = read_lock_str(dir);
+    SyncedWorkspace {
+        td,
+        manifest,
+        pkg,
+        link,
+        original,
+    }
+}
+
+/// Remove a synced link (a junction on Windows).
+fn remove_link(link: &Path) {
+    if fs::remove_file(link).is_err() {
+        fs::remove_dir(link).unwrap();
+    }
+}
+
+#[test]
+fn install_restores_only_locked_workspace_skills() {
+    let ws = sync_workspace();
+    let dir = ws.td.path();
+    let source = ws.pkg.join("skills").join("demo");
+    write_json(
+        &dir.join("packages").join("other").join("package.json"),
+        &json!({"dependencies": {"other-pack": "*"}}),
+    );
+    let other = dir.join("node_modules").join("other-pack");
+    create_skill_package(&other, "other-pack", "extra");
+    write_skill(&other.join("skills").join("demo"), "demo");
+    write_skill(&ws.pkg.join("skills").join("new"), "new");
+
+    assert_ok(&cli(dir, &["install"]));
+    assert_same_realpath(&ws.link, &source);
+    assert!(!installed(dir, "extra"));
+    assert!(!installed(dir, "new"));
+    assert_eq!(read_lock_str(dir), ws.original);
+
+    remove_link(&ws.link);
+    assert_ok(&cli(dir, &["install", "--frozen-lockfile"]));
+    assert_same_realpath(&ws.link, &source);
+    assert_eq!(read_lock_str(dir), ws.original);
+}
+
+#[test]
+fn frozen_install_fails_when_the_workspace_provider_is_ambiguous_or_unreadable() {
+    let ws = sync_workspace();
+    let dir = ws.td.path();
+    let other = dir.join("packages").join("other");
+    write_json(
+        &other.join("package.json"),
+        &json!({"dependencies": {"demo-pack": "1.0.0"}}),
+    );
+    create_skill_package(
+        &other.join("node_modules").join("demo-pack"),
+        "demo-pack",
+        "demo",
+    );
+    remove_link(&ws.link);
+
+    let result = cli(dir, &["install", "--frozen-lockfile"]);
+    assert_eq!(result.exit_code, 1);
+    assert_stdout_contains(&result, "demo is provided by multiple workspace copies");
+    assert!(!installed(dir, "demo"));
+    assert_eq!(read_lock_str(dir), ws.original);
+
+    fs::remove_dir_all(&other).unwrap();
+    write_file(&ws.manifest, "{");
+    let invalid = cli(dir, &["install", "--frozen-lockfile"]);
+    assert_eq!(invalid.exit_code, 1);
+    assert_stdout_contains(&invalid, "SKILLS_INVALID_PACKAGE_JSON");
+    assert!(!installed(dir, "demo"));
+    assert_eq!(read_lock_str(dir), ws.original);
+}
+
+#[test]
+fn install_keeps_a_missing_workspace_dependency_but_prunes_a_withdrawn_declaration() {
+    let ws = sync_workspace();
+    let dir = ws.td.path();
+    fs::remove_dir_all(&ws.pkg).unwrap();
+    let missing = cli(dir, &["install"]);
+    assert_eq!(missing.exit_code, 1);
+    assert_stdout_contains(&missing, "cannot resolve \"npm:demo-pack\"");
+    assert_stdout_contains(&missing, "retry `skills install`");
+    assert!(fs::symlink_metadata(&ws.link).is_ok());
+    assert_eq!(read_lock_str(dir), ws.original);
+
+    create_skill_package(&ws.pkg, "demo-pack", "demo");
+    write_json(&ws.manifest, &json!({}));
+    assert_eq!(cli(dir, &["install", "--frozen-lockfile"]).exit_code, 1);
+    assert_eq!(read_lock_str(dir), ws.original);
+    assert!(installed(dir, "demo"));
+    assert_ok(&cli(dir, &["install"]));
+    assert!(!installed(dir, "demo"));
+    assert_eq!(read_lock(dir)["skills"], json!({}));
+}
+
+#[test]
+fn restores_a_pnpm_workspace_skill_when_another_app_lacks_the_optional_package() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    let apps = dir.join("apps");
+    write_json(&dir.join("package.json"), &json!({"name": "root"}));
+    write_file(
+        &dir.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\n",
+    );
+    write_json(
+        &apps.join("cli").join("package.json"),
+        &json!({"optionalDependencies": {"lib-b": "*"}}),
+    );
+    write_json(
+        &apps.join("web").join("package.json"),
+        &json!({"name": "web", "dependencies": {"lib-b": "*"}}),
+    );
+    let lib = apps.join("web").join("node_modules").join("lib-b");
+    create_skill_package(&lib, "lib-b", "skill-b");
+    assert_ok(&cli(dir, &["sync", "-r", "-y", "-a", "codex"]));
+
+    let link = canonical(dir, "skill-b");
+    remove_link(&link);
+    assert_ok(&cli(dir, &["install", "--frozen-lockfile"]));
+    assert_same_realpath(&link, &lib.join("skills").join("skill-b"));
 }

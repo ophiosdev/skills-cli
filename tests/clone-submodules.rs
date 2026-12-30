@@ -400,7 +400,7 @@ fn failing_submodule_warns_and_others_are_checked_out() {
     fx.git(&gone, &["gc", "-q", "--prune=now"]);
 
     let result = fx.add_from(&failing, &["--list"]);
-    assert_output_contains(&result, "failed to initialize Git submodules");
+    assert_output_contains(&result, "Failed to initialize Git submodules");
     assert_stdout_contains(&result, "pubskill");
 }
 
@@ -416,7 +416,7 @@ fn gitlink_without_gitmodules_entry_warns_and_skips() {
 
     let result = fx.add_from(&orphaned, &["--skill", "alpha"]);
     assert_ok(&result);
-    assert_output_contains(&result, "failed to initialize Git submodules");
+    assert_output_contains(&result, "Failed to initialize Git submodules");
     assert!(!fx.installed("alpha/lib/helper.sh").exists());
 }
 

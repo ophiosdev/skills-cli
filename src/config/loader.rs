@@ -473,17 +473,8 @@ pub fn read_config_file(
     let yaml_value: serde_yaml::Value = match serde_yaml::from_str(&parse_content) {
         Ok(value) => value,
         Err(error) => {
-            let (line, col) = error
-                .location()
-                .map(|loc| (Some(loc.line()), Some(loc.column())))
-                .unwrap_or((None, None));
-            let detail = strip_detail(&error.to_string()).replace('\n', " ");
-            let detail = detail
-                .split(" at line ")
-                .next()
-                .unwrap_or(&detail)
-                .to_string();
-            return Err(parse_error_at(file_path, line, col, detail.trim()));
+            let (line, col, detail) = describe_yaml_error(&parse_content, &error);
+            return Err(parse_error_at(file_path, line, col, &detail));
         }
     };
 
@@ -624,9 +615,11 @@ fn merge_layer_into(
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
-            if let Some(value) = git.get("submodules") {
-                merged.insert("submodules".to_string(), value.clone());
-                origins.insert("git.submodules".to_string(), source.to_string());
+            for key in crate::config::schema::GIT_SUBKEYS {
+                if let Some(value) = git.get(*key) {
+                    merged.insert(key.to_string(), value.clone());
+                    origins.insert(format!("git.{key}"), source.to_string());
+                }
             }
             target
                 .extra
@@ -687,6 +680,8 @@ fn default_origins() -> HashMap<String, String> {
         "agents.default",
         "wellKnown.maxIndexSize",
         "git.submodules",
+        "git.minimumAge",
+        "git.verifiedOnly",
     ]
     .iter()
     .map(|key| (key.to_string(), "default".to_string()))
@@ -891,11 +886,11 @@ fn raw_value(config: &SkillsConfig, key: &str) -> Option<Value> {
             .and_then(|v| v.as_object())
             .and_then(|obj| obj.get("maxIndexSize"))
             .cloned(),
-        "git.submodules" => config
+        "git.submodules" | "git.minimumAge" | "git.verifiedOnly" => config
             .extra
             .get("git")
             .and_then(|value| value.as_object())
-            .and_then(|object| object.get("submodules"))
+            .and_then(|object| object.get(&key["git.".len()..]))
             .cloned(),
         _ => None,
     }
@@ -959,6 +954,10 @@ pub fn get_effective_config_value(config: &SkillsConfig, key: &str) -> Option<Va
         "wellKnown.maxIndexSize" => {
             Some(raw_value(config, key).unwrap_or_else(|| Value::String("1MiB".to_string())))
         }
+        "git.minimumAge" => Some(raw_value(config, key).unwrap_or_else(|| Value::from(0))),
+        "git.verifiedOnly" => Some(Value::Bool(
+            commit_policy_from_config(config).requires_verified_commit(),
+        )),
         "git.submodules" => Some(raw_value(config, key).unwrap_or_else(|| {
             Value::String(crate::sources::git::DEFAULT_SUBMODULES_POLICY.to_string())
         })),
@@ -966,6 +965,70 @@ pub fn get_effective_config_value(config: &SkillsConfig, key: &str) -> Option<Va
     }
 }
 
+/// The commit policy settings as configured, without defaults.
+pub fn commit_policy_from_config(
+    config: &SkillsConfig,
+) -> crate::security::commit_policy::CommitPolicy {
+    crate::security::commit_policy::CommitPolicy {
+        minimum_age: raw_value(config, "git.minimumAge").and_then(|value| value.as_u64()),
+        verified_only: raw_value(config, "git.verifiedOnly").and_then(|value| value.as_bool()),
+    }
+}
+
 pub fn get_raw_config_value(config: &SkillsConfig, key: &str) -> Option<Value> {
     raw_value(config, key)
+}
+
+/// Line, column and message of a YAML syntax error.
+pub(crate) fn describe_yaml_error(
+    content: &str,
+    error: &serde_yaml::Error,
+) -> (Option<usize>, Option<usize>, String) {
+    let message = strip_detail(&error.to_string())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let detail = message
+        .split(" at line ")
+        .next()
+        .unwrap_or(&message)
+        .trim()
+        .to_string();
+    let Some(location) = error.location() else {
+        return (None, None, detail);
+    };
+    let (line, column) = (location.line(), location.column());
+    // serde_yaml places a duplicate key at the start of its mapping; point at
+    // the repeated key instead.
+    let line = if detail.contains("duplicate entry") {
+        duplicate_key_line(content, line, column).unwrap_or(line)
+    } else {
+        line
+    };
+    (Some(line), Some(column), detail)
+}
+
+/// The 1-based line of the first repeated key in the block mapping that starts
+/// at the given 1-based position.
+fn duplicate_key_line(content: &str, start: usize, column: usize) -> Option<usize> {
+    let mut seen = std::collections::HashSet::new();
+    for (index, line) in content.lines().enumerate().skip(start.saturating_sub(1)) {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.chars().count() - trimmed.chars().count();
+        if indent + 1 < column {
+            return None;
+        }
+        if indent + 1 > column {
+            continue;
+        }
+        if let Some((key, _)) = trimmed.split_once(':') {
+            if !seen.insert(key.trim().trim_matches(['"', '\''])) {
+                return Some(index + 1);
+            }
+        }
+    }
+    None
 }

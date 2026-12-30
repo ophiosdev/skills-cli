@@ -1,5 +1,8 @@
 use crate::config::paths::CONFIG_SCHEMA_URL;
-use crate::config::schema::{parse_well_known_max_index_bytes_value, CONFIG_KEY_PATHS};
+use crate::config::schema::{
+    parse_well_known_max_index_bytes_value, CONFIG_KEY_PATHS, MAX_SAFE_INTEGER,
+    MINIMUM_AGE_EXPECTED,
+};
 use crate::diagnostics::{Diagnostic, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -108,9 +111,8 @@ pub fn parse_config_set_value(key: &str, raw_values: &[String]) -> Result<Value>
             }
             Ok(Value::String(value))
         }
-        "lockfile" | "fullDepth" | "includeInternal" | "audit" | "audit.enabled" => {
-            Ok(Value::Bool(parse_boolean_value(&single(key)?, key)?))
-        }
+        "lockfile" | "fullDepth" | "includeInternal" | "audit" | "audit.enabled"
+        | "git.verifiedOnly" => Ok(Value::Bool(parse_boolean_value(&single(key)?, key)?)),
         "audit.exclude" => {
             let items = parse_list_input(raw_values);
             if items.is_empty() {
@@ -172,6 +174,17 @@ pub fn parse_config_set_value(key: &str, raw_values: &[String]) -> Result<Value>
             } else {
                 Ok(Value::String(value))
             }
+        }
+        "git.minimumAge" => {
+            let raw = single(key)?;
+            let raw = raw.trim();
+            raw.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| raw.parse::<u64>().ok())
+                .flatten()
+                .filter(|minutes| *minutes <= MAX_SAFE_INTEGER)
+                .map(Value::from)
+                .ok_or_else(|| invalid_option(key, MINIMUM_AGE_EXPECTED))
         }
         "git.submodules" => {
             let value = single(key)?;
@@ -421,8 +434,60 @@ fn insert_lines(lines: &mut Vec<String>, at: usize, new_lines: Vec<String>) {
     }
 }
 
-fn edit_set(lines: &mut Vec<String>, key: &str, value: &Value) {
+/// The value of a top-level section, checked to be something nested keys can be
+/// edited in. An empty section (`agents:`) counts as unset and returns `None`.
+fn editable_section(
+    lines: &[String],
+    section: &str,
+    file_path: &Path,
+) -> Result<Option<serde_yaml::Value>> {
+    let content = crate::config::loader::escape_raw_controls_for_yaml(&lines.join("\n"));
+    let document: serde_yaml::Value = serde_yaml::from_str(&content).unwrap_or_default();
+    match document.get(section) {
+        None | Some(serde_yaml::Value::Null) => Ok(None),
+        Some(value @ serde_yaml::Value::Mapping(_)) => Ok(Some(value.clone())),
+        // `audit: true` is shorthand for `audit.enabled`.
+        Some(value @ serde_yaml::Value::Bool(_)) if section == "audit" => Ok(Some(value.clone())),
+        Some(_) => Err(Diagnostic::new(
+            "SKILLS_CONFIG_PARSE_ERROR",
+            format!(
+                "Invalid YAML in {}: \"{}\" must be a YAML mapping (object)",
+                file_path.display(),
+                section
+            ),
+        )),
+    }
+}
+
+/// Rewrite a one-line `section: {a: b}` as an indented block, so the line-based
+/// edits below can change one key and keep the others.
+fn expand_flow_section(lines: &mut Vec<String>, section: &str, value: &serde_yaml::Value) {
+    let infos: Vec<LineInfo> = lines.iter().map(|line| line_info(line)).collect();
+    let Some(index) = find_top_key(&infos, section) else {
+        return;
+    };
+    let (_, rest) = parse_key_line(&lines[index]).unwrap_or_default();
+    let (scalar_part, comment) = split_inline_comment(&rest);
+    let is_empty = value.as_mapping().is_some_and(|map| map.is_empty());
+    if !scalar_part.trim().starts_with('{') || is_empty {
+        return;
+    }
+    let end = block_end(&infos, index);
+    let json = serde_json::to_value(value).unwrap_or_default();
+    let rendered = render_value_lines(section, &json, 0, comment.as_deref());
+    lines.splice(index..end, rendered);
+}
+
+fn edit_set(lines: &mut Vec<String>, key: &str, value: &Value, file_path: &Path) -> Result<()> {
     let parts: Vec<&str> = key.split('.').collect();
+    let section_value = if parts.len() == 2 {
+        editable_section(lines, parts[0], file_path)?
+    } else {
+        None
+    };
+    if let Some(section_value) = &section_value {
+        expand_flow_section(lines, parts[0], section_value);
+    }
     let infos: Vec<LineInfo> = lines.iter().map(|line| line_info(line)).collect();
 
     if parts.len() == 1 {
@@ -438,7 +503,7 @@ fn edit_set(lines: &mut Vec<String>, key: &str, value: &Value) {
             let rendered = render_value_lines(target, value, 0, None);
             append_block(lines, rendered);
         }
-        return;
+        return Ok(());
     }
 
     // Two-part paths (all valid config keys are at most two deep).
@@ -459,13 +524,13 @@ fn edit_set(lines: &mut Vec<String>, key: &str, value: &Value) {
             )];
             rendered.extend(render_value_lines(child_key, value, 2, None));
             lines.splice(parent_index..parent_index + 1, rendered);
-            return;
+            return Ok(());
         }
-        let parent_is_scalar = !scalar_part.trim().is_empty();
+        let parent_is_scalar = !scalar_part.trim().is_empty()
+            && !matches!(section_value, Some(serde_yaml::Value::Mapping(_)));
         if parent_is_scalar {
-            // audit scalar expansion (bool) preserves enabled; any other
-            // scalar parent is replaced by a fresh map (matches setIn on a
-            // scalar upstream failing over to replacement for our shapes).
+            // `audit: <bool>` expands to a map that keeps `enabled`; the only
+            // other scalar that gets here is an explicit null (`agents: ~`).
             let mut rendered = vec![format!(
                 "{}:{}",
                 parent_key,
@@ -485,8 +550,8 @@ fn edit_set(lines: &mut Vec<String>, key: &str, value: &Value) {
                 }
             }
             rendered.extend(render_value_lines(child_key, value, 2, None));
-            lines.splice(parent_index..parent_end, rendered);
-            return;
+            lines.splice(parent_index..parent_index + 1, rendered);
+            return Ok(());
         }
         if let Some(child_index) = find_child_key(&infos, parent_index, parent_end, child_key) {
             let child_end = block_end(&infos, child_index);
@@ -523,6 +588,7 @@ fn edit_set(lines: &mut Vec<String>, key: &str, value: &Value) {
         rendered.extend(render_value_lines(child_key, value, 2, None));
         append_block(lines, rendered);
     }
+    Ok(())
 }
 
 fn append_block(lines: &mut Vec<String>, rendered: Vec<String>) {
@@ -538,37 +604,48 @@ fn append_block(lines: &mut Vec<String>, rendered: Vec<String>) {
     lines.extend(rendered);
 }
 
-fn edit_unset(lines: &mut Vec<String>, key: &str) -> bool {
+fn edit_unset(lines: &mut Vec<String>, key: &str, file_path: &Path) -> Result<bool> {
     let parts: Vec<&str> = key.split('.').collect();
+    let mut section_is_map = false;
+    if parts.len() == 2 {
+        let Some(section_value) = editable_section(lines, parts[0], file_path)? else {
+            return Ok(false);
+        };
+        section_is_map = section_value.is_mapping();
+        if section_is_map && section_value.get(parts[1]).is_none() {
+            return Ok(false);
+        }
+        expand_flow_section(lines, parts[0], &section_value);
+    }
     let infos: Vec<LineInfo> = lines.iter().map(|line| line_info(line)).collect();
 
     if parts.len() == 1 {
         let Some(index) = find_top_key(&infos, parts[0]) else {
-            return false;
+            return Ok(false);
         };
         let end = block_end(&infos, index);
         lines.drain(index..end);
-        return true;
+        return Ok(true);
     }
 
     let parent_key = parts[0];
     let child_key = parts[1];
     let Some(parent_index) = find_top_key(&infos, parent_key) else {
-        return false;
+        return Ok(false);
     };
     let parent_end = block_end(&infos, parent_index);
     let (_, rest) = parse_key_line(&lines[parent_index]).unwrap_or_default();
     let (scalar_part, _) = split_inline_comment(&rest);
-    if !scalar_part.trim().is_empty() && scalar_part.trim() != "{}" {
+    if !section_is_map && !scalar_part.trim().is_empty() {
         // Scalar parent (e.g. `audit: false`).
         if parent_key == "audit" && child_key == "enabled" {
             lines.drain(parent_index..parent_end);
-            return true;
+            return Ok(true);
         }
-        return false;
+        return Ok(false);
     }
     let Some(child_index) = find_child_key(&infos, parent_index, parent_end, child_key) else {
-        return false;
+        return Ok(false);
     };
     let child_end = block_end(&infos, child_index);
     lines.drain(child_index..child_end);
@@ -583,7 +660,7 @@ fn edit_unset(lines: &mut Vec<String>, key: &str) -> bool {
             lines.drain(new_parent_index..new_parent_end);
         }
     }
-    true
+    Ok(true)
 }
 
 fn load_document_lines(file_path: &Path) -> Result<Vec<String>> {
@@ -618,19 +695,8 @@ fn load_document_lines(file_path: &Path) -> Result<Vec<String>> {
             ));
         }
         Err(error) => {
-            let (line, col) = error
-                .location()
-                .map(|loc| (Some(loc.line()), Some(loc.column())))
-                .unwrap_or((None, None));
-            let detail = crate::skills::sanitize::strip_terminal_escapes(&error.to_string())
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let detail = detail
-                .split(" at line ")
-                .next()
-                .unwrap_or(&detail)
-                .to_string();
+            let (line, col, detail) =
+                crate::config::loader::describe_yaml_error(&parse_content, &error);
             let location = match (line, col) {
                 (Some(line), Some(col)) => format!(":{}:{}", line, col),
                 (Some(line), None) => format!(":{}", line),
@@ -779,7 +845,7 @@ pub fn set_config_value(
         if lines.iter().any(|line| line.trim() == "{}") && lines.len() <= 2 {
             lines.retain(|line| line.trim() != "{}");
         }
-        edit_set(&mut lines, key, &parsed_value);
+        edit_set(&mut lines, key, &parsed_value, target)?;
         atomic_write_target(target, &serialize_lines(&lines))
     })
 }
@@ -797,7 +863,7 @@ pub fn unset_config_value(file_path: &Path, key: &str, scope: ConfigScope) -> Re
         if lines.iter().all(|line| line.trim() == "{}") {
             return Ok(());
         }
-        if edit_unset(&mut lines, key) {
+        if edit_unset(&mut lines, key, target)? {
             if lines.is_empty() {
                 lines.push("{}".to_string());
             }
@@ -836,6 +902,8 @@ pub fn build_starter_config_template(scope: ConfigScope) -> String {
             "# Git clone settings".to_string(),
             "# git:".to_string(),
             "#   submodules: same-host   # same-host | all".to_string(),
+            "#   minimumAge: 0           # minutes, enables verification when positive".to_string(),
+            "#   verifiedOnly: true      # require GitHub-verified commits".to_string(),
             "".to_string(),
             "# Target agent rules".to_string(),
             "# agents:".to_string(),

@@ -9,7 +9,9 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::discovery::{is_internal_skill, should_install_internal_skills};
 use crate::skills::frontmatter::parse_frontmatter;
 use crate::skills::sanitize::sanitize_metadata;
-use crate::sources::archive::{read_zip_archive_full, ArchiveLimits};
+use crate::sources::archive::{
+    has_drive_prefix, read_zip_archive_full, ArchiveLimits, ArchivePathTracker,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -75,6 +77,8 @@ pub struct NormalizedWellKnownEntry {
     pub description: String,
     pub source_url: String,
     pub digest: Option<String>,
+    /// Where a pack entry was taken from (`{ repo, skill, treeHash }`).
+    pub source: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -145,6 +149,7 @@ impl InternalEntry {
     }
     fn to_normalized(&self) -> NormalizedWellKnownEntry {
         NormalizedWellKnownEntry {
+            source: self.index_entry.source.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
             source_url: self.source_url(),
@@ -790,7 +795,7 @@ fn normalize_index(
                 }
                 entries.push(InternalEntry {
                     index_entry: WellKnownSkillEntry {
-                        source: None,
+                        source: entry.get("source").cloned(),
                         name: name.clone(),
                         description: description.clone(),
                         url: Some(url),
@@ -828,7 +833,7 @@ fn normalize_index(
         let skill_md_url = format!("{directory_url}/SKILL.md");
         entries.push(InternalEntry {
             index_entry: WellKnownSkillEntry {
-                source: None,
+                source: entry.get("source").cloned(),
                 name: name.clone(),
                 description: description.clone(),
                 url: None,
@@ -1420,14 +1425,15 @@ fn normalize_tar_path(raw_path: &str) -> Option<String> {
     if parts.contains(&"..") {
         return None;
     }
-    let normalized: Vec<&str> = parts
+    let normalized = parts
         .into_iter()
         .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
-    if normalized.is_empty() {
+        .collect::<Vec<_>>()
+        .join("/");
+    if normalized.is_empty() || has_drive_prefix(&normalized) {
         None
     } else {
-        Some(normalized.join("/"))
+        Some(normalized)
     }
 }
 
@@ -1446,6 +1452,7 @@ fn extract_tar_gz_internal(bytes: &[u8]) -> ExtractArchiveResult {
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut executables: HashSet<String> = HashSet::new();
+    let mut path_tracker = ArchivePathTracker::default();
     let mut total_bytes: u64 = 0;
     let mut offset: usize = 0;
 
@@ -1497,25 +1504,19 @@ fn extract_tar_gz_internal(bytes: &[u8]) -> ExtractArchiveResult {
                     format!("Unsafe archive path: {}", sanitize_metadata(&path)),
                 ));
             };
+            path_tracker.add_file(&normalized_path)?;
             total_bytes += size as u64;
             if total_bytes > MAX_ARCHIVE_UNPACKED_BYTES {
                 return Err(wellknown_archive_too_large());
             }
-            if files.len() >= MAX_ARCHIVE_FILES && !files.iter().any(|(p, _)| *p == normalized_path)
-            {
+            if files.len() >= MAX_ARCHIVE_FILES {
                 return Err(wellknown_archive_too_many());
             }
             let content = tar[offset..offset + size].to_vec();
-            if let Some(existing) = files.iter_mut().find(|(p, _)| *p == normalized_path) {
-                existing.1 = content;
-            } else {
-                files.push((normalized_path.clone(), content));
-            }
             if mode & 0o111 != 0 {
-                executables.insert(normalized_path);
-            } else {
-                executables.remove(&normalized_path);
+                executables.insert(normalized_path.clone());
             }
+            files.push((normalized_path, content));
         }
 
         offset = offset.saturating_add(

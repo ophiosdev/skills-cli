@@ -209,6 +209,15 @@ fn check_ok(
     check_well_known_for_updates(&format!("{}/p/testpack", server.base), items).unwrap()
 }
 
+fn outdated(result: &skills::commands::update::update::WellKnownCheckResult) -> Vec<String> {
+    result
+        .changed_skills
+        .iter()
+        .filter(|changed| !changed.missing)
+        .map(|changed| changed.item.name.clone())
+        .collect()
+}
+
 fn assert_update_check_sent(server: &TestServer) {
     let index = index_requests(server);
     assert!(!index.is_empty(), "{:?}", server.paths());
@@ -407,7 +416,7 @@ fn check_honors_configured_runtime_max_index_size() {
         &[item("alpha-skill", DIGEST_A)],
     );
     set_well_known_max_index_bytes(None);
-    assert_eq!(result.unwrap().outdated, Vec::<String>::new());
+    assert_eq!(outdated(&result.unwrap()), Vec::<String>::new());
 }
 
 #[test]
@@ -425,7 +434,7 @@ fn check_returns_current_when_v1_content_digests_match() {
         ],
     )
     .unwrap();
-    assert_eq!(result.outdated, Vec::<String>::new());
+    assert_eq!(outdated(&result), Vec::<String>::new());
 }
 
 #[test]
@@ -448,7 +457,7 @@ fn check_classifies_changed_skill_when_v1_content_changes() {
         ],
     )
     .unwrap();
-    assert_eq!(result.outdated, ["alpha-skill"]);
+    assert_eq!(outdated(&result), ["alpha-skill"]);
 }
 
 #[test]
@@ -469,7 +478,7 @@ fn check_classifies_skills_removed_from_index() {
         ],
     )
     .unwrap();
-    assert_eq!(result.outdated, Vec::<String>::new());
+    assert_eq!(outdated(&result), Vec::<String>::new());
 }
 
 #[test]
@@ -486,7 +495,7 @@ fn check_reports_upstream_skills_as_new() {
         &[item("alpha-skill", ALPHA_DIGEST)],
     )
     .unwrap();
-    assert_eq!(result.outdated, Vec::<String>::new());
+    assert_eq!(outdated(&result), Vec::<String>::new());
 }
 
 #[test]
@@ -506,7 +515,7 @@ fn check_reports_new_skills_alongside_changes() {
         &[item("alpha-skill", ALPHA_DIGEST)],
     )
     .unwrap();
-    assert_eq!(result.outdated, ["alpha-skill"]);
+    assert_eq!(outdated(&result), ["alpha-skill"]);
 }
 
 #[test]
@@ -530,7 +539,7 @@ fn check_compares_v2_digests_without_fetching_skill_files() {
         ],
     )
     .unwrap();
-    assert_eq!(result.outdated, ["beta-skill"]);
+    assert_eq!(outdated(&result), ["beta-skill"]);
     assert!(
         server.paths().iter().all(|p| !p.ends_with("/SKILL.md")),
         "{:?}",
@@ -579,7 +588,7 @@ fn check_treats_entries_with_missing_digests_as_changed() {
         &[item("alpha-skill", "")],
     )
     .unwrap();
-    assert_eq!(result.outdated, ["alpha-skill"]);
+    assert_eq!(outdated(&result), ["alpha-skill"]);
 }
 
 #[test]
@@ -619,7 +628,7 @@ fn check_does_not_report_a_skill_as_changed_when_its_files_cannot_be_downloaded(
         item("beta-skill", BETA_DIGEST),
     ];
     let result = check_ok(&server, &both);
-    assert_eq!(result.outdated, Vec::<String>::new());
+    assert_eq!(outdated(&result), Vec::<String>::new());
     assert!(
         check_well_known_for_updates(&format!("{}/p/testpack", server.base), &both[..1]).is_err()
     );
@@ -943,7 +952,26 @@ fn cli_check_reports_deleted_skills_from_filtered_group() {
         "{text}"
     );
     assert!(text.contains("alpha-skill"), "{text}");
-    assert!(!text.contains("beta-skill"), "{text}");
+    assert!(!text.contains("beta-skill appear"), "{text}");
+
+    let entries = parse_json_entries(&fx.check(&["--json"]).stdout);
+    let status = |name: &str| {
+        let entry = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap();
+        (entry["status"].clone(), entry["reason"].clone())
+    };
+    assert_eq!(
+        status("alpha-skill"),
+        ("skipped".into(), "Deleted upstream".into())
+    );
+    assert_eq!(
+        status("beta-skill"),
+        ("missing".into(), serde_json::Value::Null)
+    );
 }
 
 // upstream: prints diagnostic details when a well-known index exceeds the size limit.
@@ -1032,4 +1060,211 @@ fn cli_update_installs_changed_v1_skill_and_refreshes_digest() {
         lock["skills"]["alpha-skill"]["wellKnownDigest"],
         serde_json::Value::String(ALPHA_DIGEST.to_string())
     );
+}
+
+#[test]
+fn restores_a_missing_v1_skill_without_overwriting_local_edits_or_leftover_files() {
+    let server = TestServer::routes();
+    server.set_resp(
+        "/.well-known/agent-skills/index.json",
+        Resp::json(
+            200,
+            serde_json::json!({"skills": [{"name": "demo", "description": "Demo", "files": ["SKILL.md"]}]}),
+        ),
+    );
+    server.set_text(
+        "/.well-known/agent-skills/demo/SKILL.md",
+        200,
+        "---\nname: demo\ndescription: Demo\n---\n# Demo\n",
+    );
+    let fx = CliFixture::new();
+    let run = |args: &[&str]| run_cli(args, Some(&fx.project), Some(&fx.env), None, None);
+    let cli_json = |args: &[&str], exit_code: i32| {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let result = run(&args);
+        assert_eq!(result.exit_code, exit_code, "{}", output(&result));
+        parse_json_entries(&result.stdout)[0].clone()
+    };
+
+    let added = run(&["add", &server.base, "-s", "demo", "-a", "codex", "-y"]);
+    assert_ok_both(&added);
+    let dir = fx.project.join(".agents").join("skills").join("demo");
+    let file = dir.join("SKILL.md");
+    let original = fs::read_to_string(&file).unwrap();
+    let lock = fx.project.join("skills-lock.json");
+    let mtime = || fs::metadata(&lock).unwrap().modified().unwrap();
+    let before = mtime();
+    fs::remove_dir_all(&dir).unwrap();
+
+    let missing = cli_json(&["check"], 1);
+    assert_eq!(missing["name"], "demo");
+    assert_eq!(missing["status"], "missing");
+    assert!(!dir.exists());
+    assert_eq!(mtime(), before);
+
+    assert_eq!(cli_json(&["update", "-y"], 0)["status"], "updated");
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(cli_json(&["check"], 0)["status"], "up_to_date");
+
+    let after_restore = mtime();
+    let edited = "---\nname: demo\ndescription: [unfinished\n---\nLocal changes\n";
+    let notes = dir.join("notes.txt");
+    fs::write(&file, edited).unwrap();
+    fs::write(&notes, "Keep me").unwrap();
+
+    let modified = cli_json(&["check"], 1);
+    assert_eq!(modified["status"], "modified");
+    assert_eq!(modified["modified"], true);
+    assert_eq!(cli_json(&["update", "-y"], 0)["status"], "up_to_date");
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "Keep me");
+
+    fs::remove_file(&file).unwrap();
+    let skipped = cli_json(&["update", "-y"], 0);
+    assert_eq!(skipped["status"], "skipped");
+    assert!(skipped["reason"].as_str().unwrap().contains("not empty"));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "Keep me");
+    assert!(!file.exists());
+    assert_eq!(mtime(), after_restore);
+
+    fs::remove_file(&notes).unwrap();
+    assert_eq!(cli_json(&["update", "-y"], 0)["status"], "updated");
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+}
+
+#[test]
+fn restores_a_renamed_v2_global_skill_only_after_its_last_agent_copy_disappears() {
+    // The index controls the install directory even when the frontmatter name differs.
+    let content = skill_md("Alpha", "# Alpha");
+    let digest = {
+        use sha2::Digest;
+        let hash = sha2::Sha256::digest(content.as_bytes());
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256:{hex}")
+    };
+    let body = content.clone();
+    let server = wk_server(move |origin| {
+        let base = format!("{origin}/p/testpack");
+        WkConfig {
+            skills_index: Some(v2_index(&base, &[("alpha-skill", &digest)])),
+            contents: HashMap::from([("alpha-skill".to_string(), body)]),
+            ..Default::default()
+        }
+    });
+    let fx = CliFixture::new();
+    let added = run_cli(
+        &[
+            "add",
+            &format!("{}/p/testpack", server.base),
+            "-g",
+            "-a",
+            "claude-code",
+            "--copy",
+            "--rename",
+            "my-alpha",
+            "-y",
+        ],
+        Some(&fx.project),
+        Some(&fx.env),
+        None,
+        None,
+    );
+    assert_ok_both(&added);
+    let copy = fx.home.join(".claude").join("skills").join("my-alpha");
+    let canonical = fx.home.join(".agents").join("skills").join("my-alpha");
+    let original = fs::read_to_string(copy.join("SKILL.md")).unwrap();
+    assert!(!canonical.exists());
+
+    assert_eq!(fx.check(&[]).exit_code, 0);
+    fs::remove_dir_all(&copy).unwrap();
+    let checked = fx.check(&["--json"]);
+    assert_eq!(checked.exit_code, 1, "{}", output(&checked));
+    let entries = parse_json_entries(&checked.stdout);
+    assert_eq!(entries[0]["name"], "my-alpha");
+    assert_eq!(entries[0]["status"], "missing");
+
+    let updated = fx.update_global();
+    assert_ok_both(&updated);
+    assert!(output(&updated).contains("Updated my-alpha"));
+    let restored = find_installed_skill_md(&fx.home, "my-alpha").expect("restored my-alpha");
+    assert_eq!(fs::read_to_string(restored).unwrap(), original);
+}
+
+#[test]
+fn redacts_credentials_from_json_progress_and_collection_change_hints() {
+    let server = TestServer::routes();
+    let publish = |names: &[&str], alpha: &str| {
+        server.set_resp(
+            "/p/testpack/.well-known/skills/index.json",
+            Resp::json(200, serde_json::from_str(&v1_index(names)).unwrap()),
+        );
+        for (name, body) in [("alpha-skill", alpha), ("beta-skill", "# Beta v1")] {
+            server.set_text(
+                &format!("/p/testpack/.well-known/skills/{name}/SKILL.md"),
+                200,
+                &skill_md(name, body),
+            );
+        }
+    };
+    let base = format!("{}/p/testpack", server.base);
+    let fx = CliFixture::new();
+    let read_entry = || {
+        serde_json::from_str::<serde_json::Value>(&read_text(&fx.global_lock_path())).unwrap()
+            ["skills"]["alpha-skill"]
+            .clone()
+    };
+    let run = |args: &[&str]| run_cli(args, Some(&fx.project), Some(&fx.env), None, None);
+    let hint = format!("skills add {base} --skill beta-skill");
+
+    // A source that cannot be read names the collection without its query.
+    let source = format!("{base}?access_token=test-secret");
+    let artifact = format!("{base}/.well-known/skills/alpha-skill/SKILL.md");
+    fx.write_global_lock(serde_json::json!({
+        "alpha-skill": wk_lock_entry(&source, &artifact, DIGEST_A),
+    }));
+    assert_output_contains(
+        &fx.check(&[]),
+        &format!("Failed to check skills from {source}"),
+    );
+    for args in [
+        &["check", "-g", "--json"][..],
+        &["update", "-g", "--json", "--yes"],
+    ] {
+        let failed = run(args);
+        assert_output_not_contains(&failed, "test-secret");
+        assert_stderr_contains(&failed, &format!("Failed to check skills from {base}"));
+        assert_eq!(parse_json_entries(&failed.stdout)[0]["status"], "failed");
+    }
+
+    publish(&["alpha-skill"], "# Alpha v1");
+    fx.write_global_lock(serde_json::json!({}));
+    assert_ok_both(&run(&["add", &source, "-g", "-a", "universal", "-y"]));
+    let entry = read_entry();
+    assert_eq!(entry["sourceBaseUrl"], source.as_str());
+
+    publish(&["alpha-skill", "beta-skill"], "# Alpha v1");
+    let current = run(&["check", "-g", "--json"]);
+    assert_output_not_contains(&current, "test-secret");
+    assert_stderr_contains(&current, &hint);
+
+    let userinfo = source
+        .replace("://", "://mock-user:mock-password@")
+        .replace("?access_token=test-secret", "");
+    let mut with_userinfo = entry.clone();
+    with_userinfo["sourceBaseUrl"] = userinfo.as_str().into();
+    fx.write_global_lock(serde_json::json!({ "alpha-skill": with_userinfo }));
+    publish(&["beta-skill"], "# Alpha v1");
+    let removed = run(&["update", "-g", "--json", "--yes"]);
+    assert_output_not_contains(&removed, "mock-");
+    assert_stderr_contains(&removed, &hint);
+    assert_stderr_contains(&removed, "appear to have been deleted upstream");
+    assert_eq!(read_entry()["sourceBaseUrl"], userinfo.as_str());
+
+    publish(&["alpha-skill", "beta-skill"], "# Alpha v2");
+    let updated = run(&["update", "-g", "--json", "--yes"]);
+    assert_eq!(parse_json_entries(&updated.stdout)[0]["status"], "updated");
+    assert_output_not_contains(&updated, "mock-");
+    assert_eq!(read_entry()["sourceBaseUrl"], userinfo.as_str());
+    assert_ne!(read_entry()["wellKnownDigest"], entry["wellKnownDigest"]);
 }

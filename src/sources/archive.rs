@@ -3,7 +3,8 @@
 //! and link entries, ZIP64 handling, local/central consistency, CRC32).
 use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::sanitize::sanitize_metadata;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 const ZIP_LOCAL_FILE_HEADER: u32 = 0x0403_4b50;
@@ -13,6 +14,7 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY: u32 = 0x0606_4b50;
 const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR: u32 = 0x0706_4b50;
 const ZIP_END_MIN_SIZE: usize = 22;
 const ZIP_MAX_COMMENT_SIZE: usize = 0xffff;
+const ZIP_HOST_UNIX: u8 = 3;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 const CP437_HIGH_BYTES: [char; 128] = [
@@ -237,18 +239,100 @@ fn read_central_directory(buffer: &[u8], end_offset: usize) -> Result<CentralDir
     })
 }
 
+const MAX_ARCHIVE_PATH_LENGTH: usize = 4096;
+const MAX_ARCHIVE_PATH_DEPTH: usize = 128;
+
+pub(crate) fn unsafe_archive_path(path: &str) -> Diagnostic {
+    Diagnostic::new(
+        "SKILLS_ARCHIVE_UNSAFE_PATH",
+        format!("Archive contains unsafe path: {}", sanitize_metadata(path)),
+    )
+}
+
+/// Whether a path starts with a Windows drive (`C:`).
+pub(crate) fn has_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+enum PathNode {
+    File(String),
+    Dir {
+        path: String,
+        children: HashMap<String, PathNode>,
+    },
+}
+
+impl PathNode {
+    fn path(&self) -> &str {
+        match self {
+            PathNode::File(path) | PathNode::Dir { path, .. } => path,
+        }
+    }
+}
+
+/// Rejects duplicate, case-colliding, file/dir-colliding, and excessively
+/// deep/long archive paths in linear time.
+#[derive(Default)]
+pub(crate) struct ArchivePathTracker {
+    root: HashMap<String, PathNode>,
+}
+
+impl ArchivePathTracker {
+    pub(crate) fn add_file(&mut self, normalized_path: &str) -> Result<()> {
+        if normalized_path.encode_utf16().count() > MAX_ARCHIVE_PATH_LENGTH {
+            let start: String = normalized_path.chars().take(128).collect();
+            return Err(unsafe_archive_path(&format!("{start}... (path too long)")));
+        }
+        let parts: Vec<&str> = normalized_path.split('/').collect();
+        if parts.len() > MAX_ARCHIVE_PATH_DEPTH {
+            return Err(unsafe_archive_path(&format!(
+                "{}/... (path too deep)",
+                parts[..8].join("/")
+            )));
+        }
+        let collision = |existing: &PathNode| {
+            unsafe_archive_path(&format!(
+                "{normalized_path} (collides with {})",
+                existing.path()
+            ))
+        };
+
+        let (name, folders) = parts.split_last().expect("split yields at least one part");
+        let mut children = &mut self.root;
+        for folder in folders {
+            let node = children
+                .entry(folder.to_lowercase())
+                .or_insert_with(|| PathNode::Dir {
+                    path: normalized_path.to_string(),
+                    children: HashMap::new(),
+                });
+            match node {
+                PathNode::File(_) => return Err(collision(node)),
+                PathNode::Dir { children: next, .. } => children = next,
+            }
+        }
+        match children.entry(name.to_lowercase()) {
+            Entry::Occupied(existing) => Err(match existing.get() {
+                PathNode::File(path) if path == normalized_path => {
+                    unsafe_archive_path(&format!("{normalized_path} (duplicate archive entry)"))
+                }
+                existing => collision(existing),
+            }),
+            Entry::Vacant(slot) => {
+                slot.insert(PathNode::File(normalized_path.to_string()));
+                Ok(())
+            }
+        }
+    }
+}
+
 fn normalize_archive_path(raw_path: &str) -> Option<String> {
     if raw_path.is_empty() || raw_path.contains('\0') {
         return None;
     }
     let path = raw_path.replace('\\', "/");
-    if path.starts_with('/')
-        || path
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-            && path.as_bytes().get(1) == Some(&b':')
-    {
+    if path.starts_with('/') || has_drive_prefix(&path) {
         return None;
     }
     let parts: Vec<&str> = path.split('/').collect();
@@ -261,7 +345,7 @@ fn normalize_archive_path(raw_path: &str) -> Option<String> {
         .cloned()
         .collect::<Vec<_>>()
         .join("/");
-    if normalized.is_empty() && !path.ends_with('/') {
+    if (normalized.is_empty() && !path.ends_with('/')) || has_drive_prefix(&normalized) {
         return None;
     }
     if path.ends_with('/') && !normalized.is_empty() {
@@ -300,11 +384,12 @@ fn find_extra_field(
 
 fn decode_file_name(
     bytes: &[u8],
-    is_utf8: bool,
+    has_utf8_flag: bool,
+    host_system: u8,
     unicode_path_extra: Option<(usize, usize)>,
     buffer: &[u8],
 ) -> Result<String> {
-    if is_utf8 {
+    if has_utf8_flag {
         return String::from_utf8(bytes.to_vec())
             .map_err(|_| invalid_archive("Invalid zip archive: invalid UTF-8 file name"));
     }
@@ -313,6 +398,12 @@ fn decode_file_name(
         if extra.len() >= 5 && extra[0] == 1 && u32le(extra, 1) == crc32(bytes) {
             return String::from_utf8(extra[5..].to_vec())
                 .map_err(|_| invalid_archive("Invalid zip archive: invalid UTF-8 file name"));
+        }
+    }
+    // `ditto` and `zip` on macOS write UTF-8 names without setting the UTF-8 flag.
+    if host_system == ZIP_HOST_UNIX {
+        if let Ok(name) = std::str::from_utf8(bytes) {
+            return Ok(name.to_string());
         }
     }
     let mut decoded = String::with_capacity(bytes.len());
@@ -430,6 +521,7 @@ pub(crate) fn read_zip_archive_full(
 
     let mut files: Vec<ZipEntry> = Vec::new();
     let mut executables: HashSet<String> = HashSet::new();
+    let mut path_tracker = ArchivePathTracker::default();
     let mut extracted_bytes: u64 = 0;
     let mut offset = central_offset;
 
@@ -439,6 +531,7 @@ pub(crate) fn read_zip_archive_full(
             return Err(invalid_archive("Invalid zip central directory entry"));
         }
 
+        let host_system = buffer[offset + 5];
         let flags = u16le(buffer, offset + 8);
         let method = u16le(buffer, offset + 10);
         let expected_checksum = u32le(buffer, offset + 16);
@@ -468,16 +561,15 @@ pub(crate) fn read_zip_archive_full(
 
         let central_file_name = &buffer[name_start..extra_offset];
         let unicode_extra = find_extra_field(buffer, extra_offset, extra_length, 0x7075)?;
-        let raw_file_name =
-            decode_file_name(central_file_name, flags & 0x800 != 0, unicode_extra, buffer)?;
+        let raw_file_name = decode_file_name(
+            central_file_name,
+            flags & 0x800 != 0,
+            host_system,
+            unicode_extra,
+            buffer,
+        )?;
         let Some(file_name) = normalize_archive_path(&raw_file_name) else {
-            return Err(Diagnostic::new(
-                "SKILLS_ARCHIVE_UNSAFE_PATH",
-                format!(
-                    "Archive contains unsafe path: {}",
-                    sanitize_metadata(&raw_file_name)
-                ),
-            ));
+            return Err(unsafe_archive_path(&raw_file_name));
         };
         if flags & 0x1 != 0 {
             return Err(Diagnostic::new(
@@ -510,6 +602,7 @@ pub(crate) fn read_zip_archive_full(
         if is_directory {
             continue;
         }
+        path_tracker.add_file(&file_name)?;
 
         let local_header_offset = usize::try_from(local_header_offset).unwrap_or(usize::MAX);
         ensure_range(buffer, local_header_offset, 30, "local file header")?;
@@ -572,20 +665,13 @@ pub(crate) fn read_zip_archive_full(
             return Err(invalid_archive("Zip entry checksum mismatch"));
         }
 
-        let entry = ZipEntry {
-            path: file_name.clone(),
-            contents,
-        };
-        if let Some(existing) = files.iter_mut().find(|f| f.path == file_name) {
-            *existing = entry;
-        } else {
-            files.push(entry);
-        }
         if (external_attributes >> 16) & 0o111 != 0 {
-            executables.insert(file_name);
-        } else {
-            executables.remove(&file_name);
+            executables.insert(file_name.clone());
         }
+        files.push(ZipEntry {
+            path: file_name,
+            contents,
+        });
     }
 
     if Some(offset as u64) != central_directory.offset.checked_add(central_directory.size) {

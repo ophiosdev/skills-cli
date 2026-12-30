@@ -3,6 +3,7 @@ use crate::commands::add::output::{
     log_auto_selected_skills, render_install_summary, result_rows, show_skill_list,
     start_update_notice, SummaryItem,
 };
+use crate::commands::add::strict_install;
 use crate::commands::add::well_known::{handle_well_known_skills, WellKnownOutcome};
 use crate::diagnostics::{format_error, Diagnostic, Result};
 use crate::skills::discovery::{
@@ -758,6 +759,19 @@ fn run_add_main(
         }
     }
 
+    let config_include_internal =
+        crate::config::loader::get_raw_config_value(config, "includeInternal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let auto_include_internal =
+        pipeline::includes_named_internal_skills(runner.options.skill.as_deref())
+            || should_install_internal_skills()
+            || config_include_internal;
+    let include_internal = runner
+        .options
+        .include_internal
+        .unwrap_or(auto_include_internal);
+
     if parsed.kind == SourceKind::WellKnown {
         if json_mode {
             return Ok(runner.finish(
@@ -766,6 +780,7 @@ fn run_add_main(
             ));
         }
         let mut handle_options = runner.options.clone();
+        handle_options.include_internal = Some(include_internal);
         handle_options.config = Some(config.clone());
         match handle_well_known_skills(source, &parsed.url, &handle_options, explicitly_selected) {
             Ok(WellKnownOutcome::Installed(agents)) => {
@@ -781,19 +796,6 @@ fn run_add_main(
             Err(error) => return Err(FlowError::Diag(error)),
         }
     }
-
-    let config_include_internal =
-        crate::config::loader::get_raw_config_value(config, "includeInternal")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-    let auto_include_internal =
-        pipeline::includes_named_internal_skills(runner.options.skill.as_deref())
-            || should_install_internal_skills()
-            || config_include_internal;
-    let include_internal = runner
-        .options
-        .include_internal
-        .unwrap_or(auto_include_internal);
 
     if parsed.kind == SourceKind::Local {
         let local_path: &str = parsed.local_path.as_deref().unwrap_or(&parsed.url);
@@ -819,6 +821,8 @@ fn run_add_main(
         requested_all.clone()
     };
     let list_mode = runner.options.list == Some(true);
+    let reject_duplicates =
+        !list_mode && strict_install::config_is(Some(config), "duplicates", "error");
 
     let mut resolved = pipeline::resolve_skills(
         &parsed,
@@ -828,6 +832,7 @@ fn run_add_main(
             requested_skills: requested_all,
             cli_skill_patterns: true,
             exclude: runner.options.exclude.clone(),
+            include_duplicate_names: reject_duplicates,
             ..Default::default()
         },
     )
@@ -856,8 +861,14 @@ fn run_add_main(
             true,
         )
     } else {
+        // Select among one skill per name; the duplicates are rejected below.
+        let mut candidates = resolved.skills.clone();
+        if reject_duplicates {
+            let mut seen = HashSet::new();
+            candidates.retain(|skill| seen.insert(get_skill_display_name(skill)));
+        }
         select_add_skills(
-            &resolved.skills,
+            &candidates,
             if list_mode { &[] } else { &requested },
             &runner.options.exclude,
             false,
@@ -1030,6 +1041,25 @@ fn run_add_main(
             .filter(|i| seen_picked.insert(*i))
             .filter_map(|i| selected_skills.get(i).cloned())
             .collect();
+    }
+
+    if reject_duplicates {
+        let names: Vec<String> = selected_skills.iter().map(get_skill_display_name).collect();
+        let located: Vec<(String, Option<String>)> = resolved
+            .skills
+            .iter()
+            .map(|skill| {
+                let folder = pipeline::get_skill_source_path(&resolved, skill).map(|path| {
+                    path.rsplit_once('/')
+                        .map_or_else(|| ".".to_string(), |(dir, _)| dir.to_string())
+                });
+                (get_skill_display_name(skill), folder)
+            })
+            .collect();
+        strict_install::reject_duplicate_names(&names, &located)?;
+    }
+    if strict_install::config_is(Some(config), "symlinks", "reject") {
+        strict_install::reject_skill_symlinks(&resolved, &selected_skills)?;
     }
 
     // Security audit (public GitHub repos only; sequential here).

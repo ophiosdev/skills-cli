@@ -1,7 +1,7 @@
 //! Port of `src/skills/frontmatter`.
 use crate::diagnostics::{Diagnostic, Result};
 use crate::skills::frontmatter_fast::{
-    frontmatter_offset, match_closing_delimiter, match_frontmatter_parts,
+    frontmatter_offset, match_closing_delimiter, match_frontmatter_parts, match_opening_delimiter,
     try_fast_parse_simple_yaml,
 };
 use serde_json::{Map, Value};
@@ -42,7 +42,8 @@ pub fn parse_frontmatter(raw: &str) -> Result<ParsedFrontmatter> {
 
 fn yaml_key_to_string(key: serde_yaml::Value) -> String {
     match key {
-        serde_yaml::Value::Null => "null".to_string(),
+        // The `yaml` package names a null key with an empty string.
+        serde_yaml::Value::Null => String::new(),
         serde_yaml::Value::Bool(b) => b.to_string(),
         serde_yaml::Value::Number(n) => n.to_string(),
         serde_yaml::Value::String(s) => s,
@@ -325,15 +326,8 @@ pub(crate) fn js_split_lines(body: &str) -> Vec<String> {
 pub fn set_frontmatter_name(raw: &str, name: &str) -> Result<String> {
     let offset = frontmatter_offset(raw);
     let tail = &raw[offset..];
-    // Match `^(---(\r?\n))([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))`.
-    let open_end = if tail.starts_with("---\r\n") {
-        Some(5)
-    } else if tail.starts_with("---\n") {
-        Some(4)
-    } else {
-        None
-    };
-    let Some(open_end) = open_end else {
+    // Match `^(---[ \t]*(\r?\n))([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))`.
+    let Some(open_end) = match_opening_delimiter(tail) else {
         return Ok(raw.to_string());
     };
     let open_delimiter = &tail[..open_end];

@@ -217,6 +217,53 @@ fn validates_git_submodule_policy_and_rejects_local_writes() {
 }
 
 #[test]
+fn keeps_the_git_age_policy_global_and_distinguishes_omitted_verification_from_false() {
+    let f = fixture();
+    let path = get_global_config_path(Some(&f.env));
+    let set = |key: &str, value: &str| {
+        set_config_value(&path, key, &[value.to_string()], ConfigScope::Global)
+    };
+    let verified = || get_effective_config_value(&load(&f).config, "git.verifiedOnly");
+    assert_eq!(verified(), Some(json!(false)));
+    set("git.minimumAge", "60").unwrap();
+    write_file(
+        &f.cwd.join("skills.config.yaml"),
+        "git:\n  verifiedOnly: false\n  minimumAge: 0\n",
+    );
+    assert_eq!(verified(), Some(json!(true)));
+    set("git.verifiedOnly", "false").unwrap();
+    assert_eq!(
+        load(&f).config.extra["git"],
+        json!({ "minimumAge": 60, "verifiedOnly": false })
+    );
+    unset_config_value(&path, "git.verifiedOnly", ConfigScope::Global).unwrap();
+    assert_eq!(verified(), Some(json!(true)));
+    for value in ["-1", "1.5", "1d", "", "9007199254740992"] {
+        let error = set("git.minimumAge", value).unwrap_err();
+        assert!(error.message.contains("git.minimumAge"), "{value}");
+    }
+
+    write_file(
+        &path,
+        "git:\n  minimumAge: 1.5\n  verifiedOnly: maybe\n  submodules: all\n",
+    );
+    let loaded = load(&f);
+    assert_eq!(loaded.config.extra["git"], json!({ "submodules": "all" }));
+    let messages: Vec<&str> = loaded.warnings.iter().map(|w| w.message.as_str()).collect();
+    for expected in [
+        "\"git.minimumAge\"",
+        "expected a non-negative integer in minutes",
+        "\"git.verifiedOnly\"",
+        "expected true or false",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(expected)),
+            "{expected}: {messages:?}"
+        );
+    }
+}
+
+#[test]
 fn allows_exclude_in_both_layers_and_lets_local_override_global_per_key() {
     let f = fixture();
     std::fs::create_dir_all(f.xdg_config_home.join("skills")).unwrap();
@@ -321,6 +368,110 @@ fn throws_parse_error_on_malformed_yaml_or_non_mapping_root() {
     );
     let err = load_with(&f, &f.env).unwrap_err();
     assert_eq!(err.code, "SKILLS_CONFIG_PARSE_ERROR");
+}
+
+#[test]
+fn reports_the_line_and_column_of_a_yaml_syntax_error_when_reading_or_editing() {
+    let f = fixture();
+    let path = f.cwd.join("skills.config.yaml");
+    for (content, position) in [
+        (
+            "# Team defaults\nmode: copy\nlockfile: true\nmode: symlink\n",
+            "skills.config.yaml:4:1: ",
+        ),
+        (
+            "agents:\n  include:\n    - codex\n  default: []\n  include: []\n",
+            "skills.config.yaml:5:3: ",
+        ),
+    ] {
+        write_file(&path, content);
+        let read = load_with(&f, &f.env).unwrap_err();
+        assert!(read.message.contains(position), "{}", read.message);
+        let edit =
+            set_config_value(&path, "mode", &["auto".to_string()], ConfigScope::Local).unwrap_err();
+        assert!(edit.message.contains(position), "{}", edit.message);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    }
+}
+
+#[test]
+fn edits_nested_keys_of_an_empty_section_and_rejects_a_section_that_is_not_a_mapping() {
+    let f = fixture();
+    let path = f.cwd.join("skills.config.yaml");
+    let read = || std::fs::read_to_string(&path).unwrap();
+    let set = || {
+        set_config_value(
+            &path,
+            "agents.default",
+            &["claude-code".to_string()],
+            ConfigScope::Local,
+        )
+    };
+    let unset = || unset_config_value(&path, "agents.default", ConfigScope::Local);
+
+    for section in ["agents:", "agents: ~", "agents: null # none"] {
+        let content = format!("mode: copy\n{section}\n#   include: [codex]\n");
+        write_file(&path, &content);
+        unset().unwrap();
+        assert_eq!(read(), content);
+
+        set().unwrap();
+        assert_eq!(
+            config_json(&load(&f)),
+            json!({"mode": "copy", "agents": {"default": ["claude-code"]}})
+        );
+        assert!(read().contains("#   include: [codex]"), "{}", read());
+    }
+
+    for section in [
+        "agents: codex\n",
+        "agents: [codex]\n",
+        "agents:\n  - codex\n",
+    ] {
+        write_file(&path, section);
+        for error in [set().unwrap_err(), unset().unwrap_err()] {
+            assert_eq!(error.code, "SKILLS_CONFIG_PARSE_ERROR");
+            assert!(
+                error
+                    .message
+                    .contains("\"agents\" must be a YAML mapping (object)"),
+                "{}",
+                error.message
+            );
+        }
+        assert_eq!(read(), section);
+    }
+}
+
+#[test]
+fn edits_nested_keys_of_a_flow_style_section_and_keeps_the_others() {
+    let f = fixture();
+    let path = f.cwd.join("skills.config.yaml");
+    write_file(
+        &path,
+        "agents: {include: [codex], exclude: [cursor]} # team\n",
+    );
+    set_config_value(
+        &path,
+        "agents.default",
+        &["claude-code".to_string()],
+        ConfigScope::Local,
+    )
+    .unwrap();
+    assert_eq!(
+        config_json(&load(&f)),
+        json!({"agents": {
+            "include": ["codex"], "exclude": ["cursor"], "default": ["claude-code"]
+        }})
+    );
+    assert!(std::fs::read_to_string(&path).unwrap().contains("# team"));
+
+    write_file(&path, "agents: {include: [codex], exclude: [cursor]}\n");
+    unset_config_value(&path, "agents.exclude", ConfigScope::Local).unwrap();
+    assert_eq!(
+        config_json(&load(&f)),
+        json!({"agents": {"include": ["codex"]}})
+    );
 }
 
 #[test]

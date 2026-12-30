@@ -90,6 +90,16 @@ pub fn get(url: &str) -> Result<HttpResponse> {
     request("GET", url, &[], None)
 }
 
+/// GET with a deadline for the whole exchange, including the body.
+pub fn get_with_timeout(url: &str, timeout: std::time::Duration) -> Result<HttpResponse> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .build(),
+    );
+    convert(agent.get(url).call())
+}
+
 pub fn get_with_headers(url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse> {
     request("GET", url, headers, None)
 }

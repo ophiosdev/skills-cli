@@ -338,3 +338,69 @@ fn text_after_the_dashes_does_not_close_the_frontmatter() {
     assert_eq!(parse_frontmatter(unclosed).unwrap().content, unclosed);
     assert_eq!(set_frontmatter_name(unclosed, "beta").unwrap(), unclosed);
 }
+
+#[test]
+fn tolerates_spaces_or_tabs_after_the_opening_delimiter() {
+    for (raw, content) in [
+        (
+            "--- \nname: my-skill\ndescription: A skill.\n---\n# Body\n",
+            "# Body\n",
+        ),
+        (
+            "---\t\r\nname: my-skill\r\ndescription: A skill.\r\n---\r\n# Body\r\n",
+            "# Body\r\n",
+        ),
+    ] {
+        let got = parse_frontmatter(raw).unwrap();
+        assert_eq!(
+            json!(got.data),
+            json!({"name": "my-skill", "description": "A skill."})
+        );
+        assert_eq!(got.content, content);
+    }
+    for raw in [
+        "----\nname: my-skill\n---\n",
+        "---js\nname: my-skill\n---\n",
+        "--- foo\nname: my-skill\n---\n",
+    ] {
+        let got = parse_frontmatter(raw).unwrap();
+        assert!(got.data.is_empty(), "{raw:?}");
+        assert_eq!(got.content, raw);
+    }
+    let raw = "--- \t\r\nname: alpha\r\ndescription: d\r\n---\r\n# Body\r\n";
+    assert_eq!(
+        set_frontmatter_name(raw, "beta").unwrap(),
+        raw.replace("alpha", "beta")
+    );
+}
+
+#[test]
+fn keeps_yaml_whitespace_and_keyword_keys_like_a_full_parser() {
+    assert!(try_fast_parse_simple_yaml("null: foo\ndescription: ok").is_none());
+    for (body, expected) in [
+        ("flag: true\u{a0}", json!({"flag": "true\u{a0}"})),
+        ("desc: hello\u{3000}", json!({"desc": "hello\u{3000}"})),
+        ("val: a\u{feff}", json!({"val": "a\u{feff}"})),
+        ("val: a\u{b}", json!({"val": "a\u{b}"})),
+        ("null: foo", json!({"": "foo"})),
+        ("Null: bar", json!({"": "bar"})),
+        ("NULL: baz", json!({"": "baz"})),
+        ("True: yes", json!({"true": "yes"})),
+        ("False: no", json!({"false": "no"})),
+        ("metadata:\n  null: bar", json!({"metadata": {"": "bar"}})),
+    ] {
+        let got = parse_frontmatter(&format!("---\n{body}\n---\n# Body\n")).unwrap();
+        assert_eq!(json!(got.data), expected, "{body:?}");
+    }
+    for body in [
+        "name: \"hello\"\u{a0}",
+        "key: \u{a0}\n  sub: val",
+        "null: foo\nNull: bar",
+        "true: a\nTrue: b",
+    ] {
+        assert!(
+            parse_frontmatter(&format!("---\n{body}\n---\n# Body\n")).is_err(),
+            "{body:?}"
+        );
+    }
+}

@@ -612,3 +612,37 @@ fn refuses_to_read_or_write_through_symlinked_or_non_regular_gitignore() {
     let checker = UserGitignoreChecker::new(&project, Some(&project), None);
     assert!(!checker.is_covered_by_user_rules(".agents/skills/foo", false));
 }
+
+#[test]
+fn ignores_a_leading_utf8_bom_the_way_git_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(init.success());
+    std::fs::create_dir_all(dir.path().join(".agents/skills/foo")).unwrap();
+    // Only a BOM at the very start is skipped; later ones are part of the pattern.
+    for (content, ignored) in [
+        ("\u{feff}.agents/\n", true),
+        ("node_modules/\n\u{feff}.agents/\n", false),
+    ] {
+        write_file(&dir.path().join(".gitignore"), content);
+        let git = Command::new("git")
+            .args(["check-ignore", "-q", "--no-index", ".agents/skills/foo"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert_eq!(git.success(), ignored, "git: {content:?}");
+        let result = add_paths_to_gitignore(&AddPathsToGitignoreOptions {
+            cwd: dir.path().to_path_buf(),
+            paths: vec![SyncedSkillPath {
+                rel_path: ".agents/skills/foo".to_string(),
+                is_dir: true,
+            }],
+        })
+        .unwrap();
+        assert_eq!(result.added.is_empty(), ignored, "{content:?}");
+    }
+}

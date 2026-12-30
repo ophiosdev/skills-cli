@@ -1,4 +1,6 @@
-use crate::config::loader::{get_raw_config_value, load_config_layers, InternalLoadConfigOptions};
+use crate::config::loader::{
+    commit_policy_from_config, get_raw_config_value, load_config_layers, InternalLoadConfigOptions,
+};
 use crate::diagnostics::Result;
 use crate::types::SkillsConfig;
 use std::path::PathBuf;
@@ -44,6 +46,8 @@ pub fn apply_runtime_config(config: &SkillsConfig, overrides: &RuntimeConfigOver
     let submodules = get_raw_config_value(config, "git.submodules")
         .and_then(|value| value.as_str().map(str::to_string));
     crate::sources::git::set_submodules_policy(submodules.as_deref() == Some("all"));
+
+    crate::security::commit_policy::set_commit_policy(Some(commit_policy_from_config(config)));
 
     let audit_enabled =
         get_raw_config_value(config, "audit.enabled").and_then(|value| value.as_bool());

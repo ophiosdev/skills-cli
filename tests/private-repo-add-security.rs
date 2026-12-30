@@ -143,7 +143,15 @@ fn cli_env(fx: &Fixture, base: &str, opt_out: bool, sources: &[&str]) -> HashMap
             }
         }
     }
-    pairs.push(("GIT_CONFIG_COUNT".to_string(), prefixes.len().to_string()));
+    // These replace the shared test Git config, so keep its LF checkouts:
+    // pack hashes cover the exact bytes.
+    let last = prefixes.len();
+    pairs.push(("GIT_CONFIG_COUNT".to_string(), (last + 1).to_string()));
+    pairs.push((
+        format!("GIT_CONFIG_KEY_{last}"),
+        "core.autocrlf".to_string(),
+    ));
+    pairs.push((format!("GIT_CONFIG_VALUE_{last}"), "false".to_string()));
     for (i, prefix) in prefixes.iter().enumerate() {
         pairs.push((
             format!("GIT_CONFIG_KEY_{i}"),
@@ -429,4 +437,138 @@ fn does_not_look_up_a_self_hosted_repo_on_the_github_api() {
         "no /tele/t request for a self-hosted source: {:?}",
         captured_paths(&requests)
     );
+}
+
+// --- pack entries installed from their source repo (#3293, #3342) -----------
+
+const PACK_URL: &str = "https://skills.sh/p/demo";
+
+struct PackFixture {
+    fx: Fixture,
+    server: TestServer,
+    home: PathBuf,
+    state: PathBuf,
+    pinned: String,
+}
+
+fn pack_fixture() -> PackFixture {
+    let fx = make_fixture();
+    let pinned = std::fs::read_to_string(fx.repo.join("SKILL.md")).unwrap();
+    let tree_hash = skills::sources::skills_sh::compute_skills_sh_tree_hash(&[(
+        "SKILL.md".to_string(),
+        pinned.clone(),
+    )]);
+    let server = TestServer::routes_with(|_| None);
+    let index = serde_json::json!({ "skills": [{
+        "name": "private-skill",
+        "description": "Private repository skill",
+        "files": ["SKILL.md"],
+        "source": { "repo": "acme/public-skills", "skill": "private-skill", "treeHash": tree_hash },
+    }]});
+    let base = "/p/demo/.well-known/agent-skills";
+    server.set_text(&format!("{base}/index.json"), 200, &index.to_string());
+    server.set_text(&format!("{base}/private-skill/SKILL.md"), 200, &pinned);
+    let home = fx._root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let state = fx._root.path().join("state");
+    PackFixture {
+        fx,
+        server,
+        home,
+        state,
+        pinned,
+    }
+}
+
+impl PackFixture {
+    fn add(&self, global: bool, extra: &[&str]) {
+        let mut env = cli_env(&self.fx, &self.server.base, true, &["acme/public-skills"]);
+        for (key, value) in [
+            ("SKILLS_DOWNLOAD_URL", self.server.base.clone()),
+            ("HOME", self.home.to_string_lossy().into_owned()),
+            ("USERPROFILE", self.home.to_string_lossy().into_owned()),
+            ("XDG_STATE_HOME", self.state.to_string_lossy().into_owned()),
+        ] {
+            env.insert(key.to_string(), value);
+        }
+        let mut args = vec!["add", PACK_URL, "-y", "-a", "codex"];
+        if global {
+            args.push("-g");
+        }
+        args.extend_from_slice(extra);
+        let result = run_cli(&args, Some(&self.fx.project), Some(&env), None, None);
+        println!("{}{}", result.stdout, result.stderr);
+        assert_ok(&result);
+    }
+
+    fn installed(&self, global: bool) -> PathBuf {
+        let base = if global { &self.home } else { &self.fx.project };
+        base.join(".agents").join("skills").join("private-skill")
+    }
+}
+
+fn honors_pack_source_lock_options(global: bool) {
+    let pack = pack_fixture();
+    let lock_path = if global {
+        pack.state.join("skills").join(".skill-lock.json")
+    } else {
+        pack.fx.project.join("skills-lock.json")
+    };
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
+    let entry = || {
+        serde_json::from_str::<serde_json::Value>(&read(&lock_path)).unwrap()["skills"]
+            ["private-skill"]
+            .clone()
+    };
+    let installed = pack.installed(global).join("SKILL.md");
+
+    pack.add(global, &["--no-lockfile"]);
+    assert_eq!(read(&installed), pack.pinned);
+    assert!(!lock_path.exists());
+
+    pack.add(global, &[]);
+    assert_eq!(entry()["source"], "acme/public-skills");
+    assert!(entry().get("installMode").is_none());
+
+    let existing = read(&lock_path).replace("acme/public-skills", "acme/other-skills");
+    std::fs::write(&lock_path, &existing).unwrap();
+    std::fs::write(&installed, "stale").unwrap();
+    pack.add(global, &["--no-lockfile", "--copy"]);
+    assert_eq!(read(&installed), pack.pinned);
+    assert_eq!(read(&lock_path), existing);
+
+    pack.add(global, &["--copy"]);
+    assert_eq!(entry()["source"], "acme/public-skills");
+    assert_eq!(entry()["installMode"], "copy");
+}
+
+#[test]
+fn honors_pack_source_lock_options_for_project_installs() {
+    honors_pack_source_lock_options(false);
+}
+
+#[test]
+fn honors_pack_source_lock_options_for_global_installs() {
+    honors_pack_source_lock_options(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_reject_installs_the_pack_copy_when_the_source_repo_contains_links() {
+    let pack = pack_fixture();
+    std::os::unix::fs::symlink("SKILL.md", pack.fx.repo.join("link.md")).unwrap();
+    git(&pack.fx.repo, &["add", "."]);
+    git(&pack.fx.repo, &["commit", "-q", "-m", "link"]);
+    let link = pack.installed(false).join("link.md");
+
+    pack.add(false, &["--copy"]);
+    assert!(link.exists());
+
+    write_file(
+        &pack.fx.project.join("skills.config.yaml"),
+        "symlinks: reject\n",
+    );
+    pack.add(false, &["--copy"]);
+    assert!(pack.installed(false).join("SKILL.md").exists());
+    assert!(!link.exists());
 }

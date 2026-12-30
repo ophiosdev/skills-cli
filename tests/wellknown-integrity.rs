@@ -208,6 +208,7 @@ fn does_not_downgrade_when_fetching_a_single_skill() {
         true,
     ));
     let normalized = skills::sources::wellknown::NormalizedWellKnownEntry {
+        source: None,
         name: "example".into(),
         description: "Example".into(),
         source_url: format!("{}/artifact", server.base),

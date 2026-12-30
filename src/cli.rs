@@ -8,7 +8,7 @@ use crate::commands::init::{parse_init_options, run_init};
 use crate::commands::install::{parse_install_options, run_install_from_lock};
 use crate::commands::list::{parse_list_options, run_list};
 use crate::commands::migrate::run_migrate;
-use crate::commands::remove::{parse_remove_options, remove_command};
+use crate::commands::remove::{parse_remove_options, run_remove};
 use crate::commands::specs::config_specs;
 use crate::commands::sync::{parse_sync_options, run_sync};
 use crate::commands::update::update::{parse_update_options, run_update};
@@ -18,6 +18,7 @@ use crate::diagnostics::{format_error, Diagnostic, Result as DiagResult};
 use crate::types::SkillsConfig;
 use crate::ui::color::{color_enabled, BOLD, DIM, GRAYS, RESET, TEXT};
 use crate::utils::args::{verify_cli_args, ParseCliArgsOptions};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 /// Logo lines (`LOGO_LINES` in `cli`).
@@ -504,7 +505,8 @@ fn run_command(command: &str, rest: &[String], in_agent: bool) -> i32 {
                 if let Err(error) = load(rest, false, None) {
                     return report(&error);
                 }
-                if !in_agent {
+                // Only the interactive picker opens with the logo.
+                if parsed.query.is_empty() && std::io::stdin().is_terminal() && !in_agent {
                     show_logo();
                     println!();
                 }
@@ -617,10 +619,7 @@ fn run_command(command: &str, rest: &[String], in_agent: bool) -> i32 {
             if let Err(error) = load(rest, options.no_config, None) {
                 return report(&error);
             }
-            match remove_command(&skills, &options) {
-                Ok(_) => 0,
-                Err(error) => report(&error),
-            }
+            finish(run_remove(&skills, &options))
         }
         "sync" | "experimental_sync" => {
             let options = match parse_sync_options(rest) {

@@ -3733,3 +3733,132 @@ fn add_keeps_installed_skill_when_later_add_targets_same_folder() {
     );
     assert_eq!(fs::read_to_string(&lock).unwrap(), "{not valid json");
 }
+
+// --- duplicates: error / symlinks: reject (#3342) ---------------------------
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn add_universal(source: &str, project: &Path, extra: &[&str]) -> CliResult {
+    let mut args = vec!["add", source, "-a", "universal", "-y"];
+    args.extend_from_slice(extra);
+    cli(&args, Some(project), None)
+}
+
+#[test]
+fn rejects_duplicate_names_before_writing_only_when_config_sets_duplicates_error() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, project) = create_skill_fixture(root.path(), &["twin", "twin", "solo"]);
+    let add = |extra: &[&str]| add_universal(&s(&source), &project, extra);
+    write_file(&project.join("skills.config.yaml"), "duplicates: error\n");
+
+    for extra in [
+        &[][..],
+        &["--skill", "twin"],
+        &["--skill", "twin", "--rename", "other"],
+    ] {
+        let rejected = add(extra);
+        assert_eq!(rejected.exit_code, 1);
+        assert!(
+            rejected
+                .stdout
+                .contains("twin: skills/candidate-0, skills/candidate-1"),
+            "{}",
+            rejected.stdout
+        );
+        assert_eq!(dir_names(&project), ["skills.config.yaml"]);
+    }
+
+    let listed = add(&["--list"]);
+    assert_ok(&listed);
+    assert!(
+        listed.stdout.contains("Found 2 skills"),
+        "{}",
+        listed.stdout
+    );
+
+    let skills_dir = project.join(".agents").join("skills");
+    assert_ok(&add(&["--skill", "solo"]));
+    assert_eq!(dir_names(&skills_dir), ["solo"]);
+    assert_ok(&add(&["--no-config"]));
+    assert!(skills_dir.join("twin").join("SKILL.md").exists());
+}
+
+#[test]
+fn removes_the_temporary_clone_when_config_rejects_the_install() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, project) = create_skill_fixture(root.path(), &["twin", "twin"]);
+    let temp = root.path().join("temp");
+    fs::create_dir_all(&temp).unwrap();
+    write_file(&project.join("skills.config.yaml"), "duplicates: error\n");
+    git(&source, &["init", "-q"]);
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-qm", "fixture"]);
+    let temp_path = s(&temp);
+    let env = env_of(&[
+        ("TMPDIR", &temp_path),
+        ("TEMP", &temp_path),
+        ("TMP", &temp_path),
+    ]);
+    let result = cli(
+        &["add", &file_url(&source), "-a", "universal", "-y"],
+        Some(&project),
+        Some(&env),
+    );
+    assert_eq!(result.exit_code, 1);
+    assert!(result.stdout.contains("SKILLS_DUPLICATE_SKILL_NAME"));
+    let left: Vec<String> = dir_names(&temp)
+        .into_iter()
+        .filter(|name| name.starts_with("skills-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_selected_skills_containing_symlinks_when_config_sets_symlinks_reject() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, project) = create_skill_fixture(root.path(), &["linked", "plain"]);
+    let linked = source.join("skills").join("candidate-0");
+    fs::create_dir_all(linked.join("docs")).unwrap();
+    std::os::unix::fs::symlink("../SKILL.md", linked.join("docs/inside.md")).unwrap();
+    std::os::unix::fs::symlink(&project, linked.join("out\nside")).unwrap();
+    write_file(&project.join("skills.config.yaml"), "symlinks: reject\n");
+
+    let rejected = add_universal(&s(&source), &project, &[]);
+    assert_eq!(rejected.exit_code, 1);
+    for line in ["linked: docs/inside.md", "linked: out side"] {
+        assert!(rejected.stdout.contains(line), "{}", rejected.stdout);
+    }
+    assert_eq!(dir_names(&project), ["skills.config.yaml"]);
+
+    assert_ok(&add_universal(&s(&source), &project, &["--skill", "plain"]));
+    assert_eq!(
+        dir_names(&project.join(".agents").join("skills")),
+        ["plain"]
+    );
+}
+
+/// `skills add .` with a root SKILL.md cannot copy the project into itself (#3299).
+#[test]
+fn fails_when_a_root_skill_is_added_to_its_own_project() {
+    let root = tempfile::tempdir().unwrap();
+    write_file(
+        &root.path().join("SKILL.md"),
+        "---\nname: root-skill\ndescription: test\n---\n",
+    );
+    let result = add_universal(".", root.path(), &[]);
+    assert_eq!(result.exit_code, 1, "{}", result.stdout);
+    assert!(
+        result.stdout.contains("contains the install directory"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(dir_names(root.path()), ["SKILL.md"]);
+}

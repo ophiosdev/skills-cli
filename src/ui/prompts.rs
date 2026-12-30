@@ -906,7 +906,12 @@ pub fn print_frame_tty(lines: &[String]) {
         let _ = write!(out, "{line}{eol}");
     }
     let _ = out.flush();
-    LAST_FRAME_LINES.with(|n| n.set(lines.len()));
+    // Long lines wrap, so count terminal rows rather than lines.
+    let columns = crossterm::terminal::size()
+        .ok()
+        .map(|(columns, _)| usize::from(columns));
+    let rows = crate::ui::search_multiselect::count_visual_rows_for_lines(lines, columns);
+    LAST_FRAME_LINES.with(|n| n.set(rows));
 }
 
 /// Replace the current TTY frame with final answered lines. No-op off-TTY.

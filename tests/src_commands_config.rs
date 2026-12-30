@@ -90,6 +90,22 @@ fn config_init_set_get_list_unset_path_and_validate() {
         run(&["config", "set", "-g", "git.submodules", "all"]).exit_code,
         0
     );
+    let age = run(&["config", "set", "-g", "git.minimumAge", "60"]);
+    assert_ok(&age);
+    assert!(
+        age.stdout.contains("GitHub verification is required"),
+        "{}",
+        age.stdout
+    );
+    let verified = run(&["config", "get", "git.verifiedOnly"]);
+    assert_eq!(verified.stdout.trim(), "true");
+    let opt_out = run(&["config", "set", "-g", "git.verifiedOnly", "false"]);
+    assert_ok(&opt_out);
+    assert!(
+        opt_out.stderr.contains("SKILLS_UNVERIFIED_COMMIT_AGE"),
+        "{}",
+        opt_out.stderr
+    );
     assert_eq!(
         run(&["config", "set", "-g", "exclude", "global-skip"]).exit_code,
         0
@@ -514,4 +530,53 @@ fn add_explains_a_missing_git_executable() {
     assert!(output.contains("PATH"), "{output}");
     assert!(output.contains("git --version"), "{output}");
     assert!(!output.contains("os error"), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_runs_a_quoted_editor_with_arguments_without_evaluating_the_target_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let editor_dir = f.project.join("my editor");
+    let project = f.project.join("my $(echo pwned) project");
+    std::fs::create_dir_all(&project).unwrap();
+    let script = editor_dir.join("edit.sh");
+    write_file(
+        &script,
+        "#!/bin/sh\nif [ \"$1\" = --wait ]; then echo 'mode: copy' > \"$2\"; else echo 'mode: symlink' > \"$1\"; fi\n",
+    );
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = env_for(&f.home);
+    env.insert("VISUAL".into(), String::new());
+    env.insert("EDITOR".into(), format!("\"{}\" --wait", script.display()));
+    let edited = run_cli(&["config", "edit"], Some(&project), Some(&env), None, None);
+    assert_ok(&edited);
+    assert_eq!(
+        std::fs::read_to_string(project.join("skills.config.yaml")).unwrap(),
+        "mode: copy\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_runs_a_quoted_editor_with_arguments_without_evaluating_the_target_path() {
+    let f = fixture();
+    let project = f.project.join("my %USERNAME% project");
+    std::fs::create_dir_all(&project).unwrap();
+    let script = f.project.join("my editor").join("edit.cmd");
+    write_file(
+        &script,
+        "@echo off\r\nif \"%~1\"==\"--wait\" (echo mode: copy> \"%~2\") else (echo mode: symlink> \"%~1\")\r\n",
+    );
+    let mut env = env_for(&f.home);
+    env.insert("VISUAL".into(), String::new());
+    env.insert("EDITOR".into(), format!("\"{}\" --wait", script.display()));
+    let edited = run_cli(&["config", "edit"], Some(&project), Some(&env), None, None);
+    assert_ok(&edited);
+    assert_eq!(
+        std::fs::read_to_string(project.join("skills.config.yaml"))
+            .unwrap()
+            .trim(),
+        "mode: copy"
+    );
 }

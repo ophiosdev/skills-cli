@@ -658,6 +658,103 @@ fn records_git_tree_hashes_and_plugin_names_for_newly_discovered_global_github_s
 }
 
 #[test]
+fn syncs_global_plugin_groups_from_a_clone_and_keeps_groups_the_root_manifest_cannot_explain() {
+    let fx = Fx::new();
+    let plugin = |dir: &str, name: &str, skills: &[&str]| {
+        write_file(
+            &fx.repo.join(dir).join(".claude-plugin").join("plugin.json"),
+            &serde_json::json!({ "name": name, "skills": skills }).to_string(),
+        );
+    };
+    for name in ["beta", "gamma", "mirrored"] {
+        fx.skill(name, "");
+    }
+    // `add` also groups a skill by a same-named copy, or by a nested manifest for a tree URL.
+    copy_dir(
+        &fx.repo.join("skills/mirrored"),
+        &fx.repo.join("other/copy"),
+    );
+    // A folder name alone does not make a copy.
+    copy_dir(&fx.repo.join("skills/beta"), &fx.repo.join("other/gamma"));
+    write_file(
+        &fx.repo.join("tools/skills/nested/SKILL.md"),
+        "---\nname: nested\ndescription: nested\n---\n",
+    );
+    plugin("tools", "tools", &["./skills/nested"]);
+    plugin(
+        "",
+        "demo",
+        &[
+            "./skills/alpha",
+            "./skills/beta",
+            "./other/copy",
+            "./other/gamma",
+        ],
+    );
+    fx.commit("plugins");
+
+    let locked = |skill_dir: &str, plugin_name: Option<&str>| {
+        let source = fx.repo.join(skill_dir);
+        let name = source.file_name().unwrap();
+        copy_dir(&source, &fx.home.join(".claude").join("skills").join(name));
+        let mut entry = serde_json::json!({
+            "source": fx.url, "sourceUrl": fx.url, "sourceType": "git",
+            "skillPath": format!("{skill_dir}/SKILL.md"),
+            "skillFolderHash": skills::lock::local::compute_skill_folder_hash(&source).unwrap(),
+            "installedAt": "", "updatedAt": "",
+        });
+        if let Some(plugin_name) = plugin_name {
+            entry["pluginName"] = plugin_name.into();
+        }
+        entry
+    };
+    write_file(
+        &fx.global_lock_path(),
+        &serde_json::json!({ "version": 3, "skills": {
+            "alpha": locked("skills/alpha", None),
+            "beta": locked("skills/beta", Some("old-name")),
+            "gamma": locked("skills/gamma", Some("demo")),
+            "mirrored": locked("skills/mirrored", Some("demo")),
+            "nested": locked("tools/skills/nested", Some("tools")),
+        }})
+        .to_string(),
+    );
+    let groups = || {
+        let lock: serde_json::Value =
+            serde_json::from_str(&read_text(&fx.global_lock_path())).unwrap();
+        ["alpha", "beta", "gamma", "mirrored", "nested"].map(|name| {
+            lock["skills"][name]["pluginName"]
+                .as_str()
+                .map(str::to_string)
+        })
+    };
+    let before = groups();
+    assert_ok_both(&fx.cli(&["check", "-g"]));
+    assert_eq!(groups(), before);
+
+    let synced = [
+        Some("demo"),
+        Some("demo"),
+        None,
+        Some("demo"),
+        Some("tools"),
+    ]
+    .map(|group| group.map(str::to_string));
+    assert_ok_both(&fx.cli(&["update", "-g", "-y"]));
+    assert_eq!(groups(), synced);
+
+    for broken in [
+        r#"{ "name": "demo", }"#,
+        r#"{ "name": "demo", "skills": [1] }"#,
+    ] {
+        write_file(&fx.repo.join(".claude-plugin/plugin.json"), broken);
+        fx.commit("broken manifest");
+        assert_ok_both(&fx.cli(&["update", "-g", "-y"]));
+        assert_eq!(groups(), synced);
+    }
+}
+
+#[test]
 fn keeps_different_global_source_urls_separate_even_if_their_normalized_names_match() {
     let fx = Fx::new();
     fs::create_dir_all(fx.home.join(".claude")).unwrap();

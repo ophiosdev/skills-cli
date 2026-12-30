@@ -562,6 +562,7 @@ fn cli_without_query_and_non_tty_prints_tip_usage_instead_of_interactive_prompt(
         "stdout={} stderr={}",
         result.stdout, result.stderr
     );
+    assert!(!has_logo(&result.stdout), "{}", result.stdout);
     assert_stdout_contains(&result, "Tip: if running in a coding agent");
     assert!(
         result
@@ -605,6 +606,46 @@ fn search_api_base_strips_trailing_slashes_and_terminal_escapes() {
     assert_eq!(get_search_api_base(), "https://hub.internal.example/skills");
 }
 
+/// Reads from a pty until `needle` appears or the output ends.
+#[cfg(unix)]
+fn read_until(stdout: &mut impl std::io::Read, needle: &str, output: &mut Vec<u8>) {
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(output).contains(needle) {
+        match stdout.read(&mut buf) {
+            Ok(n) if n > 0 => output.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+}
+
+/// Types `keys` with `gap` between them once the prompt is ready, and returns
+/// all output. Keys typed before the first frame would be discarded.
+#[cfg(unix)]
+fn type_into_prompt(mut child: std::process::Child, keys: &[&str], gap: u64) -> String {
+    use std::io::{Read, Write};
+    let gap = std::time::Duration::from_millis(gap);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut output = Vec::new();
+    if !keys.is_empty() {
+        read_until(&mut stdout, "esc cancel", &mut output);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let keys: Vec<Vec<u8>> = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+    let writer = std::thread::spawn(move || {
+        for key in keys {
+            let _ = stdin.write_all(&key);
+            let _ = stdin.flush();
+            std::thread::sleep(gap);
+        }
+        stdin
+    });
+    let _ = stdout.read_to_end(&mut output);
+    let _ = writer.join();
+    let _ = child.wait();
+    String::from_utf8_lossy(&output).into_owned()
+}
+
 #[cfg(unix)]
 #[test]
 fn interactive_prompt_accepts_unicode_backspaces_code_points_and_escape_cancels() {
@@ -638,7 +679,7 @@ fn interactive_prompt_accepts_unicode_backspaces_code_points_and_escape_cancels(
 
     let bin = cli_bin();
     let cmdline = format!("'{}' find", bin.display());
-    let mut child = std::process::Command::new("script")
+    let child = std::process::Command::new("script")
         .args(["-qec", &cmdline, "/dev/null"])
         .current_dir(project.path())
         .env_clear()
@@ -648,23 +689,10 @@ fn interactive_prompt_accepts_unicode_backspaces_code_points_and_escape_cancels(
         .env("SKILLS_API_URL", &base)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn script");
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        use std::io::Write;
-        // Let the child enter raw mode before sending keystrokes.
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        for chunk in ["𠮷", "中", "\u{7f}", "\u{7f}", "café", "\u{1b}\u{3}"] {
-            let _ = stdin.write_all(chunk.as_bytes());
-            let _ = stdin.flush();
-            std::thread::sleep(std::time::Duration::from_millis(120));
-        }
-    });
-    let output = child.wait_with_output().expect("script output");
-    let _ = writer.join();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let keys = ["𠮷", "中", "\u{7f}", "\u{7f}", "café", "\u{1b}\u{3}"];
+    let stdout = type_into_prompt(child, &keys, 120);
     assert!(stdout.contains("Search skills:"), "{stdout}");
     assert!(stdout.contains("𠮷中"), "{stdout}");
     assert!(stdout.contains("café"), "{stdout}");
@@ -693,7 +721,7 @@ fn interactive_prompt_accepts_unicode_backspaces_code_points_and_escape_cancels(
 #[cfg(unix)]
 #[test]
 fn interactive_prompt_ignores_enter_typed_during_a_search() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::time::Duration;
     let script_ok = std::process::Command::new("script")
         .args(["-qec", "true", "/dev/null"])
@@ -729,28 +757,85 @@ fn interactive_prompt_ignores_enter_typed_during_a_search() {
         .expect("spawn script");
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    let mut output = String::new();
-    let mut read_until = |needle: &str, output: &mut String| {
-        let mut buf = [0u8; 4096];
-        while !output.contains(needle) {
-            match stdout.read(&mut buf) {
-                Ok(n) if n > 0 => output.push_str(&String::from_utf8_lossy(&buf[..n])),
-                _ => break,
-            }
-        }
-    };
-    read_until("esc cancel", &mut output);
+    let mut output = Vec::new();
+    read_until(&mut stdout, "esc cancel", &mut output);
     // Stale terminal events are discarded before the first frame.
     std::thread::sleep(Duration::from_millis(300));
     stdin.write_all(b"re\r").unwrap();
     stdin.flush().unwrap();
-    read_until("unseen-result", &mut output);
+    read_until(&mut stdout, "unseen-result", &mut output);
     std::thread::sleep(Duration::from_millis(300));
     stdin.write_all(b"\x03").unwrap();
     stdin.flush().unwrap();
-    read_until("Search cancelled", &mut output);
+    read_until(&mut stdout, "Search cancelled", &mut output);
     let _ = child.kill();
     let _ = child.wait();
+    let output = String::from_utf8_lossy(&output);
     assert!(output.contains("Search cancelled"), "{output}");
     assert!(!output.contains("Installing"), "{output}");
+}
+
+/// Runs `find` in a 40-column pty and returns its output once `keys` are typed.
+#[cfg(unix)]
+fn find_in_narrow_pty(args: &str, base: &str, keys: &[&str]) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let script_ok = Command::new("script")
+        .args(["-qec", "true", "/dev/null"])
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !script_ok {
+        return None;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let child = Command::new("script")
+        .args([
+            "-qec",
+            &format!("stty cols 40; '{}' find {args}", cli_bin().display()),
+            "/dev/null",
+        ])
+        .current_dir(home.path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", home.path())
+        .env("TERM", "xterm")
+        .env("SKILLS_API_URL", base)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn script");
+    Some(type_into_prompt(child, keys, 600))
+}
+
+#[cfg(unix)]
+#[test]
+fn shows_the_logo_only_above_the_interactive_picker_and_clears_wrapped_results() {
+    let hit = skill_json("a-skill-name-that-wraps-in-a-narrow-terminal", 10);
+    let routes = HashMap::from([
+        (
+            "de".to_string(),
+            (200, skills_body(std::slice::from_ref(&hit))),
+        ),
+        ("demo".to_string(), (200, skills_body(&[hit]))),
+    ]);
+    let (base, _requests) = spawn_search_server(routes);
+    let Some(query) = find_in_narrow_pty("demo", &base, &[]) else {
+        return;
+    };
+    assert!(query.contains("Install with"), "{query}");
+    assert!(!has_logo(&query), "{query}");
+
+    let picker = find_in_narrow_pty("", &base, &["de", "\u{1b}[B", "\u{3}"]).unwrap();
+    assert!(has_logo(&picker), "{picker}");
+    assert!(picker.contains("Search cancelled"), "{picker}");
+    // Prompt, blank, result, blank, hint: the result wraps, so redrawing after
+    // the arrow key must move up more than those five lines.
+    let last_frame = picker.rfind("Search skills:").unwrap();
+    let redraw = picker[..last_frame].rfind("\u{1b}[J").unwrap();
+    let up = picker[..redraw].rfind("\u{1b}[").unwrap();
+    let rows: usize = picker[up + 2..redraw]
+        .trim_end_matches('A')
+        .parse()
+        .unwrap_or_else(|_| panic!("{picker:?}"));
+    assert!(rows > 5, "moved up {rows} rows: {picker:?}");
 }
